@@ -42,15 +42,19 @@ class DiagnosticRedactorTest {
     }
 
     @Test
-    fun redactSecretsScrubsPerplexityAndGithubTokensAndClosedV4ActionCodesExist() {
-        val leaked = "Perplexity pplx-abc123456789 failed and GitHub ghp_0123456789abcdef failed"
+    fun redactSecretsScrubsPerplexityGithubAndDiscordTokensAndClosedActionCodesExist() {
+        val leaked = "Perplexity pplx-abc123456789 GitHub ghp_0123456789abcdef Discord Bot MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0.AbCdEf.0123456789abcdef0123456789abcde"
         val redacted = DiagnosticRedactor.redactSecrets(leaked)
 
         assertFalse(redacted.contains("pplx-abc123456789"))
         assertFalse(redacted.contains("ghp_0123456789abcdef"))
+        assertFalse(redacted.contains("MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0"))
         assertEquals(DiagnosticAction.TOOL_CALL, DiagnosticAction.fromCodeOrNull("tool_call"))
         assertEquals(DiagnosticAction.PERPLEXITY_SEARCH, DiagnosticAction.fromCodeOrNull("perplexity_search"))
         assertEquals(DiagnosticAction.GITHUB_READ, DiagnosticAction.fromCodeOrNull("github_read"))
         assertEquals(DiagnosticAction.MCP_CALL, DiagnosticAction.fromCodeOrNull("mcp_call"))
+        assertEquals(DiagnosticAction.DISCORD_CONNECT, DiagnosticAction.fromCodeOrNull("discord_connect"))
+        assertEquals(DiagnosticAction.DISCORD_DISCONNECT, DiagnosticAction.fromCodeOrNull("discord_disconnect"))
+        assertEquals(DiagnosticAction.DISCORD_REPLY, DiagnosticAction.fromCodeOrNull("discord_reply"))
     }
 }

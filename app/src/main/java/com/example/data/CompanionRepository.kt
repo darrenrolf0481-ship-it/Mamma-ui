@@ -161,6 +161,50 @@ class CompanionRepository(
         recordDiagnostic(DiagnosticAction.CHAT_CLEAR, ok = true)
     }
 
+    /**
+     * Routes an allowlisted Discord bridge message through local Room memories/journal and
+     * enabled v4 tools without logging Discord message text, usernames, or tokens.
+     */
+    suspend fun generateReplyForDiscordBridge(incomingText: String): Result<String> {
+        val trimmed = incomingText.trim()
+        if (trimmed.isEmpty()) return Result.success("")
+
+        val currentSettings = settingsManager.current()
+        val endpointCheck = EndpointValidator.validateLlmEndpoint(currentSettings.llmEndpointUrl)
+        if (endpointCheck !is UrlValidationResult.Valid) {
+            recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+            return Result.failure(IllegalArgumentException((endpointCheck as UrlValidationResult.Invalid).reason))
+        }
+        if (currentSettings.llmModelId.isBlank() || currentSettings.llmApiKey.isBlank()) {
+            return Result.failure(IllegalStateException("LLM Model ID and API Key must be configured."))
+        }
+
+        val relevantContext = buildLocalContextPrompt(trimmed, currentSettings)
+        val outgoingMessages = listOf(
+            OpenAiChatMessage(role = "system", content = relevantContext),
+            OpenAiChatMessage(role = "user", content = trimmed),
+        )
+
+        val orchestrator = ToolCallingOrchestrator(
+            gateway = llmClient,
+            env = createToolExecutionEnvironment(),
+        )
+        return orchestrator.runConversation(
+            settings = currentSettings,
+            initialMessages = outgoingMessages,
+        ).map { rawReply ->
+            val parsed = AvatarDirectiveParser.parseAndStrip(
+                rawReply = rawReply,
+                current = settingsManager.current().avatar,
+            )
+            if (parsed.avatarChanged) {
+                settingsManager.update { it.copy(avatar = parsed.updatedAvatar) }
+                recordDiagnostic(DiagnosticAction.AVATAR_UPDATE, ok = true)
+            }
+            parsed.cleanReply
+        }
+    }
+
     suspend fun saveMemory(
         existingId: String?,
         title: String,
@@ -309,6 +353,28 @@ class CompanionRepository(
             } else if (updated.mcpEnabled) {
                 recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
                 return Result.failure(IllegalArgumentException("Enter an HTTPS or 127.0.0.1 MCP server URL before enabling MCP."))
+            }
+        }
+        if (updated.discordOwnerUserId.isNotBlank() &&
+            !EndpointValidator.isValidDiscordSnowflake(updated.discordOwnerUserId)
+        ) {
+            recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+            return Result.failure(IllegalArgumentException("Discord Owner User ID must be a numeric snowflake (15–22 digits)."))
+        }
+        if (updated.discordChannelId.isNotBlank() &&
+            !EndpointValidator.isValidDiscordSnowflake(updated.discordChannelId)
+        ) {
+            recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+            return Result.failure(IllegalArgumentException("Discord Allowed Channel ID must be a numeric snowflake (15–22 digits)."))
+        }
+        if (updated.discordFamilyBotIds.isNotBlank()) {
+            val invalidIds = updated.discordFamilyBotIds
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !EndpointValidator.isValidDiscordSnowflake(it) }
+            if (invalidIds.isNotEmpty()) {
+                recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+                return Result.failure(IllegalArgumentException("Allowed Family Bot IDs must be comma-separated numeric snowflakes."))
             }
         }
         settingsManager.save(updated)

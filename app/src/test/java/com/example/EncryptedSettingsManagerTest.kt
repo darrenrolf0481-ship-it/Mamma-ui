@@ -121,6 +121,11 @@ class EncryptedSettingsManagerTest {
                 mcpEnabled = true,
                 mcpServerUrl = "https://mcp.example.com/rpc",
                 mcpBearerToken = "mcp-secret-token",
+                discordEnabled = true,
+                discordBotToken = "discord-secret-bot-token",
+                discordOwnerUserId = "100000000000000001",
+                discordFamilyBotIds = "200000000000000002",
+                discordChannelId = "500000000000000005",
                 includeMemoryContext = false,
                 includeJournalContext = false,
                 maxContextMemories = 4,
@@ -135,12 +140,15 @@ class EncryptedSettingsManagerTest {
         assertEquals("", afterClear.perplexityApiKey)
         assertEquals("", afterClear.githubPat)
         assertEquals("", afterClear.mcpBearerToken)
+        assertEquals("", afterClear.discordBotToken)
         assertFalse(afterClear.hasAnyStoredSecret)
         assertFalse(afterClear.isLlmReady)
         assertEquals("test/model-2", afterClear.llmModelId)
         assertEquals("sonar-pro", afterClear.perplexityModel)
         assertEquals("octocat/hello-world", afterClear.githubDefaultRepo)
         assertEquals("https://mcp.example.com/rpc", afterClear.mcpServerUrl)
+        assertEquals("100000000000000001", afterClear.discordOwnerUserId)
+        assertEquals("500000000000000005", afterClear.discordChannelId)
         assertFalse(afterClear.includeMemoryContext)
         assertEquals(4, afterClear.maxContextMemories)
     }
@@ -158,6 +166,7 @@ class EncryptedSettingsManagerTest {
         assertFalse(manager.current().perplexityEnabled)
         assertFalse(manager.current().githubEnabled)
         assertFalse(manager.current().mcpEnabled)
+        assertFalse(manager.current().discordEnabled)
         assertEquals(AppSettings.DEFAULT_PERPLEXITY_MODEL, manager.current().perplexityModel)
 
         manager.update {

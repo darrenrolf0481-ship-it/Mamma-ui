@@ -140,6 +140,7 @@ fun MamaCompanionApp(
     val isSendingChat by viewModel.isSendingChat.collectAsStateWithLifecycle()
     val isTransferringSaf by viewModel.isTransferringSaf.collectAsStateWithLifecycle()
     val sensorState by viewModel.sensorState.collectAsStateWithLifecycle()
+    val discordConnectionState by viewModel.discordConnectionState.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lastSafSummary by viewModel.lastSafSummary.collectAsStateWithLifecycle()
 
@@ -253,9 +254,12 @@ fun MamaCompanionApp(
                                 counts = counts,
                                 logs = diagnosticLogs,
                                 sensorState = sensorState,
+                                discordConnectionState = discordConnectionState,
                                 onSaveSettings = viewModel::saveSettings,
                                 onUpdateSensorToggle = viewModel::updateSensorToggle,
                                 onClearSecrets = viewModel::clearStoredSecrets,
+                                onStartDiscordBridge = viewModel::startDiscordBridge,
+                                onStopDiscordBridge = viewModel::stopDiscordBridge,
                                 onTriggerStatus = { viewModel.triggerDeviceStatus() },
                                 onTriggerCoarseLocation = { viewModel.triggerCoarseLocation() },
                                 onTriggerSpeak = viewModel::triggerSpeak,

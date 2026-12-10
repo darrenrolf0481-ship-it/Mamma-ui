@@ -70,6 +70,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.local.DiagnosticLogEntity
+import com.example.discord.DiscordConnectionState
 import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor
 import com.example.security.EndpointValidator
@@ -77,6 +78,7 @@ import com.example.security.UrlValidationResult
 import com.example.sensors.SensorPolicy
 import com.example.ui.SensorRuntimeState
 import com.example.ui.VaultCounts
+import com.example.ui.components.DiscordSettingsCard
 import com.example.ui.components.ToolsSettingsCard
 import com.example.ui.theme.EmeraldOk
 import java.time.Instant
@@ -92,9 +94,12 @@ fun SettingsStatusScreen(
     counts: VaultCounts,
     logs: List<DiagnosticLogEntity>,
     sensorState: SensorRuntimeState,
+    discordConnectionState: DiscordConnectionState,
     onSaveSettings: (AppSettings) -> Unit,
     onUpdateSensorToggle: ((AppSettings) -> AppSettings) -> Unit,
     onClearSecrets: () -> Unit,
+    onStartDiscordBridge: (AppSettings) -> Unit,
+    onStopDiscordBridge: () -> Unit,
     onTriggerStatus: () -> Unit,
     onTriggerCoarseLocation: () -> Unit,
     onTriggerSpeak: (String) -> Unit,
@@ -440,6 +445,18 @@ fun SettingsStatusScreen(
             ToolsSettingsCard(
                 settings = settings,
                 onSaveSettings = onSaveSettings,
+            )
+        }
+
+        // Optional Discord Bot Bridge Card (v5, OFF by default, foreground dataSync service)
+        item(key = "discord_bridge_card") {
+            DiscordSettingsCard(
+                settings = settings,
+                connectionState = discordConnectionState,
+                onSaveSettings = onSaveSettings,
+                onStartBridge = onStartDiscordBridge,
+                onStopBridge = onStopDiscordBridge,
+                onPermissionDenied = onPermissionDenied,
             )
         }
 

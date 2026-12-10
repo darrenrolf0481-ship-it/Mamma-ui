@@ -84,7 +84,7 @@
     <string name="settings_include_journal_context">Include recent Journal context</string>
     <string name="settings_clear_secrets_button">Clear Stored Secrets</string>
     <string name="settings_clear_secrets_dialog_title">Erase stored secrets?</string>
-    <string name="settings_clear_secrets_dialog_body">This removes your LLM API key, Perplexity API key, GitHub PAT, and MCP/loopback tokens from encrypted Keystore storage while keeping URLs and preferences.</string>
+    <string name="settings_clear_secrets_dialog_body">This removes your LLM API key, Perplexity API key, GitHub PAT, MCP/loopback tokens, and Discord Bot Token from encrypted Keystore storage while keeping URLs and preferences.</string>
 
     <!-- Tools & Integrations (v4, all OFF by default) -->
     <string name="tools_section_title">Tools &amp; Integrations</string>
@@ -102,6 +102,23 @@
     <string name="tool_mcp_url_label">MCP Server URL (HTTPS or 127.0.0.1)</string>
     <string name="tool_mcp_token_label">MCP Bearer Token (Optional, Encrypted Keystore)</string>
     <string name="tools_save_button">Save Tool Settings</string>
+
+    <!-- Discord Bot Bridge (v5, OFF by default) -->
+    <string name="discord_section_title">Discord Bridge</string>
+    <string name="discord_section_subtitle">OFF by default. Never auto-starts at boot.</string>
+    <string name="discord_enabled_label">Enable Discord Bridge</string>
+    <string name="discord_enabled_desc">Connects via OkHttp WebSocket to wss://gateway.discord.gg only when started manually.</string>
+    <string name="discord_token_label">Discord Bot Token (Encrypted Keystore)</string>
+    <string name="discord_owner_id_label">Allowed Owner User ID</string>
+    <string name="discord_family_bots_label">Allowed Family Bot IDs (comma-separated)</string>
+    <string name="discord_channel_id_label">Allowed Channel ID</string>
+    <string name="discord_save_button">Save Discord</string>
+    <string name="discord_start_bridge_button">Start Bridge</string>
+    <string name="discord_stop_bridge_button">Stop Bridge</string>
+    <string name="discord_notification_title">ADHD Discord Bridge</string>
+    <string name="discord_notification_channel_name">Discord Bridge</string>
+    <string name="discord_notification_channel_desc">Persistent status notification while the optional Discord Bridge is active.</string>
+    <string name="discord_stop_action">Stop</string>
 
     <!-- Phone Sensors (v2, all OFF by default) -->
     <string name="sensors_section_title">Phone Sensors</string>

@@ -1,0 +1,302 @@
+package com.example.discord
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.data.CompanionRepository
+import com.example.data.backup.SafBackupManager
+import com.example.data.local.AppDatabase
+import com.example.security.DiagnosticAction
+import com.example.security.EncryptedSettingsManager
+import com.example.sensors.PhoneSensorsManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Optional, OFF-by-default foreground `dataSync` service hosting the Discord Bot Gateway WebSocket.
+ * - `android:exported="false"` and never auto-starts at boot.
+ * - Shows a persistent visible notification with a one-tap Stop action.
+ * - Enforces [DiscordBridgePolicy] (allowlist, DM/channel scope, 6-turn circuit breaker, sanitizer).
+ * - Routes accepted messages through [CompanionRepository] (Room memories/journal + enabled tools).
+ * - Records only closed [DiagnosticAction] codes (`discord_connect`, `discord_disconnect`, `discord_reply`).
+ */
+class DiscordBridgeService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val messageMutex = Mutex()
+
+    private lateinit var settingsManager: EncryptedSettingsManager
+    private lateinit var repository: CompanionRepository
+    private var policy: DiscordBridgePolicy? = null
+    private var gatewayClient: DiscordGatewayClient? = null
+    private var hasRecordedDisconnect = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+        settingsManager = EncryptedSettingsManager.create(applicationContext)
+        repository = CompanionRepository(
+            database = AppDatabase.getInstance(applicationContext),
+            settingsManager = settingsManager,
+            safBackupManager = SafBackupManager(applicationContext),
+            sensorsManager = PhoneSensorsManager(applicationContext),
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopBridgeAndSelf(finalState = DiscordConnectionState.STOPPED)
+                return START_NOT_STICKY
+            }
+
+            ACTION_START, null -> {
+                startForegroundWithStatus(DiscordConnectionState.CONNECTING)
+                startBridgeConnection()
+                return START_NOT_STICKY
+            }
+
+            else -> return START_NOT_STICKY
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopBridgeAndSelf(finalState = DiscordConnectionState.DISCONNECTED)
+    }
+
+    override fun onDestroy() {
+        disconnectResources(finalState = DiscordConnectionState.STOPPED)
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun startBridgeConnection() {
+        hasRecordedDisconnect = false
+        val currentSettings = settingsManager.current()
+        if (!currentSettings.discordEnabled ||
+            currentSettings.discordBotToken.isBlank() ||
+            currentSettings.discordOwnerUserId.isBlank()
+        ) {
+            serviceScope.launch {
+                repository.recordDiagnostic(DiagnosticAction.DISCORD_CONNECT, ok = false)
+            }
+            stopBridgeAndSelf(finalState = DiscordConnectionState.DISCONNECTED)
+            return
+        }
+
+        // Disconnect any previous socket before starting a fresh session
+        gatewayClient?.disconnect(DiscordConnectionState.DISCONNECTED)
+
+        val bridgePolicy = DiscordBridgePolicy(
+            initialConfig = DiscordBridgeConfig.fromSettings(currentSettings),
+        )
+        policy = bridgePolicy
+
+        val client = DiscordGatewayClient(
+            scope = serviceScope,
+            onStateChanged = { newState ->
+                DiscordBridgeStateHolder.update(newState)
+                if (newState.isActive) {
+                    updateNotification(newState)
+                }
+            },
+            onReady = { selfBotId ->
+                bridgePolicy.updateSelfBotId(selfBotId)
+            },
+            onMessageCreate = { incoming ->
+                handleIncomingMessage(incoming)
+            },
+            onConnectAttemptResult = { ok ->
+                serviceScope.launch {
+                    repository.recordDiagnostic(DiagnosticAction.DISCORD_CONNECT, ok = ok)
+                }
+            },
+        )
+        gatewayClient = client
+        DiscordBridgeStateHolder.update(DiscordConnectionState.CONNECTING)
+        client.connect(currentSettings.discordBotToken)
+    }
+
+    private fun handleIncomingMessage(incoming: DiscordIncomingMessage) {
+        serviceScope.launch {
+            messageMutex.withLock {
+                val activeSettings = settingsManager.current()
+                if (!activeSettings.discordEnabled) return@withLock
+
+                val activePolicy = policy ?: return@withLock
+                val decision = activePolicy.evaluateIncoming(incoming)
+                if (decision !is DiscordGateDecision.Allow) {
+                    return@withLock
+                }
+
+                val replyResult = repository.generateReplyForDiscordBridge(incoming.content)
+                if (replyResult.isFailure) {
+                    repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
+                    return@withLock
+                }
+
+                val chunks = DiscordBridgePolicy.sanitizeAndChunk(replyResult.getOrThrow())
+                if (chunks.isEmpty()) {
+                    // Empty after stripping reasoning blocks — post nothing
+                    return@withLock
+                }
+
+                val client = gatewayClient ?: return@withLock
+                var allSent = true
+                for (chunk in chunks) {
+                    val postResult = client.postMessage(
+                        channelId = incoming.channelId,
+                        botToken = activeSettings.discordBotToken,
+                        content = chunk,
+                    )
+                    if (postResult.isFailure) {
+                        allSent = false
+                        break
+                    }
+                }
+
+                if (allSent) {
+                    activePolicy.recordBotReplySent(triggeredByOwner = decision.isOwner)
+                }
+                repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = allSent)
+            }
+        }
+    }
+
+    private fun stopBridgeAndSelf(finalState: DiscordConnectionState) {
+        disconnectResources(finalState)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun disconnectResources(finalState: DiscordConnectionState) {
+        val hadClient = gatewayClient != null
+        gatewayClient?.disconnect(finalState)
+        gatewayClient = null
+        policy = null
+        DiscordBridgeStateHolder.update(finalState)
+        if (hadClient && !hasRecordedDisconnect) {
+            hasRecordedDisconnect = true
+            serviceScope.launch {
+                repository.recordDiagnostic(DiagnosticAction.DISCORD_DISCONNECT, ok = true)
+            }
+        }
+    }
+
+    private fun startForegroundWithStatus(state: DiscordConnectionState) {
+        val notification = buildNotification(state)
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
+    }
+
+    private fun updateNotification(state: DiscordConnectionState) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(NOTIFICATION_ID, buildNotification(state))
+    }
+
+    private fun buildNotification(state: DiscordConnectionState): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            100,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val stopIntent = Intent(this, DiscordBridgeService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            101,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val statusText = when (state) {
+            DiscordConnectionState.CONNECTING -> "Connecting to Discord Gateway…"
+            DiscordConnectionState.CONNECTED -> "Connected — Listening on allowlisted owner/channel"
+            DiscordConnectionState.DISCONNECTED -> "Disconnected — Reconnecting…"
+            DiscordConnectionState.STOPPED -> "Stopped"
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(getString(R.string.discord_notification_title))
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openPendingIntent)
+            .addAction(
+                android.R.drawable.ic_media_pause,
+                getString(R.string.discord_stop_action),
+                stopPendingIntent,
+            )
+            .build()
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            val existing = manager.getNotificationChannel(CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.discord_notification_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = getString(R.string.discord_notification_channel_desc)
+                    setShowBadge(false)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_START = "com.example.discord.ACTION_START_BRIDGE"
+        const val ACTION_STOP = "com.example.discord.ACTION_STOP_BRIDGE"
+        private const val CHANNEL_ID = "adhd_discord_bridge_channel"
+        private const val NOTIFICATION_ID = 5042
+
+        fun start(context: Context) {
+            val intent = Intent(context.applicationContext, DiscordBridgeService::class.java).apply {
+                action = ACTION_START
+            }
+            ContextCompat.startForegroundService(context.applicationContext, intent)
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context.applicationContext, DiscordBridgeService::class.java).apply {
+                action = ACTION_STOP
+            }
+            context.applicationContext.startService(intent)
+        }
+    }
+}

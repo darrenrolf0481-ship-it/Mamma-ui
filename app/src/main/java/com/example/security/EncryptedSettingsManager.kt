@@ -40,6 +40,11 @@ data class AppSettings(
     val mcpEnabled: Boolean = false,
     val mcpServerUrl: String = "",
     val mcpBearerToken: String = "",
+    val discordEnabled: Boolean = false,
+    val discordBotToken: String = "",
+    val discordOwnerUserId: String = "",
+    val discordFamilyBotIds: String = "",
+    val discordChannelId: String = "",
     val avatar: AvatarState = AvatarState(),
 ) {
     val isLlmReady: Boolean
@@ -52,7 +57,8 @@ data class AppSettings(
             loopbackBearerToken.isNotBlank() ||
             perplexityApiKey.isNotBlank() ||
             githubPat.isNotBlank() ||
-            mcpBearerToken.isNotBlank()
+            mcpBearerToken.isNotBlank() ||
+            discordBotToken.isNotBlank()
 
     companion object {
         const val DEFAULT_LLM_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
@@ -60,6 +66,8 @@ data class AppSettings(
         const val DEFAULT_PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/chat/completions"
         const val DEFAULT_PERPLEXITY_MODEL = "sonar"
         const val GITHUB_API_BASE_URL = "https://api.github.com"
+        const val DISCORD_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
+        const val DISCORD_API_BASE_URL = "https://discord.com/api/v10"
         const val DEFAULT_MAX_CONTEXT_MEMORIES = 8
         const val MIN_CONTEXT_MEMORIES = 1
         const val MAX_CONTEXT_MEMORIES = 20
@@ -176,6 +184,11 @@ class EncryptedSettingsManager(
             putBoolean(KEY_MCP_ENABLED, updated.mcpEnabled)
             putString(KEY_MCP_SERVER_URL, updated.mcpServerUrl.trim())
             putString(KEY_MCP_BEARER_TOKEN, updated.mcpBearerToken.trim())
+            putBoolean(KEY_DISCORD_ENABLED, updated.discordEnabled)
+            putString(KEY_DISCORD_BOT_TOKEN, updated.discordBotToken.trim())
+            putString(KEY_DISCORD_OWNER_USER_ID, updated.discordOwnerUserId.trim())
+            putString(KEY_DISCORD_FAMILY_BOT_IDS, updated.discordFamilyBotIds.trim())
+            putString(KEY_DISCORD_CHANNEL_ID, updated.discordChannelId.trim())
             putString(KEY_AVATAR_FORM, clampedAvatar.form.wireName)
             putString(KEY_AVATAR_HAIR, clampedAvatar.hair.wireName)
             putString(KEY_AVATAR_ATTIRE, clampedAvatar.attire.wireName)
@@ -194,7 +207,8 @@ class EncryptedSettingsManager(
 
     /**
      * Erases all stored secret tokens/keys (LLM API key, loopback token, Perplexity API key,
-     * GitHub PAT, and MCP Bearer token) from encrypted storage while preserving non-secret preferences.
+     * GitHub PAT, MCP Bearer token, and Discord Bot Token) from encrypted storage while preserving
+     * non-secret preferences.
      */
     fun clearSecrets() {
         backend.editAll {
@@ -203,6 +217,7 @@ class EncryptedSettingsManager(
             remove(KEY_PERPLEXITY_API_KEY)
             remove(KEY_GITHUB_PAT)
             remove(KEY_MCP_BEARER_TOKEN)
+            remove(KEY_DISCORD_BOT_TOKEN)
         }
         _settings.value = readSettings()
     }
@@ -242,6 +257,11 @@ class EncryptedSettingsManager(
         mcpEnabled = backend.getBoolean(KEY_MCP_ENABLED, false),
         mcpServerUrl = backend.getString(KEY_MCP_SERVER_URL, ""),
         mcpBearerToken = backend.getString(KEY_MCP_BEARER_TOKEN, ""),
+        discordEnabled = backend.getBoolean(KEY_DISCORD_ENABLED, false),
+        discordBotToken = backend.getString(KEY_DISCORD_BOT_TOKEN, ""),
+        discordOwnerUserId = backend.getString(KEY_DISCORD_OWNER_USER_ID, ""),
+        discordFamilyBotIds = backend.getString(KEY_DISCORD_FAMILY_BOT_IDS, ""),
+        discordChannelId = backend.getString(KEY_DISCORD_CHANNEL_ID, ""),
         avatar = AvatarState(
             form = AvatarForm.fromWireOrNull(
                 backend.getString(KEY_AVATAR_FORM, AvatarForm.HUMAN_ANDRO.wireName)
@@ -291,6 +311,11 @@ class EncryptedSettingsManager(
         private const val KEY_MCP_ENABLED = "mcp_enabled"
         private const val KEY_MCP_SERVER_URL = "mcp_server_url"
         private const val KEY_MCP_BEARER_TOKEN = "mcp_bearer_token"
+        private const val KEY_DISCORD_ENABLED = "discord_enabled"
+        private const val KEY_DISCORD_BOT_TOKEN = "discord_bot_token"
+        private const val KEY_DISCORD_OWNER_USER_ID = "discord_owner_user_id"
+        private const val KEY_DISCORD_FAMILY_BOT_IDS = "discord_family_bot_ids"
+        private const val KEY_DISCORD_CHANNEL_ID = "discord_channel_id"
         private const val KEY_AVATAR_FORM = "avatar_form"
         private const val KEY_AVATAR_HAIR = "avatar_hair"
         private const val KEY_AVATAR_ATTIRE = "avatar_attire"

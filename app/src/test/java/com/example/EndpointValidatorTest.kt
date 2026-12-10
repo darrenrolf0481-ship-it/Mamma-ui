@@ -127,4 +127,36 @@ class EndpointValidatorTest {
             assertTrue("Expected MCP invalid for $url", EndpointValidator.validateMcpEndpoint(url) is UrlValidationResult.Invalid)
         }
     }
+
+    @Test
+    fun discordValidationEnforcesGatewayHostApiHostAndSnowflakes() {
+        assertTrue(
+            EndpointValidator.validateDiscordGatewayUrl("wss://gateway.discord.gg/?v=10&encoding=json")
+                is UrlValidationResult.Valid
+        )
+        listOf(
+            "ws://gateway.discord.gg/?v=10&encoding=json",
+            "wss://evil.discord.gg/?v=10",
+            "https://gateway.discord.gg/",
+        ).forEach { url ->
+            assertTrue("Expected Discord gateway invalid for $url", EndpointValidator.validateDiscordGatewayUrl(url) is UrlValidationResult.Invalid)
+        }
+
+        assertTrue(
+            EndpointValidator.validateDiscordApiUrl("https://discord.com/api/v10/channels/500000000000000005/messages")
+                is UrlValidationResult.Valid
+        )
+        listOf(
+            "http://discord.com/api/v10/channels/500000000000000005/messages",
+            "https://evil.com/api/v10/channels/500000000000000005/messages",
+            "https://discord.com/api/v9/channels/500000000000000005/messages",
+        ).forEach { url ->
+            assertTrue("Expected Discord API invalid for $url", EndpointValidator.validateDiscordApiUrl(url) is UrlValidationResult.Invalid)
+        }
+
+        assertTrue(EndpointValidator.isValidDiscordSnowflake("100000000000000001"))
+        listOf("", "12345", "abc123456789012345", "100000000000000001/extra").forEach { id ->
+            assertTrue("Expected invalid snowflake $id", !EndpointValidator.isValidDiscordSnowflake(id))
+        }
+    }
 }

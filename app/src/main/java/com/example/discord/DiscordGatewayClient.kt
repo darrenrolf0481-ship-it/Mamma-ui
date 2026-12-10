@@ -1,0 +1,325 @@
+package com.example.discord
+
+import com.example.security.AppSettings
+import com.example.security.EndpointValidator
+import com.example.security.UrlValidationResult
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Minimal Discord Gateway v10 WebSocket + REST v10 client built strictly on existing OkHttp + Moshi.
+ * Zero extra Discord SDKs, zero logging interceptors, no redirects, and strict host validation
+ * (`wss://gateway.discord.gg` and `https://discord.com/api/v10/...`).
+ */
+class DiscordGatewayClient(
+    private val scope: CoroutineScope,
+    private val onStateChanged: (DiscordConnectionState) -> Unit,
+    private val onReady: (selfBotId: String) -> Unit,
+    private val onMessageCreate: (DiscordIncomingMessage) -> Unit,
+    private val onConnectAttemptResult: (ok: Boolean) -> Unit,
+) {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS) // Long-lived WebSocket
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val restClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val moshi = Moshi.Builder().build()
+    private val mapAdapter = moshi.adapter<Map<String, Any?>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private val isStopped = AtomicBoolean(false)
+    private val activeSocket = AtomicReference<WebSocket?>(null)
+    private val lastSequence = AtomicReference<Long?>(null)
+    @Volatile
+    private var heartbeatJob: Job? = null
+    @Volatile
+    private var reconnectJob: Job? = null
+    @Volatile
+    private var currentToken: String = ""
+
+    fun connect(botToken: String) {
+        val trimmed = botToken.trim()
+        if (trimmed.isEmpty()) {
+            onStateChanged(DiscordConnectionState.DISCONNECTED)
+            onConnectAttemptResult(false)
+            return
+        }
+        currentToken = trimmed
+        isStopped.set(false)
+        openSocket()
+    }
+
+    fun disconnect(finalState: DiscordConnectionState = DiscordConnectionState.STOPPED) {
+        isStopped.set(true)
+        reconnectJob?.cancel()
+        reconnectJob = null
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        activeSocket.getAndSet(null)?.close(1000, "User stopped bridge")
+        lastSequence.set(null)
+        onStateChanged(finalState)
+    }
+
+    private fun openSocket() {
+        if (isStopped.get()) return
+        val gatewayCheck = EndpointValidator.validateDiscordGatewayUrl(AppSettings.DISCORD_GATEWAY_URL)
+        if (gatewayCheck !is UrlValidationResult.Valid) {
+            onStateChanged(DiscordConnectionState.DISCONNECTED)
+            onConnectAttemptResult(false)
+            return
+        }
+
+        heartbeatJob?.cancel()
+        activeSocket.getAndSet(null)?.cancel()
+        onStateChanged(DiscordConnectionState.CONNECTING)
+
+        val request = Request.Builder()
+            .url(gatewayCheck.normalizedUrl)
+            .addHeader("User-Agent", USER_AGENT)
+            .build()
+
+        val ws = client.newWebSocket(request, GatewayListener())
+        activeSocket.set(ws)
+    }
+
+    private fun scheduleReconnect(delayMs: Long = RECONNECT_DELAY_MS) {
+        if (isStopped.get()) return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch(Dispatchers.IO) {
+            delay(delayMs)
+            if (!isStopped.get() && isActive) {
+                openSocket()
+            }
+        }
+    }
+
+    private fun startHeartbeat(intervalMs: Long) {
+        heartbeatJob?.cancel()
+        val safeInterval = intervalMs.coerceIn(5_000L, 120_000L)
+        heartbeatJob = scope.launch(Dispatchers.IO) {
+            delay((safeInterval * 0.25).toLong().coerceAtLeast(1_000L))
+            while (isActive && !isStopped.get()) {
+                sendHeartbeat()
+                delay(safeInterval)
+            }
+        }
+    }
+
+    private fun sendHeartbeat() {
+        val payload = mapAdapter.toJson(
+            mapOf<String, Any?>(
+                "op" to OP_HEARTBEAT,
+                "d" to lastSequence.get(),
+            )
+        )
+        activeSocket.get()?.send(payload)
+    }
+
+    private fun sendIdentify() {
+        val payload = mapAdapter.toJson(
+            mapOf<String, Any?>(
+                "op" to OP_IDENTIFY,
+                "d" to mapOf(
+                    "token" to currentToken,
+                    "intents" to GATEWAY_INTENTS,
+                    "properties" to mapOf(
+                        "os" to "android",
+                        "browser" to "adhd",
+                        "device" to "adhd",
+                    ),
+                ),
+            )
+        )
+        activeSocket.get()?.send(payload)
+    }
+
+    /**
+     * Posts a single sanitized message chunk (<= 1,900 chars) to Discord REST v10.
+     * Never logs token, channel content, or usernames.
+     */
+    suspend fun postMessage(
+        channelId: String,
+        botToken: String,
+        content: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanChannelId = channelId.trim()
+        val cleanToken = botToken.trim()
+        if (!EndpointValidator.isValidDiscordSnowflake(cleanChannelId)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid Discord channel ID."))
+        }
+        if (cleanToken.isEmpty() || content.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Missing bot token or reply content."))
+        }
+
+        val url = "${AppSettings.DISCORD_API_BASE_URL}/channels/$cleanChannelId/messages"
+        val urlCheck = EndpointValidator.validateDiscordApiUrl(url)
+        if (urlCheck !is UrlValidationResult.Valid) {
+            return@withContext Result.failure(
+                IllegalArgumentException((urlCheck as UrlValidationResult.Invalid).reason)
+            )
+        }
+
+        val bodyJson = mapAdapter.toJson(mapOf("content" to content.take(DiscordBridgePolicy.MAX_CHUNK_CHARS)))
+        val request = Request.Builder()
+            .url(urlCheck.normalizedUrl)
+            .addHeader("Authorization", "Bot $cleanToken")
+            .addHeader("Content-Type", "application/json")
+            .addHeader("User-Agent", USER_AGENT)
+            .post(bodyJson.toRequestBody(jsonMediaType))
+            .build()
+
+        try {
+            restClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(IOException("Discord API returned HTTP ${response.code}."))
+                }
+                Result.success(Unit)
+            }
+        } catch (_: IOException) {
+            Result.failure(IOException("Discord REST post failed."))
+        } catch (_: Exception) {
+            Result.failure(IOException("Unexpected Discord REST error."))
+        }
+    }
+
+    private inner class GatewayListener : WebSocketListener() {
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            if (isStopped.get()) return
+            val payload = try {
+                mapAdapter.fromJson(text)
+            } catch (_: Exception) {
+                null
+            } ?: return
+
+            val seq = (payload["s"] as? Number)?.toLong()
+            if (seq != null) {
+                lastSequence.set(seq)
+            }
+            val op = (payload["op"] as? Number)?.toInt() ?: return
+            val eventType = payload["t"] as? String
+            val data = payload["d"] as? Map<*, *>
+
+            when (op) {
+                OP_HELLO -> {
+                    val interval = (data?.get("heartbeat_interval") as? Number)?.toLong() ?: 41_250L
+                    startHeartbeat(interval)
+                    sendIdentify()
+                }
+
+                OP_HEARTBEAT -> {
+                    sendHeartbeat()
+                }
+
+                OP_RECONNECT -> {
+                    heartbeatJob?.cancel()
+                    webSocket.close(4000, "Reconnecting")
+                    scheduleReconnect(2_000L)
+                }
+
+                OP_INVALID_SESSION -> {
+                    heartbeatJob?.cancel()
+                    lastSequence.set(null)
+                    webSocket.close(4000, "Invalid session")
+                    scheduleReconnect(5_000L)
+                }
+
+                OP_DISPATCH -> {
+                    when (eventType) {
+                        "READY" -> {
+                            val userObj = data?.get("user") as? Map<*, *>
+                            val selfId = (userObj?.get("id") as? String).orEmpty()
+                            onReady(selfId)
+                            onStateChanged(DiscordConnectionState.CONNECTED)
+                            onConnectAttemptResult(true)
+                        }
+
+                        "MESSAGE_CREATE" -> {
+                            if (data != null) {
+                                val channelId = (data["channel_id"] as? String).orEmpty()
+                                val guildId = data["guild_id"] as? String
+                                val authorObj = data["author"] as? Map<*, *>
+                                val authorId = (authorObj?.get("id") as? String).orEmpty()
+                                val content = (data["content"] as? String).orEmpty()
+                                onMessageCreate(
+                                    DiscordIncomingMessage(
+                                        channelId = channelId,
+                                        guildId = guildId,
+                                        authorId = authorId,
+                                        content = content,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            heartbeatJob?.cancel()
+            if (isStopped.get()) return
+            // Fatal Discord close codes (4004 Authentication failed, 4013/4014 Invalid/Disallowed intents)
+            if (code == 4004 || code == 4013 || code == 4014) {
+                isStopped.set(true)
+                onStateChanged(DiscordConnectionState.DISCONNECTED)
+                onConnectAttemptResult(false)
+            } else {
+                onStateChanged(DiscordConnectionState.DISCONNECTED)
+                scheduleReconnect()
+            }
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            heartbeatJob?.cancel()
+            if (isStopped.get()) return
+            onStateChanged(DiscordConnectionState.DISCONNECTED)
+            onConnectAttemptResult(false)
+            scheduleReconnect()
+        }
+    }
+
+    companion object {
+        private const val USER_AGENT = "DiscordBot (ADHD-Android, 1.0)"
+        private const val OP_DISPATCH = 0
+        private const val OP_HEARTBEAT = 1
+        private const val OP_IDENTIFY = 2
+        private const val OP_RECONNECT = 7
+        private const val OP_INVALID_SESSION = 9
+        private const val OP_HELLO = 10
+
+        // GUILD_MESSAGES (1<<9 = 512) | DIRECT_MESSAGES (1<<12 = 4096) | MESSAGE_CONTENT (1<<15 = 32768)
+        private const val GATEWAY_INTENTS = (1 shl 9) or (1 shl 12) or (1 shl 15)
+        private const val RECONNECT_DELAY_MS = 5_000L
+    }
+}

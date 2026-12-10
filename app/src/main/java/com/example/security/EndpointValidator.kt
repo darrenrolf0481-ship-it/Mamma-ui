@@ -177,4 +177,50 @@ object EndpointValidator {
      * HTTPS-or-127.0.0.1 rules as LLM endpoints.
      */
     fun validateMcpEndpoint(rawUrl: String): UrlValidationResult = validateLlmEndpoint(rawUrl)
+
+    private val DISCORD_SNOWFLAKE_REGEX = Regex("^[0-9]{15,22}$")
+
+    /**
+     * Validates a Discord numeric snowflake ID (user ID, bot ID, or channel ID).
+     */
+    fun isValidDiscordSnowflake(rawId: String): Boolean =
+        DISCORD_SNOWFLAKE_REGEX.matches(rawId.trim())
+
+    /**
+     * Validates the Discord Gateway WebSocket URL (strictly wss://gateway.discord.gg).
+     */
+    fun validateDiscordGatewayUrl(rawUrl: String): UrlValidationResult {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) {
+            return UrlValidationResult.Invalid("Invalid Discord Gateway URL.")
+        }
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return UrlValidationResult.Invalid("Malformed Discord Gateway URL.")
+        }
+        if (uri.rawUserInfo != null || uri.fragment != null) {
+            return UrlValidationResult.Invalid("Unsafe Discord Gateway URL.")
+        }
+        if (uri.scheme?.lowercase() != "wss" || uri.host?.lowercase() != "gateway.discord.gg") {
+            return UrlValidationResult.Invalid("Discord Gateway must target wss://gateway.discord.gg only.")
+        }
+        return UrlValidationResult.Valid(normalizedUrl = trimmed, isLoopback = false)
+    }
+
+    /**
+     * Validates Discord REST API URLs (strictly https://discord.com/api/v10/...).
+     */
+    fun validateDiscordApiUrl(rawUrl: String): UrlValidationResult {
+        val base = validateLlmEndpoint(rawUrl)
+        if (base !is UrlValidationResult.Valid) return base
+        val uri = URI(base.normalizedUrl)
+        if (uri.scheme?.lowercase() != "https" || uri.host?.lowercase() != "discord.com") {
+            return UrlValidationResult.Invalid("Discord REST API must target https://discord.com only.")
+        }
+        if (!(uri.path ?: "").startsWith("/api/v10/")) {
+            return UrlValidationResult.Invalid("Discord REST API path must stay under /api/v10/.")
+        }
+        return base
+    }
 }

@@ -14,6 +14,9 @@ import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
 import com.example.avatar.AvatarState
+import com.example.discord.DiscordBridgeService
+import com.example.discord.DiscordBridgeStateHolder
+import com.example.discord.DiscordConnectionState
 import com.example.security.AppSettings
 import com.example.security.EncryptedSettingsManager
 import com.example.sensors.CameraSnapshotResult
@@ -103,6 +106,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _sensorState = MutableStateFlow(SensorRuntimeState())
     val sensorState: StateFlow<SensorRuntimeState> = _sensorState.asStateFlow()
+
+    val discordConnectionState: StateFlow<DiscordConnectionState> = DiscordBridgeStateHolder.state
 
     private val _notice = MutableStateFlow<BannerNotice?>(null)
     val notice: StateFlow<BannerNotice?> = _notice.asStateFlow()
@@ -298,12 +303,69 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearStoredSecrets() {
         viewModelScope.launch {
+            if (DiscordBridgeStateHolder.state.value.isActive) {
+                DiscordBridgeService.stop(getApplication())
+            }
             repository.clearStoredSecrets()
             _notice.value = BannerNotice(
                 title = "Secrets Cleared",
-                message = "All stored API keys, PATs, and Bearer tokens were erased from Android Keystore.",
+                message = "All stored API keys, PATs, Bearer tokens, and Discord Bot Token were erased from Android Keystore.",
             )
         }
+    }
+
+    fun startDiscordBridge(updated: AppSettings) {
+        viewModelScope.launch {
+            if (!updated.discordEnabled) {
+                _notice.value = BannerNotice(
+                    title = "Discord Bridge Disabled",
+                    message = "Turn ON the Discord Bridge switch first.",
+                    isError = true,
+                )
+                return@launch
+            }
+            if (!updated.isLlmReady) {
+                _notice.value = BannerNotice(
+                    title = "LLM Not Configured",
+                    message = "Configure your LLM endpoint, Model ID, and API Key before starting the Discord Bridge.",
+                    isError = true,
+                )
+                return@launch
+            }
+            if (updated.discordBotToken.isBlank() || updated.discordOwnerUserId.isBlank()) {
+                _notice.value = BannerNotice(
+                    title = "Discord Config Incomplete",
+                    message = "Enter a Discord Bot Token and Allowed Owner User ID first.",
+                    isError = true,
+                )
+                return@launch
+            }
+            val saved = repository.saveSettings(updated)
+            saved.fold(
+                onSuccess = {
+                    DiscordBridgeService.start(getApplication())
+                    _notice.value = BannerNotice(
+                        title = "Discord Bridge Starting",
+                        message = "Foreground service started. Tap Stop in Settings or the notification at any time.",
+                    )
+                },
+                onFailure = { err ->
+                    _notice.value = BannerNotice(
+                        title = "Invalid Discord Settings",
+                        message = err.message ?: "Discord settings could not be saved.",
+                        isError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    fun stopDiscordBridge() {
+        DiscordBridgeService.stop(getApplication())
+        _notice.value = BannerNotice(
+            title = "Discord Bridge Stopped",
+            message = "Disconnected from Discord Gateway and stopped foreground service.",
+        )
     }
 
     fun updateAvatar(avatar: AvatarState) {
