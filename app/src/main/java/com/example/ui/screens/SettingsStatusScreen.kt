@@ -1,0 +1,904 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
+import com.example.data.local.DiagnosticLogEntity
+import com.example.security.AppSettings
+import com.example.security.DiagnosticRedactor
+import com.example.security.EndpointValidator
+import com.example.security.UrlValidationResult
+import com.example.sensors.SensorPolicy
+import com.example.ui.SensorRuntimeState
+import com.example.ui.VaultCounts
+import com.example.ui.theme.EmeraldOk
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val LOG_TIMESTAMP_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
+
+@Composable
+fun SettingsStatusScreen(
+    settings: AppSettings,
+    counts: VaultCounts,
+    logs: List<DiagnosticLogEntity>,
+    sensorState: SensorRuntimeState,
+    onSaveSettings: (AppSettings) -> Unit,
+    onUpdateSensorToggle: ((AppSettings) -> AppSettings) -> Unit,
+    onClearSecrets: () -> Unit,
+    onTriggerStatus: () -> Unit,
+    onTriggerCoarseLocation: () -> Unit,
+    onTriggerSpeak: (String) -> Unit,
+    onTriggerCamera: (LifecycleOwner, Boolean) -> Unit,
+    onDiscardCameraSnapshot: () -> Unit,
+    onPermissionDenied: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var endpointUrl by rememberSaveable { mutableStateOf(settings.llmEndpointUrl) }
+    var modelId by rememberSaveable { mutableStateOf(settings.llmModelId) }
+    var apiKey by rememberSaveable { mutableStateOf(settings.llmApiKey) }
+    var showApiKey by rememberSaveable { mutableStateOf(false) }
+    var includeMemoryContext by rememberSaveable { mutableStateOf(settings.includeMemoryContext) }
+    var includeJournalContext by rememberSaveable { mutableStateOf(settings.includeJournalContext) }
+    var showClearSecretsDialog by rememberSaveable { mutableStateOf(false) }
+
+    var speechDraft by rememberSaveable { mutableStateOf("") }
+    var useFrontCamera by rememberSaveable { mutableStateOf(false) }
+
+    // Standard ActivityResultContracts.RequestPermission() — triggered ONLY when switch turns ON
+    val coarseLocationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onUpdateSensorToggle { it.copy(sensorLocationEnabled = true) }
+        } else {
+            onUpdateSensorToggle { it.copy(sensorLocationEnabled = false) }
+            onPermissionDenied("Coarse Location permission was denied. Switch remains OFF.")
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onUpdateSensorToggle { it.copy(sensorCameraEnabled = true) }
+        } else {
+            onUpdateSensorToggle { it.copy(sensorCameraEnabled = false) }
+            onPermissionDenied("Camera permission was denied. Switch remains OFF.")
+        }
+    }
+
+    LaunchedEffect(settings) {
+        endpointUrl = settings.llmEndpointUrl
+        modelId = settings.llmModelId
+        apiKey = settings.llmApiKey
+        includeMemoryContext = settings.includeMemoryContext
+        includeJournalContext = settings.includeJournalContext
+    }
+
+    val endpointValidation = remember(endpointUrl) {
+        EndpointValidator.validateLlmEndpoint(endpointUrl)
+    }
+    val canSave = endpointValidation is UrlValidationResult.Valid
+
+    val previewBitmap = remember(sensorState.pendingCameraSnapshot) {
+        sensorState.pendingCameraSnapshot?.jpegBytes?.let { bytes ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Header
+        item(key = "settings_header") {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_subtitle),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Local Counts Card
+        item(key = "vault_counts_card") {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_counts_section),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        StatusMetricTile(
+                            label = "MEMORIES",
+                            value = counts.totalMemories.toString(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        StatusMetricTile(
+                            label = "PINNED",
+                            value = counts.pinnedMemories.toString(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        StatusMetricTile(
+                            label = "JOURNAL DAYS",
+                            value = counts.totalJournals.toString(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+
+        // LLM Endpoint Card
+        item(key = "llm_config_card") {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_llm_section),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = endpointUrl,
+                        onValueChange = { endpointUrl = it },
+                        label = { Text(stringResource(R.string.settings_endpoint_label)) },
+                        placeholder = { Text(AppSettings.DEFAULT_LLM_ENDPOINT) },
+                        singleLine = true,
+                        isError = endpointValidation is UrlValidationResult.Invalid,
+                        supportingText = {
+                            when (endpointValidation) {
+                                is UrlValidationResult.Valid -> Text(
+                                    text = if (endpointValidation.isLoopback) {
+                                        "Valid 127.0.0.1 loopback endpoint"
+                                    } else {
+                                        "Valid HTTPS endpoint"
+                                    },
+                                    color = EmeraldOk,
+                                )
+                                is UrlValidationResult.Invalid -> Text(
+                                    text = endpointValidation.reason,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_endpoint_input"),
+                    )
+
+                    OutlinedTextField(
+                        value = modelId,
+                        onValueChange = { modelId = it },
+                        label = { Text(stringResource(R.string.settings_model_label)) },
+                        placeholder = { Text("e.g. anthropic/claude-3.5-sonnet") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_model_input"),
+                    )
+
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = { Text(stringResource(R.string.settings_apikey_label)) },
+                        placeholder = { Text("Stored encrypted in Android Keystore") },
+                        singleLine = true,
+                        visualTransformation = if (showApiKey) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        supportingText = {
+                            Text("AES-256-GCM Keystore: ${DiagnosticRedactor.maskSecret(settings.llmApiKey)}")
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showApiKey = !showApiKey }) {
+                                Icon(
+                                    imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = stringResource(R.string.settings_toggle_secret_cd),
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_apikey_input"),
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_include_memory_context),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Attach relevant pinned & matched memories on Send.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = includeMemoryContext,
+                            onCheckedChange = { includeMemoryContext = it },
+                            modifier = Modifier.testTag("settings_include_memory_switch"),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_include_journal_context),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Attach recent daily journal entries on Send.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = includeJournalContext,
+                            onCheckedChange = { includeJournalContext = it },
+                            modifier = Modifier.testTag("settings_include_journal_switch"),
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            onSaveSettings(
+                                settings.copy(
+                                    llmEndpointUrl = endpointUrl.trim(),
+                                    llmModelId = modelId.trim(),
+                                    llmApiKey = apiKey.trim(),
+                                    includeMemoryContext = includeMemoryContext,
+                                    includeJournalContext = includeJournalContext,
+                                )
+                            )
+                        },
+                        enabled = canSave,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_save_button"),
+                    ) {
+                        Text(stringResource(R.string.settings_save_button))
+                    }
+
+                    if (settings.llmApiKey.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { showClearSecretsDialog = true },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_clear_secrets_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_clear_secrets_button),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phone Sensors Card (4 switches, ALL OFF by default, switch-gated permissions)
+        item(key = "phone_sensors_card") {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Sensors,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.sensors_section_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                            Text(
+                                text = stringResource(R.string.sensors_section_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 1. Device Status (no runtime permission)
+                    SensorToggleRow(
+                        title = stringResource(R.string.sensor_status_title),
+                        subtitle = stringResource(R.string.sensor_status_desc),
+                        checked = settings.sensorStatusEnabled,
+                        switchTag = "sensor_status_switch",
+                        onCheckedChange = { enabled ->
+                            onUpdateSensorToggle { it.copy(sensorStatusEnabled = enabled) }
+                        },
+                    )
+                    if (settings.sensorStatusEnabled) {
+                        OutlinedButton(
+                            onClick = onTriggerStatus,
+                            enabled = sensorState.busySensor == null,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("sensor_status_run_button"),
+                        ) {
+                            if (sensorState.busySensor == "status") {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(stringResource(R.string.sensor_status_action))
+                        }
+                        sensorState.lastStatus?.let { snap ->
+                            Text(
+                                text = snap.toDisplaySummary(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EmeraldOk,
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 2. Coarse Location (ACCESS_COARSE_LOCATION requested ONLY when switched ON)
+                    SensorToggleRow(
+                        title = stringResource(R.string.sensor_location_title),
+                        subtitle = stringResource(R.string.sensor_location_desc),
+                        checked = settings.sensorLocationEnabled,
+                        switchTag = "sensor_location_switch",
+                        onCheckedChange = { enabled ->
+                            if (!enabled) {
+                                onUpdateSensorToggle { it.copy(sensorLocationEnabled = false) }
+                            } else {
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) {
+                                    onUpdateSensorToggle { it.copy(sensorLocationEnabled = true) }
+                                } else {
+                                    coarseLocationPermissionLauncher.launch(
+                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                    )
+                                }
+                            }
+                        },
+                    )
+                    if (settings.sensorLocationEnabled) {
+                        OutlinedButton(
+                            onClick = onTriggerCoarseLocation,
+                            enabled = sensorState.busySensor == null,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("sensor_location_run_button"),
+                        ) {
+                            if (sensorState.busySensor == "location") {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.LocationOn,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.sensor_location_action))
+                        }
+                        sensorState.lastCoarseLocation?.let { loc ->
+                            Text(
+                                text = loc.toDisplaySummary(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EmeraldOk,
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 3. Speech (Text-to-Speech, 1..400 chars)
+                    SensorToggleRow(
+                        title = stringResource(R.string.sensor_speech_title),
+                        subtitle = stringResource(R.string.sensor_speech_desc),
+                        checked = settings.sensorSpeechEnabled,
+                        switchTag = "sensor_speech_switch",
+                        onCheckedChange = { enabled ->
+                            onUpdateSensorToggle { it.copy(sensorSpeechEnabled = enabled) }
+                        },
+                    )
+                    if (settings.sensorSpeechEnabled) {
+                        val trimmedLen = speechDraft.trim().length
+                        val speechValid = trimmedLen in SensorPolicy.MIN_SPEECH_CHARS..SensorPolicy.MAX_SPEECH_CHARS
+                        OutlinedTextField(
+                            value = speechDraft,
+                            onValueChange = { speechDraft = it },
+                            label = { Text(stringResource(R.string.sensor_speech_input_label)) },
+                            supportingText = {
+                                Text(
+                                    text = "$trimmedLen / ${SensorPolicy.MAX_SPEECH_CHARS} chars",
+                                    color = if (trimmedLen > SensorPolicy.MAX_SPEECH_CHARS) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            },
+                            isError = trimmedLen > SensorPolicy.MAX_SPEECH_CHARS,
+                            maxLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sensor_speech_input"),
+                        )
+                        OutlinedButton(
+                            onClick = { onTriggerSpeak(speechDraft) },
+                            enabled = speechValid && sensorState.busySensor == null,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("sensor_speech_run_button"),
+                        ) {
+                            if (sensorState.busySensor == "speech") {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.sensor_speech_action))
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // 4. Camera Snapshot (CAMERA requested ONLY when switched ON; in-memory only)
+                    SensorToggleRow(
+                        title = stringResource(R.string.sensor_camera_title),
+                        subtitle = stringResource(R.string.sensor_camera_desc),
+                        checked = settings.sensorCameraEnabled,
+                        switchTag = "sensor_camera_switch",
+                        onCheckedChange = { enabled ->
+                            if (!enabled) {
+                                onUpdateSensorToggle { it.copy(sensorCameraEnabled = false) }
+                            } else {
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) {
+                                    onUpdateSensorToggle { it.copy(sensorCameraEnabled = true) }
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
+                        },
+                    )
+                    if (settings.sensorCameraEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.sensor_camera_front_toggle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Switch(
+                                checked = useFrontCamera,
+                                onCheckedChange = { useFrontCamera = it },
+                                modifier = Modifier.testTag("sensor_camera_front_switch"),
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = { onTriggerCamera(lifecycleOwner, useFrontCamera) },
+                                enabled = sensorState.busySensor == null,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("sensor_camera_run_button"),
+                            ) {
+                                if (sensorState.busySensor == "camera") {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.CameraAlt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.sensor_camera_action))
+                            }
+
+                            if (sensorState.pendingCameraSnapshot != null) {
+                                TextButton(
+                                    onClick = onDiscardCameraSnapshot,
+                                    modifier = Modifier.testTag("sensor_camera_discard_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Discard")
+                                }
+                            }
+                        }
+
+                        if (previewBitmap != null && sensorState.pendingCameraSnapshot != null) {
+                            val snap = sensorState.pendingCameraSnapshot
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "${snap.lensLabel} • ${snap.width}x${snap.height} px (RAM only, not saved)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldOk,
+                                )
+                                Image(
+                                    bitmap = previewBitmap,
+                                    contentDescription = stringResource(R.string.sensor_camera_preview_cd),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(160.dp)
+                                        .clip(RoundedCornerShape(14.dp)),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Diagnostic Log Card (Last 100 actions, metadata only)
+        item(key = "diagnostic_log_header") {
+            Surface(
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_logs_section),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_logs_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (logs.isEmpty()) {
+            item(key = "diagnostic_log_empty") {
+                Surface(
+                    shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_logs_empty),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+        } else {
+            items(logs, key = { it.id }) { log ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = LOG_TIMESTAMP_FORMATTER.format(Instant.ofEpochMilli(log.timestamp)),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = log.action.uppercase(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (log.ok) {
+                                    EmeraldOk.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                                },
+                            ) {
+                                Text(
+                                    text = if (log.ok) "OK" else "FAIL",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (log.ok) EmeraldOk else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+            }
+        }
+
+        item(key = "settings_bottom_spacer") {
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    if (showClearSecretsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearSecretsDialog = false },
+            title = { Text(stringResource(R.string.settings_clear_secrets_dialog_title)) },
+            text = { Text(stringResource(R.string.settings_clear_secrets_dialog_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearSecretsDialog = false
+                        onClearSecrets()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("settings_clear_secrets_confirm_button"),
+                ) {
+                    Text(stringResource(R.string.settings_clear_secrets_button))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearSecretsDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SensorToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    switchTag: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(switchTag),
+        )
+    }
+}
+
+@Composable
+private fun StatusMetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}

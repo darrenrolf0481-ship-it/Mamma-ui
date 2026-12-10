@@ -1,0 +1,629 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
+import com.example.data.local.ChatMessageEntity
+import com.example.security.AppSettings
+import com.example.sensors.SensorPolicy
+import com.example.ui.SensorRuntimeState
+import com.example.ui.VaultCounts
+import com.example.ui.theme.CyanPrimary
+import com.example.ui.theme.EmeraldOk
+import com.example.ui.theme.IndigoSecondary
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val CHAT_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+
+@Composable
+fun ChatScreen(
+    messages: List<ChatMessageEntity>,
+    settings: AppSettings,
+    counts: VaultCounts,
+    sensorState: SensorRuntimeState,
+    isSending: Boolean,
+    onSend: (String) -> Unit,
+    onClearChat: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onTriggerStatus: ((String) -> Unit) -> Unit,
+    onTriggerCoarseLocation: ((String) -> Unit) -> Unit,
+    onTriggerSpeak: (String) -> Unit,
+    onTriggerCamera: (LifecycleOwner, Boolean) -> Unit,
+    onDiscardCameraSnapshot: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var draft by rememberSaveable { mutableStateOf("") }
+    var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val anySensorEnabled = settings.sensorStatusEnabled ||
+        settings.sensorLocationEnabled ||
+        settings.sensorSpeechEnabled ||
+        settings.sensorCameraEnabled
+
+    LaunchedEffect(messages.size, isSending) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Header inspired by mama-ui Header.tsx
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    CyanPrimary.copy(alpha = 0.24f),
+                                    IndigoSecondary.copy(alpha = 0.24f),
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Bolt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.chat_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (settings.isLlmReady) {
+                                EmeraldOk.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f)
+                            },
+                        ) {
+                            Text(
+                                text = if (settings.isLlmReady) "HTTPS READY" else "SETUP NEEDED",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (settings.isLlmReady) {
+                                    EmeraldOk
+                                } else {
+                                    MaterialTheme.colorScheme.tertiary
+                                },
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (settings.llmModelId.isNotBlank()) {
+                            "${settings.llmModelId} • ${counts.totalMemories}M / ${counts.totalJournals}J context"
+                        } else {
+                            stringResource(R.string.chat_subtitle)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                IconButton(
+                    onClick = { showClearDialog = true },
+                    enabled = messages.isNotEmpty() && !isSending,
+                    modifier = Modifier.testTag("chat_clear_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteSweep,
+                        contentDescription = stringResource(R.string.chat_clear_cd),
+                        tint = if (messages.isNotEmpty()) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        },
+                    )
+                }
+            }
+        }
+
+        // Messages container
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            if (messages.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(28.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = stringResource(R.string.chat_empty_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.chat_empty_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.widthIn(max = 360.dp),
+                    )
+                    if (!settings.isLlmReady) {
+                        Spacer(Modifier.height(20.dp))
+                        OutlinedButton(
+                            onClick = onOpenSettings,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                            modifier = Modifier.testTag("chat_open_settings_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.chat_configure_cta))
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(messages, key = { it.id }) { msg ->
+                        ChatBubble(message = msg)
+                    }
+                    if (isSending) {
+                        item(key = "sending_indicator") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(top = 4.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = stringResource(R.string.chat_sending),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Explicit switch-gated sensor tools (only shown when enabled in Settings)
+        if (anySensorEnabled) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (settings.sensorStatusEnabled) {
+                    item(key = "chat_sensor_status") {
+                        AssistChip(
+                            onClick = {
+                                onTriggerStatus { summary ->
+                                    draft = if (draft.isBlank()) summary else "$draft\n$summary"
+                                }
+                            },
+                            enabled = sensorState.busySensor == null,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Sensors,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Status") },
+                            modifier = Modifier.testTag("chat_sensor_status_chip"),
+                        )
+                    }
+                }
+                if (settings.sensorLocationEnabled) {
+                    item(key = "chat_sensor_location") {
+                        AssistChip(
+                            onClick = {
+                                onTriggerCoarseLocation { summary ->
+                                    draft = if (draft.isBlank()) summary else "$draft\n$summary"
+                                }
+                            },
+                            enabled = sensorState.busySensor == null,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.LocationOn,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Coarse Loc") },
+                            modifier = Modifier.testTag("chat_sensor_location_chip"),
+                        )
+                    }
+                }
+                if (settings.sensorSpeechEnabled) {
+                    val lastAssistantText = messages.lastOrNull { it.role == "assistant" }?.content
+                    item(key = "chat_sensor_speak") {
+                        AssistChip(
+                            onClick = {
+                                val textToSpeak = (lastAssistantText ?: draft).trim()
+                                    .take(SensorPolicy.MAX_SPEECH_CHARS)
+                                onTriggerSpeak(textToSpeak)
+                            },
+                            enabled = sensorState.busySensor == null &&
+                                (!lastAssistantText.isNullOrBlank() || draft.isNotBlank()),
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Speak") },
+                            modifier = Modifier.testTag("chat_sensor_speak_chip"),
+                        )
+                    }
+                }
+                if (settings.sensorCameraEnabled) {
+                    item(key = "chat_sensor_camera") {
+                        AssistChip(
+                            onClick = {
+                                val wantsFront = draft.lowercase().let {
+                                    it.contains("front camera") || it.contains("selfie")
+                                }
+                                onTriggerCamera(lifecycleOwner, wantsFront)
+                            },
+                            enabled = sensorState.busySensor == null,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Snapshot") },
+                            modifier = Modifier.testTag("chat_sensor_camera_chip"),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Transient in-memory camera snapshot badge
+        sensorState.pendingCameraSnapshot?.let { snap ->
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CameraAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "${snap.lensLabel} (${snap.width}x${snap.height} px • RAM only)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    IconButton(
+                        onClick = onDiscardCameraSnapshot,
+                        modifier = Modifier.testTag("chat_discard_snapshot_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Discard snapshot",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Composer row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.chat_input_placeholder),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                maxLines = 4,
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("chat_message_input"),
+            )
+
+            FilledIconButton(
+                onClick = {
+                    val textToSend = draft.trim()
+                    if (textToSend.isNotEmpty() || sensorState.pendingCameraSnapshot != null) {
+                        draft = ""
+                        onSend(textToSend)
+                    }
+                },
+                enabled = (draft.isNotBlank() || sensorState.pendingCameraSnapshot != null) && !isSending,
+                shape = RoundedCornerShape(16.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                ),
+                modifier = Modifier
+                    .size(52.dp)
+                    .testTag("chat_send_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Send,
+                    contentDescription = stringResource(R.string.chat_send_cd),
+                )
+            }
+        }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text(stringResource(R.string.chat_clear_dialog_title)) },
+            text = { Text(stringResource(R.string.chat_clear_dialog_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearDialog = false
+                        onClearChat()
+                    },
+                    modifier = Modifier.testTag("chat_clear_confirm_button"),
+                ) {
+                    Text(stringResource(R.string.chat_clear_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ChatBubble(message: ChatMessageEntity) {
+    val isUser = message.role == "user"
+    val isSystem = message.role == "system"
+    val timeLabel = CHAT_TIME_FORMATTER.format(Instant.ofEpochMilli(message.createdAt))
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Top,
+    ) {
+        if (!isUser) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(
+                        if (isSystem) {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        }
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isSystem) Icons.Filled.ErrorOutline else Icons.Filled.Bolt,
+                    contentDescription = null,
+                    tint = if (isSystem) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+        }
+
+        Surface(
+            shape = RoundedCornerShape(
+                topStart = if (isUser) 18.dp else 4.dp,
+                topEnd = if (isUser) 4.dp else 18.dp,
+                bottomStart = 18.dp,
+                bottomEnd = 18.dp,
+            ),
+            color = when {
+                isUser -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                isSystem -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+            },
+            border = BorderStroke(
+                width = 1.dp,
+                color = when {
+                    isUser -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    isSystem -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                },
+            ),
+            modifier = Modifier.widthIn(max = 310.dp),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text(
+                    text = message.content,
+                    style = if (isSystem) {
+                        MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic)
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
+                    color = if (isSystem) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                )
+            }
+        }
+
+        if (isUser) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                    .align(Alignment.Top),
+            )
+        }
+    }
+}

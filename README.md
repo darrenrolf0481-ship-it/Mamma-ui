@@ -1,11 +1,73 @@
-<div align="center">
+# Mama — Local-First Android Companion
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+A native Kotlin + Jetpack Compose personal-use companion app inspired by the dark obsidian aesthetic of `mama-ui`. All chat history, memories, and daily journal entries stay locally on-device in Room/SQLite with full Storage Access Framework (SAF) JSON backup/restore, Android Keystore-encrypted settings, and explicit switch-gated in-app phone sensors.
 
-  <h1>Built with AI Studio</h2>
+## Build & Test Steps
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+```bash
+# Build installable debug APK
+./gradlew assembleDebug
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+# Run all JVM unit tests (SAF JSON round-trip, URL validation, diagnostic redaction, encrypted settings, sensor policies)
+./gradlew :app:testDebugUnitTest
+```
 
-</div>
+Output debug APK path:
+`app/build/outputs/apk/debug/app-debug.apk`
+
+> **SDK Note:** `minSdk` is set to `29` as requested. `compileSdk` and `targetSdk` remain `36` to stay compatible with the container's Android Gradle Plugin (`9.1.1`) and AndroidX Core (`1.18.0`) toolchain.
+
+## Permissions Table
+
+| Permission | Type | Reason |
+| --- | --- | --- |
+| `android.permission.INTERNET` | Install-time | Strictly for user-initiated chat requests to the user-configured HTTPS LLM endpoint. |
+| `android.permission.ACCESS_COARSE_LOCATION` | Runtime, switch-gated | Requested **only** when the user turns ON the **Coarse Location** switch (OFF by default). Reads one network/coarse fix with a 10 s timeout, rounds coordinates to 2 decimal places (~1 km), and never stores or logs them. |
+| `android.permission.CAMERA` | Runtime, switch-gated | Requested **only** when the user turns ON the **Camera Snapshot** switch (OFF by default). Captures one still via CameraX (back camera by default, downscaled to max 1024 px long side) strictly in memory — never written to gallery or storage. |
+
+No storage permissions are requested: Export/Import uses Android Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE` and `ACTION_OPEN_DOCUMENT`).
+
+## Security Hardening
+
+- `android:allowBackup="false"`
+- `android:usesCleartextTraffic="false"` with `res/xml/network_security_config.xml` permitting cleartext **only** to `127.0.0.1`
+- All Android components are non-exported except the launcher `MainActivity`
+- `EncryptedSettingsManager` stores all user preferences and API keys exclusively in `EncryptedSharedPreferences` backed by Android Keystore (`MasterKey.KeyScheme.AES256_GCM`, `AES256_SIV` keys / `AES256_GCM` values), supports one-tap secret erasure (`clearSecrets()`), and recovers from Keystore corruption by recreating the encrypted store without ever falling back to plaintext `SharedPreferences`
+- All 4 **Phone Sensors** switches (Device Status, Coarse Location, Speech TTS, Camera Snapshot) are **OFF by default**, never run on timers or in the background, and execute only on explicit user trigger
+- Diagnostic logs are structurally limited to `(timestamp, action_code, ok/fail)` (last 100 entries, including `sensor_status`, `sensor_location`, `sensor_speak`, `sensor_camera`) and never store chat text, memory bodies, journal entries, coordinates, speech text, image data, or secrets
+- Zero hardcoded keys, personal details, or sample memories
+
+## Dependencies
+
+| Dependency | Version | Reason |
+| --- | --- | --- |
+| `androidx.core:core-ktx` | `1.18.0` | Core Kotlin Android extensions |
+| `androidx.activity:activity-compose` | `1.10.1` | Edge-to-edge activity, Compose host, SAF & `RequestPermission` launchers |
+| `androidx.compose:compose-bom` | `2024.09.00` | Jetpack Compose UI, Material 3, and Material Icons |
+| `androidx.camera:camera-core` | `1.5.0` | CameraX core still-image capture API (switch-gated in-memory snapshot) |
+| `androidx.camera:camera-camera2` | `1.5.0` | CameraX Camera2 backend implementation |
+| `androidx.camera:camera-lifecycle` | `1.5.0` | Lifecycle-bound CameraX session binding and immediate unbinding |
+| `androidx.lifecycle:lifecycle-runtime-ktx` / `runtime-compose` / `viewmodel-compose` | `2.8.7` | Lifecycle-aware `StateFlow` collection and `ViewModel` |
+| `androidx.room:room-runtime` / `room-ktx` / `room-compiler` (KSP) | `2.7.0` | Local on-device SQLite persistence for Chat, Memory Vault, Journal, and Diagnostic Log |
+| `androidx.security:security-crypto` | `1.1.0-alpha06` | Android Keystore-backed `EncryptedSharedPreferences` for API keys and preferences |
+| `androidx.documentfile:documentfile` | `1.0.1` | SAF folder (`ACTION_OPEN_DOCUMENT_TREE`) file creation and document display names |
+| `org.jetbrains.kotlinx:kotlinx-coroutines-core` / `android` | `1.10.2` | Asynchronous Room, SAF I/O, sensor reads, and network execution |
+| `com.squareup.okhttp3:okhttp` | `4.10.0` | Minimal HTTP client for user-initiated HTTPS LLM requests |
+| `com.squareup.moshi:moshi-kotlin` + `moshi-kotlin-codegen` (KSP) | `1.15.2` | Code-generated JSON serialization for SAF backup bundles and OpenAI-compatible payloads |
+| `junit` / `kotlinx-coroutines-test` / `robolectric` / `androidx.test` | `4.13.2` / `1.10.2` / `4.16.1` | Local JVM unit tests |
+
+All unused template dependencies (including Firebase, Google Play Services, `play-services-location`, `accompanist-permissions`, `camera-view`, Retrofit, and HTTP logging interceptors) are commented out and excluded from the APK.
+
+## What This App Cannot Do
+
+- Cannot read SMS, call logs, contacts, email, calendar, clipboard, or other apps' content.
+- Cannot use Accessibility services, screen capture, overlays, or install other packages.
+- Cannot record audio or video (`RECORD_AUDIO` is never declared), nor capture camera frames automatically or save snapshots to gallery/external storage.
+- Cannot access fine/GPS location (`ACCESS_FINE_LOCATION` is never declared), background location, or store/log coordinates (coarse fixes are rounded to 2 decimal places and kept strictly transient in memory).
+- Cannot run sensors in the background, on a timer, or at app launch — every sensor switch starts OFF and executes only on explicit user action.
+- Cannot scan Bluetooth or Wi-Fi networks, or start automatically at device boot.
+- Cannot send analytics, crash reports, telemetry, ads, update checks, or background network requests.
+- Cannot connect to Firebase, Google Play Services, or render WebViews.
+- Cannot send chat requests to unencrypted `http://` URLs outside `127.0.0.1`.
+- Cannot log memory contents, journal text, chat messages, coordinates, speech text, image data, or API keys.
+- Cannot execute shell commands (`Runtime.exec`), dynamic code loading, native binaries, or hidden endpoints.

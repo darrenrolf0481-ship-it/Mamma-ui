@@ -1,0 +1,154 @@
+package com.example
+
+import com.example.security.AppSettings
+import com.example.security.EncryptedPreferencesBackend
+import com.example.security.EncryptedPreferencesEditor
+import com.example.security.EncryptedSettingsManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EncryptedSettingsManagerTest {
+
+    private class InMemoryEncryptedBackend : EncryptedPreferencesBackend {
+        private val store = mutableMapOf<String, Any>()
+
+        override fun getString(key: String, defaultValue: String): String =
+            store[key] as? String ?: defaultValue
+
+        override fun getBoolean(key: String, defaultValue: Boolean): Boolean =
+            store[key] as? Boolean ?: defaultValue
+
+        override fun getInt(key: String, defaultValue: Int): Int =
+            store[key] as? Int ?: defaultValue
+
+        override fun editAll(block: EncryptedPreferencesEditor.() -> Unit) {
+            val pendingPuts = mutableMapOf<String, Any>()
+            val pendingRemovals = mutableSetOf<String>()
+            val editor = object : EncryptedPreferencesEditor {
+                override fun putString(key: String, value: String) {
+                    pendingPuts[key] = value
+                    pendingRemovals.remove(key)
+                }
+
+                override fun putBoolean(key: String, value: Boolean) {
+                    pendingPuts[key] = value
+                    pendingRemovals.remove(key)
+                }
+
+                override fun putInt(key: String, value: Int) {
+                    pendingPuts[key] = value
+                    pendingRemovals.remove(key)
+                }
+
+                override fun remove(key: String) {
+                    pendingRemovals.add(key)
+                    pendingPuts.remove(key)
+                }
+            }
+            editor.block()
+            pendingRemovals.forEach { store.remove(it) }
+            store.putAll(pendingPuts)
+        }
+
+        override fun clearAll() {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun savePersistsAcrossInstancesAndTrimsValues() {
+        val backend = InMemoryEncryptedBackend()
+        val manager = EncryptedSettingsManager(backend)
+
+        assertFalse(manager.current().isLlmReady)
+        assertEquals(AppSettings.DEFAULT_LLM_ENDPOINT, manager.current().llmEndpointUrl)
+
+        manager.save(
+            AppSettings(
+                llmEndpointUrl = "  https://openrouter.ai/api/v1/chat/completions  ",
+                llmModelId = "  test/model-1  ",
+                llmApiKey = "  sk-test-12345678  ",
+                loopbackEnabled = true,
+                loopbackBaseUrl = "  http://127.0.0.1:8765  ",
+                loopbackBearerToken = "  local-token-xyz  ",
+                includeMemoryContext = false,
+                includeJournalContext = true,
+                maxContextMemories = 99,
+            )
+        )
+
+        val reloaded = EncryptedSettingsManager(backend).current()
+        assertTrue(reloaded.isLlmReady)
+        assertEquals("https://openrouter.ai/api/v1/chat/completions", reloaded.llmEndpointUrl)
+        assertEquals("test/model-1", reloaded.llmModelId)
+        assertEquals("sk-test-12345678", reloaded.llmApiKey)
+        assertTrue(reloaded.loopbackEnabled)
+        assertEquals("http://127.0.0.1:8765", reloaded.loopbackBaseUrl)
+        assertEquals("local-token-xyz", reloaded.loopbackBearerToken)
+        assertFalse(reloaded.includeMemoryContext)
+        assertTrue(reloaded.includeJournalContext)
+        assertEquals(AppSettings.MAX_CONTEXT_MEMORIES, reloaded.maxContextMemories)
+    }
+
+    @Test
+    fun clearSecretsRemovesOnlyApiKeyAndBearerToken() {
+        val backend = InMemoryEncryptedBackend()
+        val manager = EncryptedSettingsManager(backend)
+
+        manager.save(
+            AppSettings(
+                llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+                llmModelId = "test/model-2",
+                llmApiKey = "sk-secret-key",
+                loopbackEnabled = true,
+                loopbackBaseUrl = "http://127.0.0.1:8765",
+                loopbackBearerToken = "bearer-secret",
+                includeMemoryContext = false,
+                includeJournalContext = false,
+                maxContextMemories = 4,
+            )
+        )
+
+        manager.clearSecrets()
+
+        val afterClear = manager.settings.value
+        assertEquals("", afterClear.llmApiKey)
+        assertEquals("", afterClear.loopbackBearerToken)
+        assertFalse(afterClear.isLlmReady)
+        assertEquals("test/model-2", afterClear.llmModelId)
+        assertFalse(afterClear.includeMemoryContext)
+        assertEquals(4, afterClear.maxContextMemories)
+    }
+
+    @Test
+    fun updateAndResetToDefaultsWorkReactively() {
+        val backend = InMemoryEncryptedBackend()
+        val manager = EncryptedSettingsManager(backend)
+
+        // All 4 phone sensor switches must be OFF by default
+        assertFalse(manager.current().sensorStatusEnabled)
+        assertFalse(manager.current().sensorLocationEnabled)
+        assertFalse(manager.current().sensorSpeechEnabled)
+        assertFalse(manager.current().sensorCameraEnabled)
+
+        manager.update {
+            it.copy(
+                llmModelId = "custom/model",
+                maxContextMemories = 0,
+                sensorStatusEnabled = true,
+                sensorSpeechEnabled = true,
+            )
+        }
+        assertEquals("custom/model", manager.settings.value.llmModelId)
+        assertEquals(AppSettings.MIN_CONTEXT_MEMORIES, manager.settings.value.maxContextMemories)
+        assertTrue(manager.settings.value.sensorStatusEnabled)
+        assertTrue(manager.settings.value.sensorSpeechEnabled)
+        assertFalse(manager.settings.value.sensorLocationEnabled)
+        assertFalse(manager.settings.value.sensorCameraEnabled)
+
+        manager.resetToDefaults()
+        assertEquals(AppSettings(), manager.settings.value)
+    }
+}

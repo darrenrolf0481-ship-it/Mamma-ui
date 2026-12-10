@@ -1,0 +1,415 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.BannerNotice
+import com.example.ui.CompanionTab
+import com.example.ui.CompanionViewModel
+import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.JournalScreen
+import com.example.ui.screens.MemoryVaultScreen
+import com.example.ui.screens.SettingsStatusScreen
+import com.example.ui.theme.CyanPrimary
+import com.example.ui.theme.IndigoSecondary
+import com.example.ui.theme.MamaCompanionTheme
+import com.example.ui.theme.ObsidianBg
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        setContent {
+            MamaCompanionTheme {
+                MamaCompanionApp()
+            }
+        }
+    }
+}
+
+private data class NavDestination(
+    val tab: CompanionTab,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String,
+)
+
+private val NAV_DESTINATIONS = listOf(
+    NavDestination(
+        tab = CompanionTab.CHAT,
+        labelRes = R.string.nav_chat,
+        selectedIcon = Icons.Filled.Bolt,
+        unselectedIcon = Icons.Outlined.Bolt,
+        testTag = "nav_tab_chat",
+    ),
+    NavDestination(
+        tab = CompanionTab.VAULT,
+        labelRes = R.string.nav_vault,
+        selectedIcon = Icons.Filled.Shield,
+        unselectedIcon = Icons.Outlined.Shield,
+        testTag = "nav_tab_vault",
+    ),
+    NavDestination(
+        tab = CompanionTab.JOURNAL,
+        labelRes = R.string.nav_journal,
+        selectedIcon = Icons.Filled.Book,
+        unselectedIcon = Icons.Outlined.Book,
+        testTag = "nav_tab_journal",
+    ),
+    NavDestination(
+        tab = CompanionTab.SETTINGS,
+        labelRes = R.string.nav_settings,
+        selectedIcon = Icons.Filled.Settings,
+        unselectedIcon = Icons.Outlined.Settings,
+        testTag = "nav_tab_settings",
+    ),
+)
+
+@Composable
+fun MamaCompanionApp(
+    viewModel: CompanionViewModel = viewModel(),
+) {
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val memories by viewModel.memories.collectAsStateWithLifecycle()
+    val journalEntries by viewModel.journalEntries.collectAsStateWithLifecycle()
+    val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
+    val counts by viewModel.vaultCounts.collectAsStateWithLifecycle()
+    val isSendingChat by viewModel.isSendingChat.collectAsStateWithLifecycle()
+    val isTransferringSaf by viewModel.isTransferringSaf.collectAsStateWithLifecycle()
+    val sensorState by viewModel.sensorState.collectAsStateWithLifecycle()
+    val notice by viewModel.notice.collectAsStateWithLifecycle()
+    val lastSafSummary by viewModel.lastSafSummary.collectAsStateWithLifecycle()
+
+    // SAF folder picker for Export (zero storage permissions required)
+    val exportFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.exportBackupToFolder(treeUri)
+        }
+    }
+
+    // SAF file picker for Import / Restore (zero storage permissions required)
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { documentUri ->
+        if (documentUri != null) {
+            viewModel.importBackupFromDocument(documentUri)
+        }
+    }
+
+    // Secondary tabs return cleanly to Chat on system Back
+    BackHandler(enabled = selectedTab != CompanionTab.CHAT) {
+        viewModel.selectTab(CompanionTab.CHAT)
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBg)
+            .drawBehind {
+                // Subtle obsidian mesh atmosphere inspired by mama-ui/src/index.css
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(CyanPrimary.copy(alpha = 0.08f), Color.Transparent),
+                        center = Offset(size.width * 0.12f, size.height * 0.08f),
+                        radius = size.maxDimension * 0.55f,
+                    ),
+                    radius = size.maxDimension * 0.55f,
+                    center = Offset(size.width * 0.12f, size.height * 0.08f),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(IndigoSecondary.copy(alpha = 0.08f), Color.Transparent),
+                        center = Offset(size.width * 0.90f, size.height * 0.88f),
+                        radius = size.maxDimension * 0.60f,
+                    ),
+                    radius = size.maxDimension * 0.60f,
+                    center = Offset(size.width * 0.90f, size.height * 0.88f),
+                )
+            },
+    ) {
+        val useNavigationRail = maxWidth >= 700.dp
+
+        val activeScreenContent: @Composable (Modifier) -> Unit = { contentMod ->
+            Box(
+                modifier = contentMod.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 840.dp),
+                ) {
+                    if (notice != null) {
+                        NoticeBanner(
+                            notice = notice!!,
+                            onDismiss = { viewModel.dismissNotice() },
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                        )
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (selectedTab) {
+                            CompanionTab.CHAT -> ChatScreen(
+                                messages = chatMessages,
+                                settings = settings,
+                                counts = counts,
+                                sensorState = sensorState,
+                                isSending = isSendingChat,
+                                onSend = viewModel::sendChatMessage,
+                                onClearChat = viewModel::clearChat,
+                                onOpenSettings = { viewModel.selectTab(CompanionTab.SETTINGS) },
+                                onTriggerStatus = { cb -> viewModel.triggerDeviceStatus(cb) },
+                                onTriggerCoarseLocation = { cb -> viewModel.triggerCoarseLocation(cb) },
+                                onTriggerSpeak = viewModel::triggerSpeak,
+                                onTriggerCamera = viewModel::triggerCameraSnapshot,
+                                onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
+                            )
+                            CompanionTab.VAULT -> MemoryVaultScreen(
+                                memories = memories,
+                                counts = counts,
+                                isTransferringSaf = isTransferringSaf,
+                                lastSafSummary = lastSafSummary,
+                                onSaveMemory = viewModel::saveMemory,
+                                onTogglePin = viewModel::togglePin,
+                                onDeleteMemory = viewModel::deleteMemory,
+                                onRequestExportFolder = { exportFolderLauncher.launch(null) },
+                                onRequestImportFile = {
+                                    importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                            )
+                            CompanionTab.JOURNAL -> JournalScreen(
+                                entries = journalEntries,
+                                onSaveEntry = viewModel::saveJournalEntry,
+                                onDeleteEntry = viewModel::deleteJournalEntry,
+                            )
+                            CompanionTab.SETTINGS -> SettingsStatusScreen(
+                                settings = settings,
+                                counts = counts,
+                                logs = diagnosticLogs,
+                                sensorState = sensorState,
+                                onSaveSettings = viewModel::saveSettings,
+                                onUpdateSensorToggle = viewModel::updateSensorToggle,
+                                onClearSecrets = viewModel::clearStoredSecrets,
+                                onTriggerStatus = { viewModel.triggerDeviceStatus() },
+                                onTriggerCoarseLocation = { viewModel.triggerCoarseLocation() },
+                                onTriggerSpeak = viewModel::triggerSpeak,
+                                onTriggerCamera = viewModel::triggerCameraSnapshot,
+                                onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
+                                onPermissionDenied = { msg ->
+                                    viewModel.showNotice("Permission Required", msg, isError = true)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (useNavigationRail) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            ) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    modifier = Modifier.fillMaxHeight(),
+                ) {
+                    NAV_DESTINATIONS.forEach { dest ->
+                        val selected = selectedTab == dest.tab
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { viewModel.selectTab(dest.tab) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                    contentDescription = stringResource(dest.labelRes),
+                                )
+                            },
+                            label = { Text(stringResource(dest.labelRes)) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            ),
+                            modifier = Modifier.testTag(dest.testTag),
+                        )
+                    }
+                }
+                activeScreenContent(Modifier.weight(1f))
+            }
+        } else {
+            Scaffold(
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                bottomBar = {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        windowInsets = WindowInsets.navigationBars,
+                    ) {
+                        NAV_DESTINATIONS.forEach { dest ->
+                            val selected = selectedTab == dest.tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { viewModel.selectTab(dest.tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(dest.labelRes),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.testTag(dest.testTag),
+                            )
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                activeScreenContent(Modifier.padding(innerPadding))
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoticeBanner(
+    notice: BannerNotice,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = if (notice.isError) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f)
+        } else {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (notice.isError) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            },
+        ),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = notice.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (notice.isError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    },
+                )
+                Text(
+                    text = notice.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (notice.isError) {
+                        MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f)
+                    },
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("notice_dismiss_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.action_dismiss),
+                    tint = if (notice.isError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    },
+                )
+            }
+        }
+    }
+}

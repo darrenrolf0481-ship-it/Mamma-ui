@@ -1,0 +1,113 @@
+<resources>
+    <string name="app_name">Mama</string>
+
+    <!-- Navigation -->
+    <string name="nav_chat">Chat</string>
+    <string name="nav_vault">Vault</string>
+    <string name="nav_journal">Journal</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Chat -->
+    <string name="chat_title">Core Chat</string>
+    <string name="chat_subtitle">LOCAL-FIRST UPLINK</string>
+    <string name="chat_input_placeholder">Message companion…</string>
+    <string name="chat_send_cd">Send message</string>
+    <string name="chat_clear_cd">Clear chat history</string>
+    <string name="chat_clear_dialog_title">Clear chat view?</string>
+    <string name="chat_clear_dialog_body">This removes local chat messages from the conversation screen. Your saved Memories and Journal entries will not be touched.</string>
+    <string name="chat_clear_confirm">Clear Chat</string>
+    <string name="chat_empty_title">Local Companion Ready</string>
+    <string name="chat_empty_body">Messages stay on this device. When you tap Send, relevant Memory Vault and Journal context is sent only to your configured HTTPS endpoint.</string>
+    <string name="chat_configure_cta">Open Settings</string>
+    <string name="chat_sending">Transmitting…</string>
+
+    <!-- Memory Vault -->
+    <string name="vault_title">Memory Vault</string>
+    <string name="vault_subtitle">ON-DEVICE SQLITE ARCHIVE</string>
+    <string name="vault_search_placeholder">Search memories or tags…</string>
+    <string name="vault_filter_all">All</string>
+    <string name="vault_filter_pinned">Pinned</string>
+    <string name="vault_export_button">Export</string>
+    <string name="vault_import_button">Import</string>
+    <string name="vault_add_cd">New memory</string>
+    <string name="vault_edit_cd">Edit memory</string>
+    <string name="vault_delete_cd">Delete memory</string>
+    <string name="vault_pin_cd">Toggle pin</string>
+    <string name="vault_delete_dialog_title">Delete memory?</string>
+    <string name="vault_delete_dialog_body">This permanently removes this memory from local storage. Consider exporting a SAF backup first.</string>
+    <string name="vault_empty_title">No memories stored yet</string>
+    <string name="vault_empty_body">Add a memory or import an existing SAF JSON backup bundle.</string>
+    <string name="vault_empty_search">No memories match your current filter.</string>
+    <string name="vault_editor_new_title">New Memory</string>
+    <string name="vault_editor_edit_title">Edit Memory</string>
+    <string name="vault_field_title">Title / Summary</string>
+    <string name="vault_field_body">Memory Body</string>
+    <string name="vault_field_tags">Tags (comma separated)</string>
+    <string name="vault_field_pinned">Pin to priority context</string>
+
+    <!-- Journal -->
+    <string name="journal_title">Journal</string>
+    <string name="journal_subtitle">DAILY EXPERIENTIAL LOG</string>
+    <string name="journal_search_placeholder">Search journal entries…</string>
+    <string name="journal_prev_cd">Older entry</string>
+    <string name="journal_next_cd">Newer entry</string>
+    <string name="journal_add_cd">Write journal entry</string>
+    <string name="journal_edit_cd">Edit journal entry</string>
+    <string name="journal_delete_cd">Delete journal entry</string>
+    <string name="journal_delete_dialog_title">Delete journal entry?</string>
+    <string name="journal_delete_dialog_body">This removes the selected daily journal entry from local SQLite storage.</string>
+    <string name="journal_empty_title">No journal entries yet</string>
+    <string name="journal_empty_body">Write your first daily reflection. All journal days are included automatically in SAF Export/Import bundles.</string>
+    <string name="journal_field_date">Date (YYYY-MM-DD)</string>
+    <string name="journal_field_title">Entry Title</string>
+    <string name="journal_field_body">Reflection / Notes (Markdown or plain text)</string>
+
+    <!-- Settings & Status -->
+    <string name="settings_title">Settings &amp; Status</string>
+    <string name="settings_subtitle">ENCRYPTED KEYSTORE &amp; TELEMETRY</string>
+    <string name="settings_llm_section">LLM Endpoint (HTTPS Only)</string>
+    <string name="settings_endpoint_label">OpenAI-Compatible Endpoint URL</string>
+    <string name="settings_model_label">Model ID</string>
+    <string name="settings_apikey_label">API Key (Encrypted Keystore)</string>
+    <string name="settings_save_button">Save Configuration</string>
+    <string name="settings_loopback_section">Local Phone Tools Loopback</string>
+    <string name="settings_loopback_toggle">Enable 127.0.0.1 loopback</string>
+    <string name="settings_loopback_url_label">Loopback Base URL</string>
+    <string name="settings_loopback_token_label">Bearer Token (Encrypted Keystore)</string>
+    <string name="settings_loopback_test_button">Test Loopback</string>
+    <string name="settings_counts_section">Local Vault Status</string>
+    <string name="settings_logs_section">Diagnostic Log (Last 100 Actions)</string>
+    <string name="settings_logs_note">Records only timestamp, action code, and ok/fail. Never logs message, memory, journal, or key content.</string>
+    <string name="settings_logs_empty">No diagnostic actions recorded yet.</string>
+    <string name="settings_toggle_secret_cd">Toggle secret visibility</string>
+    <string name="settings_include_memory_context">Include Memory Vault context</string>
+    <string name="settings_include_journal_context">Include recent Journal context</string>
+    <string name="settings_clear_secrets_button">Clear Stored Secrets</string>
+    <string name="settings_clear_secrets_dialog_title">Erase stored secrets?</string>
+    <string name="settings_clear_secrets_dialog_body">This removes your API key from encrypted Keystore storage while keeping your endpoint URL and preferences.</string>
+
+    <!-- Phone Sensors (v2, all OFF by default) -->
+    <string name="sensors_section_title">Phone Sensors</string>
+    <string name="sensors_section_subtitle">All switches OFF by default. Sensors run only on explicit request.</string>
+    <string name="sensor_status_title">Device Status</string>
+    <string name="sensor_status_desc">Battery, ambient light, orientation, and air pressure (read once, no permission).</string>
+    <string name="sensor_status_action">Read Status</string>
+    <string name="sensor_location_title">Coarse Location</string>
+    <string name="sensor_location_desc">Coarse network fix (~1 km, rounded to 2 decimals, 10 s timeout, never stored).</string>
+    <string name="sensor_location_action">Read Coarse Fix</string>
+    <string name="sensor_speech_title">Speech (Text-to-Speech)</string>
+    <string name="sensor_speech_desc">Speaks 1–400 characters via Android TTS, then releases the engine.</string>
+    <string name="sensor_speech_input_label">Text to speak (1–400 chars)</string>
+    <string name="sensor_speech_action">Speak</string>
+    <string name="sensor_camera_title">Camera Snapshot</string>
+    <string name="sensor_camera_desc">One still via CameraX (max 1024 px, RAM only, never saved to storage).</string>
+    <string name="sensor_camera_front_toggle">Use front camera (back camera by default)</string>
+    <string name="sensor_camera_action">Capture Still</string>
+    <string name="sensor_camera_preview_cd">In-memory camera snapshot preview</string>
+
+    <!-- Common -->
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_dismiss">Dismiss</string>
+</resources>
