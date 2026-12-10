@@ -40,4 +40,17 @@ class DiagnosticRedactorTest {
         assertEquals("••••••7890", masked)
         assertFalse(masked.contains("sk-or-v1"))
     }
+
+    @Test
+    fun redactSecretsScrubsPerplexityAndGithubTokensAndClosedV4ActionCodesExist() {
+        val leaked = "Perplexity pplx-abc123456789 failed and GitHub ghp_0123456789abcdef failed"
+        val redacted = DiagnosticRedactor.redactSecrets(leaked)
+
+        assertFalse(redacted.contains("pplx-abc123456789"))
+        assertFalse(redacted.contains("ghp_0123456789abcdef"))
+        assertEquals(DiagnosticAction.TOOL_CALL, DiagnosticAction.fromCodeOrNull("tool_call"))
+        assertEquals(DiagnosticAction.PERPLEXITY_SEARCH, DiagnosticAction.fromCodeOrNull("perplexity_search"))
+        assertEquals(DiagnosticAction.GITHUB_READ, DiagnosticAction.fromCodeOrNull("github_read"))
+        assertEquals(DiagnosticAction.MCP_CALL, DiagnosticAction.fromCodeOrNull("mcp_call"))
+    }
 }

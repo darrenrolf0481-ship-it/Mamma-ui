@@ -1,0 +1,352 @@
+package com.example
+
+import com.example.data.network.ChatCompletionGateway
+import com.example.data.network.LlmTurnResponse
+import com.example.data.network.OpenAiChatMessage
+import com.example.data.network.OpenAiToolCall
+import com.example.data.network.OpenAiToolCallFunction
+import com.example.data.network.OpenAiToolDefinition
+import com.example.security.AppSettings
+import com.example.security.DiagnosticAction
+import com.example.tools.McpDiscoveredTool
+import com.example.tools.ToolCallingOrchestrator
+import com.example.tools.ToolExecutionEnvironment
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ToolCallingOrchestratorTest {
+
+    private class RecordingEnv : ToolExecutionEnvironment {
+        val diagnostics = mutableListOf<Pair<DiagnosticAction, Boolean>>()
+        var memorySearchCalls = 0
+        var deviceStatusCalls = 0
+        var locationCalls = 0
+        var speakCalls = 0
+        var perplexityCalls = 0
+        var githubListCalls = 0
+        var githubGetCalls = 0
+        var mcpListCalls = 0
+        var mcpCallCount = 0
+        var discoveredMcpTools: List<McpDiscoveredTool> = emptyList()
+
+        override suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean) {
+            diagnostics += action to ok
+        }
+
+        override suspend fun memorySearch(query: String, limit: Int): String {
+            memorySearchCalls++
+            return "- [PINNED] Project note: local only"
+        }
+
+        override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String =
+            "Saved '$title'"
+
+        override suspend fun journalRead(date: String?, limit: Int): String =
+            "2026-12-10 — Daily note"
+
+        override suspend fun journalWrite(date: String, title: String, body: String): String =
+            "Saved journal $date"
+
+        override suspend fun readDeviceStatus(): Result<String> {
+            deviceStatusCalls++
+            return Result.success("Battery: 82%")
+        }
+
+        override suspend fun readCoarseLocation(): Result<String> {
+            locationCalls++
+            return Result.success("Approx: 37.77, -122.42")
+        }
+
+        override suspend fun speakText(text: String): Result<Unit> {
+            speakCalls++
+            return Result.success(Unit)
+        }
+
+        override suspend fun perplexitySearch(query: String, apiKey: String, model: String): Result<String> {
+            perplexityCalls++
+            return Result.success("Grounded web answer")
+        }
+
+        override suspend fun githubListFiles(
+            ownerRepo: String,
+            path: String,
+            ref: String?,
+            pat: String,
+        ): Result<String> {
+            githubListCalls++
+            return Result.success("- [file] README.md (1024 B)")
+        }
+
+        override suspend fun githubGetFile(
+            ownerRepo: String,
+            path: String,
+            ref: String?,
+            pat: String,
+        ): Result<String> {
+            githubGetCalls++
+            return Result.success("File: README.md\n# Hello")
+        }
+
+        override suspend fun mcpListTools(serverUrl: String, bearerToken: String): Result<List<McpDiscoveredTool>> {
+            mcpListCalls++
+            return Result.success(discoveredMcpTools)
+        }
+
+        override suspend fun mcpCallTool(
+            serverUrl: String,
+            bearerToken: String,
+            toolName: String,
+            arguments: Map<String, Any?>,
+        ): Result<String> {
+            mcpCallCount++
+            return Result.success("MCP result for $toolName")
+        }
+    }
+
+    @Test
+    fun toolCallLoopStopsAtMaxFourRoundsAndOmitsToolsOnFifthRound() = runTest {
+        val env = RecordingEnv()
+        val observedToolCounts = mutableListOf<Int>()
+
+        val gateway = object : ChatCompletionGateway {
+            private var callCount = 0
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                observedToolCounts += tools.size
+                val round = callCount++
+                return if (round < 4) {
+                    Result.success(
+                        LlmTurnResponse(
+                            content = null,
+                            toolCalls = listOf(
+                                OpenAiToolCall(
+                                    id = "call_$round",
+                                    function = OpenAiToolCallFunction(
+                                        name = ToolCallingOrchestrator.TOOL_MEMORY_SEARCH,
+                                        arguments = """{"query":"project","limit":3}""",
+                                    ),
+                                )
+                            ),
+                        )
+                    )
+                } else {
+                    // 5th round: tools MUST be omitted so the model returns a final text answer
+                    Result.success(
+                        LlmTurnResponse(
+                            content = "Here is your final synthesized answer after 4 tool rounds.",
+                            toolCalls = emptyList(),
+                        )
+                    )
+                }
+            }
+        }
+
+        val orchestrator = ToolCallingOrchestrator(gateway = gateway, env = env)
+        val settings = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "test/model",
+            llmApiKey = "sk-test-12345678",
+        )
+
+        val result = orchestrator.runConversation(
+            settings = settings,
+            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Find my notes")),
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals("Here is your final synthesized answer after 4 tool rounds.", result.getOrThrow())
+        assertEquals(5, observedToolCounts.size)
+        assertTrue(observedToolCounts.take(4).all { it == 4 })
+        assertEquals(0, observedToolCounts[4])
+        assertEquals(4, env.memorySearchCalls)
+        assertEquals(4, env.diagnostics.count { it == (DiagnosticAction.TOOL_CALL to true) })
+    }
+
+    @Test
+    fun disabledToolsAreExcludedFromDefinitionsAndRejectedIfCalled() = runTest {
+        val env = RecordingEnv()
+        val defaultSettings = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "test/model",
+            llmApiKey = "sk-test-12345678",
+            // Explicitly keep Perplexity, GitHub, MCP, and all sensors OFF
+            perplexityEnabled = false,
+            perplexityApiKey = "pplx-unused-key",
+            githubEnabled = false,
+            githubPat = "ghp_unused_token_123456",
+            mcpEnabled = false,
+            mcpServerUrl = "https://mcp.example.com/rpc",
+            sensorStatusEnabled = false,
+            sensorLocationEnabled = false,
+            sensorSpeechEnabled = false,
+            sensorCameraEnabled = true, // Even when camera switch is ON, camera is NEVER a model tool
+        )
+
+        val observedToolMessages = mutableListOf<OpenAiChatMessage>()
+        val gateway = object : ChatCompletionGateway {
+            private var turn = 0
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                if (turn == 0) {
+                    turn++
+                    val names = tools.map { it.function.name }.toSet()
+                    // Only the 4 local Room tools may be offered
+                    assertEquals(
+                        setOf(
+                            ToolCallingOrchestrator.TOOL_MEMORY_SEARCH,
+                            ToolCallingOrchestrator.TOOL_MEMORY_SAVE,
+                            ToolCallingOrchestrator.TOOL_JOURNAL_READ,
+                            ToolCallingOrchestrator.TOOL_JOURNAL_WRITE,
+                        ),
+                        names,
+                    )
+                    // Simulate a misbehaving model attempting to call disabled / forbidden tools
+                    return Result.success(
+                        LlmTurnResponse(
+                            content = null,
+                            toolCalls = listOf(
+                                OpenAiToolCall("c1", function = OpenAiToolCallFunction("web_search", """{"query":"news"}""")),
+                                OpenAiToolCall("c2", function = OpenAiToolCallFunction("github_get_file", """{"repo":"a/b","path":"README.md"}""")),
+                                OpenAiToolCall("c3", function = OpenAiToolCallFunction("device_status", "{}")),
+                                OpenAiToolCall("c4", function = OpenAiToolCallFunction("coarse_location", "{}")),
+                                OpenAiToolCall("c5", function = OpenAiToolCallFunction("camera_snapshot", "{}")),
+                                OpenAiToolCall("c6", function = OpenAiToolCallFunction("mcp_secret", "{}")),
+                            ),
+                        )
+                    )
+                }
+                observedToolMessages += messages.filter { it.role == "tool" }
+                return Result.success(LlmTurnResponse(content = "Understood, those tools are disabled."))
+            }
+        }
+
+        val orchestrator = ToolCallingOrchestrator(gateway = gateway, env = env)
+        val result = orchestrator.runConversation(
+            settings = defaultSettings,
+            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Try all tools")),
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(6, observedToolMessages.size)
+        observedToolMessages.forEach { toolMsg ->
+            assertTrue(
+                "Expected disabled error for ${toolMsg.name}, got ${toolMsg.content}",
+                toolMsg.content.orEmpty().contains("disabled or unavailable", ignoreCase = true),
+            )
+        }
+        // Zero underlying external or sensor invocations occurred
+        assertEquals(0, env.perplexityCalls)
+        assertEquals(0, env.githubGetCalls)
+        assertEquals(0, env.githubListCalls)
+        assertEquals(0, env.deviceStatusCalls)
+        assertEquals(0, env.locationCalls)
+        assertEquals(0, env.speakCalls)
+        assertEquals(0, env.mcpListCalls)
+        assertEquals(0, env.mcpCallCount)
+        assertTrue(env.diagnostics.contains(DiagnosticAction.PERPLEXITY_SEARCH to false))
+        assertTrue(env.diagnostics.contains(DiagnosticAction.GITHUB_READ to false))
+        assertTrue(env.diagnostics.contains(DiagnosticAction.MCP_CALL to false))
+        assertTrue(env.diagnostics.contains(DiagnosticAction.TOOL_CALL to false))
+    }
+
+    @Test
+    fun enabledToolsAreExposedAndExecutedWithClosedDiagnosticCodes() = runTest {
+        val env = RecordingEnv().apply {
+            discoveredMcpTools = listOf(
+                McpDiscoveredTool(
+                    name = "weather_lookup",
+                    description = "Look up local forecast",
+                    inputSchema = mapOf(
+                        "type" to "object",
+                        "properties" to mapOf("city" to mapOf("type" to "string")),
+                    ),
+                )
+            )
+        }
+        val enabledSettings = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "test/model",
+            llmApiKey = "sk-test-12345678",
+            perplexityEnabled = true,
+            perplexityApiKey = "pplx-valid-key-1234",
+            githubEnabled = true,
+            githubDefaultRepo = "octocat/hello-world",
+            mcpEnabled = true,
+            mcpServerUrl = "http://127.0.0.1:8765/mcp",
+            sensorStatusEnabled = true,
+            sensorLocationEnabled = true,
+            sensorSpeechEnabled = true,
+            sensorCameraEnabled = true,
+        )
+
+        var offeredToolNames = emptySet<String>()
+        val gateway = object : ChatCompletionGateway {
+            private var turn = 0
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                return if (turn++ == 0) {
+                    offeredToolNames = tools.map { it.function.name }.toSet()
+                    Result.success(
+                        LlmTurnResponse(
+                            content = null,
+                            toolCalls = listOf(
+                                OpenAiToolCall("t1", function = OpenAiToolCallFunction("web_search", """{"query":"kotlin"}""")),
+                                OpenAiToolCall("t2", function = OpenAiToolCallFunction("github_get_file", """{"path":"README.md"}""")),
+                                OpenAiToolCall("t3", function = OpenAiToolCallFunction("mcp_weather_lookup", """{"city":"SF"}""")),
+                            ),
+                        )
+                    )
+                } else {
+                    Result.success(LlmTurnResponse(content = "All enabled tools completed."))
+                }
+            }
+        }
+
+        val orchestrator = ToolCallingOrchestrator(gateway = gateway, env = env)
+        val result = orchestrator.runConversation(
+            settings = enabledSettings,
+            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Check web, repo, and weather")),
+        )
+
+        assertTrue(result.isSuccess)
+        assertTrue("web_search" in offeredToolNames)
+        assertTrue("github_list_files" in offeredToolNames)
+        assertTrue("github_get_file" in offeredToolNames)
+        assertTrue("device_status" in offeredToolNames)
+        assertTrue("coarse_location" in offeredToolNames)
+        assertTrue("speak_text" in offeredToolNames)
+        assertTrue("mcp_weather_lookup" in offeredToolNames)
+        // Camera is strictly user-button-triggered only — never offered to model
+        assertFalse(offeredToolNames.any { it.contains("camera", ignoreCase = true) })
+
+        assertEquals(1, env.perplexityCalls)
+        assertEquals(1, env.githubGetCalls)
+        assertEquals(1, env.mcpListCalls)
+        assertEquals(1, env.mcpCallCount)
+        assertTrue(env.diagnostics.contains(DiagnosticAction.PERPLEXITY_SEARCH to true))
+        assertTrue(env.diagnostics.contains(DiagnosticAction.GITHUB_READ to true))
+        assertTrue(env.diagnostics.contains(DiagnosticAction.MCP_CALL to true))
+        assertTrue(env.diagnostics.contains(DiagnosticAction.TOOL_CALL to true))
+    }
+}

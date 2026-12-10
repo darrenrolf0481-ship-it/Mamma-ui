@@ -24,6 +24,12 @@ import com.example.sensors.CameraSnapshotResult
 import com.example.sensors.CoarseLocationSnapshot
 import com.example.sensors.DeviceStatusSnapshot
 import com.example.sensors.PhoneSensorsManager
+import com.example.tools.GitHubReadClient
+import com.example.tools.McpDiscoveredTool
+import com.example.tools.McpHttpClient
+import com.example.tools.PerplexityClient
+import com.example.tools.ToolCallingOrchestrator
+import com.example.tools.ToolExecutionEnvironment
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
@@ -34,6 +40,9 @@ class CompanionRepository(
     private val safBackupManager: SafBackupManager,
     private val sensorsManager: PhoneSensorsManager,
     private val llmClient: LlmClient = LlmClient(),
+    private val perplexityClient: PerplexityClient = PerplexityClient(),
+    private val githubReadClient: GitHubReadClient = GitHubReadClient(),
+    private val mcpHttpClient: McpHttpClient = McpHttpClient(),
 ) {
     val chatMessages: Flow<List<ChatMessageEntity>> = database.chatMessageDao().observeAll()
     val memories: Flow<List<MemoryEntity>> = database.memoryDao().observeAll()
@@ -103,11 +112,13 @@ class CompanionRepository(
                 }
         }
 
-        val response = llmClient.sendChatCompletion(
-            endpointUrl = currentSettings.llmEndpointUrl,
-            modelId = currentSettings.llmModelId,
-            apiKey = currentSettings.llmApiKey,
-            messages = outgoingMessages,
+        val orchestrator = ToolCallingOrchestrator(
+            gateway = llmClient,
+            env = createToolExecutionEnvironment(),
+        )
+        val response = orchestrator.runConversation(
+            settings = currentSettings,
+            initialMessages = outgoingMessages,
             attachedImageJpeg = attachedCameraJpeg,
         )
 
@@ -281,6 +292,25 @@ class CompanionRepository(
             recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
             return Result.failure(IllegalArgumentException((llmValidation as UrlValidationResult.Invalid).reason))
         }
+        if (updated.githubDefaultRepo.isNotBlank()) {
+            val repoCheck = EndpointValidator.validateGitHubRepo(updated.githubDefaultRepo)
+            if (repoCheck !is UrlValidationResult.Valid) {
+                recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+                return Result.failure(IllegalArgumentException((repoCheck as UrlValidationResult.Invalid).reason))
+            }
+        }
+        if (updated.mcpEnabled || updated.mcpServerUrl.isNotBlank()) {
+            if (updated.mcpServerUrl.isNotBlank()) {
+                val mcpCheck = EndpointValidator.validateMcpEndpoint(updated.mcpServerUrl)
+                if (mcpCheck !is UrlValidationResult.Valid) {
+                    recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+                    return Result.failure(IllegalArgumentException((mcpCheck as UrlValidationResult.Invalid).reason))
+                }
+            } else if (updated.mcpEnabled) {
+                recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+                return Result.failure(IllegalArgumentException("Enter an HTTPS or 127.0.0.1 MCP server URL before enabling MCP."))
+            }
+        }
         settingsManager.save(updated)
         recordDiagnostic(DiagnosticAction.SETTINGS_SAVE, ok = true)
         return Result.success(Unit)
@@ -333,6 +363,122 @@ class CompanionRepository(
         // Strictly metadata-only log; never logs image data.
         recordDiagnostic(DiagnosticAction.SENSOR_CAMERA, ok = result.isSuccess)
         return result
+    }
+
+    private fun createToolExecutionEnvironment(): ToolExecutionEnvironment = object : ToolExecutionEnvironment {
+        override suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean) {
+            this@CompanionRepository.recordDiagnostic(action, ok)
+        }
+
+        override suspend fun memorySearch(query: String, limit: Int): String {
+            val all = database.memoryDao().getAllOnce()
+            if (all.isEmpty()) return "No memories stored yet."
+            val tokens = query.lowercase()
+                .split(Regex("[^a-z0-9]+"))
+                .filter { it.length >= 2 }
+                .toSet()
+            val matches = if (tokens.isEmpty()) {
+                all.take(limit)
+            } else {
+                all.map { memory ->
+                    val haystack = "${memory.title} ${memory.body} ${memory.tags}".lowercase()
+                    val score = tokens.count { haystack.contains(it) } + if (memory.pinned) 1 else 0
+                    memory to score
+                }
+                    .filter { it.second > 0 }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
+                    .take(limit)
+            }
+            if (matches.isEmpty()) return "No matching memories found."
+            return matches.joinToString("\n") { m ->
+                val pinFlag = if (m.pinned) "[PINNED] " else ""
+                val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
+                "- $pinFlag${m.title}$tagSuffix: ${m.body.take(400)}"
+            }
+        }
+
+        override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String {
+            saveMemory(
+                existingId = null,
+                title = title,
+                body = body,
+                tags = tags,
+                pinned = pinned,
+                existingCreatedAt = null,
+            )
+            return "Saved local memory '$title'."
+        }
+
+        override suspend fun journalRead(date: String?, limit: Int): String {
+            val all = database.journalDao().getAllOnce()
+            if (all.isEmpty()) return "No journal entries stored yet."
+            val entries = if (!date.isNullOrBlank()) {
+                all.filter { it.date == date }
+            } else {
+                all.take(limit)
+            }
+            if (entries.isEmpty()) return "No journal entries found for the requested date."
+            return entries.joinToString("\n\n") { j ->
+                "${j.date} — ${j.title}\n${j.body.take(800)}"
+            }
+        }
+
+        override suspend fun journalWrite(date: String, title: String, body: String): String {
+            saveJournalEntry(date = date, title = title, body = body)
+            return "Saved local journal entry for $date."
+        }
+
+        override suspend fun readDeviceStatus(): Result<String> =
+            this@CompanionRepository.readDeviceStatus().map { it.toDisplaySummary() }
+
+        override suspend fun readCoarseLocation(): Result<String> =
+            this@CompanionRepository.readCoarseLocation().map { it.toDisplaySummary() }
+
+        override suspend fun speakText(text: String): Result<Unit> =
+            this@CompanionRepository.speakText(text)
+
+        override suspend fun perplexitySearch(query: String, apiKey: String, model: String): Result<String> =
+            perplexityClient.search(query = query, apiKey = apiKey, model = model)
+
+        override suspend fun githubListFiles(
+            ownerRepo: String,
+            path: String,
+            ref: String?,
+            pat: String,
+        ): Result<String> = githubReadClient.listFiles(
+            ownerRepo = ownerRepo,
+            path = path,
+            ref = ref,
+            pat = pat,
+        )
+
+        override suspend fun githubGetFile(
+            ownerRepo: String,
+            path: String,
+            ref: String?,
+            pat: String,
+        ): Result<String> = githubReadClient.getFile(
+            ownerRepo = ownerRepo,
+            path = path,
+            ref = ref,
+            pat = pat,
+        )
+
+        override suspend fun mcpListTools(serverUrl: String, bearerToken: String): Result<List<McpDiscoveredTool>> =
+            mcpHttpClient.listTools(serverUrl = serverUrl, bearerToken = bearerToken)
+
+        override suspend fun mcpCallTool(
+            serverUrl: String,
+            bearerToken: String,
+            toolName: String,
+            arguments: Map<String, Any?>,
+        ): Result<String> = mcpHttpClient.callTool(
+            serverUrl = serverUrl,
+            bearerToken = bearerToken,
+            toolName = toolName,
+            arguments = arguments,
+        )
     }
 
     private suspend fun buildLocalContextPrompt(

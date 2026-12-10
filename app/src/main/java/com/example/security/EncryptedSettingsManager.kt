@@ -31,6 +31,15 @@ data class AppSettings(
     val sensorLocationEnabled: Boolean = false,
     val sensorSpeechEnabled: Boolean = false,
     val sensorCameraEnabled: Boolean = false,
+    val perplexityEnabled: Boolean = false,
+    val perplexityApiKey: String = "",
+    val perplexityModel: String = DEFAULT_PERPLEXITY_MODEL,
+    val githubEnabled: Boolean = false,
+    val githubPat: String = "",
+    val githubDefaultRepo: String = "",
+    val mcpEnabled: Boolean = false,
+    val mcpServerUrl: String = "",
+    val mcpBearerToken: String = "",
     val avatar: AvatarState = AvatarState(),
 ) {
     val isLlmReady: Boolean
@@ -38,9 +47,19 @@ data class AppSettings(
             llmModelId.isNotBlank() &&
             llmApiKey.isNotBlank()
 
+    val hasAnyStoredSecret: Boolean
+        get() = llmApiKey.isNotBlank() ||
+            loopbackBearerToken.isNotBlank() ||
+            perplexityApiKey.isNotBlank() ||
+            githubPat.isNotBlank() ||
+            mcpBearerToken.isNotBlank()
+
     companion object {
         const val DEFAULT_LLM_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
         const val DEFAULT_LOOPBACK_URL = "http://127.0.0.1:8765"
+        const val DEFAULT_PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/chat/completions"
+        const val DEFAULT_PERPLEXITY_MODEL = "sonar"
+        const val GITHUB_API_BASE_URL = "https://api.github.com"
         const val DEFAULT_MAX_CONTEXT_MEMORIES = 8
         const val MIN_CONTEXT_MEMORIES = 1
         const val MAX_CONTEXT_MEMORIES = 20
@@ -145,6 +164,18 @@ class EncryptedSettingsManager(
             putBoolean(KEY_SENSOR_LOCATION_ENABLED, updated.sensorLocationEnabled)
             putBoolean(KEY_SENSOR_SPEECH_ENABLED, updated.sensorSpeechEnabled)
             putBoolean(KEY_SENSOR_CAMERA_ENABLED, updated.sensorCameraEnabled)
+            putBoolean(KEY_PERPLEXITY_ENABLED, updated.perplexityEnabled)
+            putString(KEY_PERPLEXITY_API_KEY, updated.perplexityApiKey.trim())
+            putString(
+                KEY_PERPLEXITY_MODEL,
+                updated.perplexityModel.trim().ifEmpty { AppSettings.DEFAULT_PERPLEXITY_MODEL },
+            )
+            putBoolean(KEY_GITHUB_ENABLED, updated.githubEnabled)
+            putString(KEY_GITHUB_PAT, updated.githubPat.trim())
+            putString(KEY_GITHUB_DEFAULT_REPO, updated.githubDefaultRepo.trim())
+            putBoolean(KEY_MCP_ENABLED, updated.mcpEnabled)
+            putString(KEY_MCP_SERVER_URL, updated.mcpServerUrl.trim())
+            putString(KEY_MCP_BEARER_TOKEN, updated.mcpBearerToken.trim())
             putString(KEY_AVATAR_FORM, clampedAvatar.form.wireName)
             putString(KEY_AVATAR_HAIR, clampedAvatar.hair.wireName)
             putString(KEY_AVATAR_ATTIRE, clampedAvatar.attire.wireName)
@@ -162,13 +193,16 @@ class EncryptedSettingsManager(
     }
 
     /**
-     * Erases stored API key and loopback bearer token from encrypted storage while
-     * preserving non-secret preferences.
+     * Erases all stored secret tokens/keys (LLM API key, loopback token, Perplexity API key,
+     * GitHub PAT, and MCP Bearer token) from encrypted storage while preserving non-secret preferences.
      */
     fun clearSecrets() {
         backend.editAll {
             remove(KEY_LLM_API_KEY)
             remove(KEY_LOOPBACK_TOKEN)
+            remove(KEY_PERPLEXITY_API_KEY)
+            remove(KEY_GITHUB_PAT)
+            remove(KEY_MCP_BEARER_TOKEN)
         }
         _settings.value = readSettings()
     }
@@ -198,6 +232,16 @@ class EncryptedSettingsManager(
         sensorLocationEnabled = backend.getBoolean(KEY_SENSOR_LOCATION_ENABLED, false),
         sensorSpeechEnabled = backend.getBoolean(KEY_SENSOR_SPEECH_ENABLED, false),
         sensorCameraEnabled = backend.getBoolean(KEY_SENSOR_CAMERA_ENABLED, false),
+        perplexityEnabled = backend.getBoolean(KEY_PERPLEXITY_ENABLED, false),
+        perplexityApiKey = backend.getString(KEY_PERPLEXITY_API_KEY, ""),
+        perplexityModel = backend.getString(KEY_PERPLEXITY_MODEL, AppSettings.DEFAULT_PERPLEXITY_MODEL)
+            .ifBlank { AppSettings.DEFAULT_PERPLEXITY_MODEL },
+        githubEnabled = backend.getBoolean(KEY_GITHUB_ENABLED, false),
+        githubPat = backend.getString(KEY_GITHUB_PAT, ""),
+        githubDefaultRepo = backend.getString(KEY_GITHUB_DEFAULT_REPO, ""),
+        mcpEnabled = backend.getBoolean(KEY_MCP_ENABLED, false),
+        mcpServerUrl = backend.getString(KEY_MCP_SERVER_URL, ""),
+        mcpBearerToken = backend.getString(KEY_MCP_BEARER_TOKEN, ""),
         avatar = AvatarState(
             form = AvatarForm.fromWireOrNull(
                 backend.getString(KEY_AVATAR_FORM, AvatarForm.HUMAN_ANDRO.wireName)
@@ -238,6 +282,15 @@ class EncryptedSettingsManager(
         private const val KEY_SENSOR_LOCATION_ENABLED = "sensor_location_enabled"
         private const val KEY_SENSOR_SPEECH_ENABLED = "sensor_speech_enabled"
         private const val KEY_SENSOR_CAMERA_ENABLED = "sensor_camera_enabled"
+        private const val KEY_PERPLEXITY_ENABLED = "perplexity_enabled"
+        private const val KEY_PERPLEXITY_API_KEY = "perplexity_api_key"
+        private const val KEY_PERPLEXITY_MODEL = "perplexity_model"
+        private const val KEY_GITHUB_ENABLED = "github_enabled"
+        private const val KEY_GITHUB_PAT = "github_pat"
+        private const val KEY_GITHUB_DEFAULT_REPO = "github_default_repo"
+        private const val KEY_MCP_ENABLED = "mcp_enabled"
+        private const val KEY_MCP_SERVER_URL = "mcp_server_url"
+        private const val KEY_MCP_BEARER_TOKEN = "mcp_bearer_token"
         private const val KEY_AVATAR_FORM = "avatar_form"
         private const val KEY_AVATAR_HAIR = "avatar_hair"
         private const val KEY_AVATAR_ATTIRE = "avatar_attire"

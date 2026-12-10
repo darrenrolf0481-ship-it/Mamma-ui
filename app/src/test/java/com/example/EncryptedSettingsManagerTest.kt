@@ -112,6 +112,15 @@ class EncryptedSettingsManagerTest {
                 loopbackEnabled = true,
                 loopbackBaseUrl = "http://127.0.0.1:8765",
                 loopbackBearerToken = "bearer-secret",
+                perplexityEnabled = true,
+                perplexityApiKey = "pplx-secret-9999",
+                perplexityModel = "sonar-pro",
+                githubEnabled = true,
+                githubPat = "ghp_secretpat1234567890",
+                githubDefaultRepo = "octocat/hello-world",
+                mcpEnabled = true,
+                mcpServerUrl = "https://mcp.example.com/rpc",
+                mcpBearerToken = "mcp-secret-token",
                 includeMemoryContext = false,
                 includeJournalContext = false,
                 maxContextMemories = 4,
@@ -123,8 +132,15 @@ class EncryptedSettingsManagerTest {
         val afterClear = manager.settings.value
         assertEquals("", afterClear.llmApiKey)
         assertEquals("", afterClear.loopbackBearerToken)
+        assertEquals("", afterClear.perplexityApiKey)
+        assertEquals("", afterClear.githubPat)
+        assertEquals("", afterClear.mcpBearerToken)
+        assertFalse(afterClear.hasAnyStoredSecret)
         assertFalse(afterClear.isLlmReady)
         assertEquals("test/model-2", afterClear.llmModelId)
+        assertEquals("sonar-pro", afterClear.perplexityModel)
+        assertEquals("octocat/hello-world", afterClear.githubDefaultRepo)
+        assertEquals("https://mcp.example.com/rpc", afterClear.mcpServerUrl)
         assertFalse(afterClear.includeMemoryContext)
         assertEquals(4, afterClear.maxContextMemories)
     }
@@ -134,11 +150,15 @@ class EncryptedSettingsManagerTest {
         val backend = InMemoryEncryptedBackend()
         val manager = EncryptedSettingsManager(backend)
 
-        // All 4 phone sensor switches must be OFF by default
+        // All 4 phone sensor switches AND all 3 v4 external tool switches must be OFF by default
         assertFalse(manager.current().sensorStatusEnabled)
         assertFalse(manager.current().sensorLocationEnabled)
         assertFalse(manager.current().sensorSpeechEnabled)
         assertFalse(manager.current().sensorCameraEnabled)
+        assertFalse(manager.current().perplexityEnabled)
+        assertFalse(manager.current().githubEnabled)
+        assertFalse(manager.current().mcpEnabled)
+        assertEquals(AppSettings.DEFAULT_PERPLEXITY_MODEL, manager.current().perplexityModel)
 
         manager.update {
             it.copy(

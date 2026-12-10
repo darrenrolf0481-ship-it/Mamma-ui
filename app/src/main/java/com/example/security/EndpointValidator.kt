@@ -102,4 +102,79 @@ object EndpointValidator {
             isLoopback = true,
         )
     }
+
+    /**
+     * Validates Perplexity web search URL. Strictly requires https://api.perplexity.ai.
+     */
+    fun validatePerplexityEndpoint(rawUrl: String): UrlValidationResult {
+        val base = validateLlmEndpoint(rawUrl)
+        if (base !is UrlValidationResult.Valid) return base
+        val uri = URI(base.normalizedUrl)
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()
+        if (scheme != "https" || host != "api.perplexity.ai") {
+            return UrlValidationResult.Invalid("Perplexity endpoint must use https://api.perplexity.ai only.")
+        }
+        return base
+    }
+
+    /**
+     * Validates GitHub REST API URL. Strictly requires https://api.github.com.
+     */
+    fun validateGitHubApiUrl(rawUrl: String): UrlValidationResult {
+        val base = validateLlmEndpoint(rawUrl)
+        if (base !is UrlValidationResult.Valid) return base
+        val uri = URI(base.normalizedUrl)
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()
+        if (scheme != "https" || host != "api.github.com") {
+            return UrlValidationResult.Invalid("GitHub requests must target https://api.github.com only.")
+        }
+        return base
+    }
+
+    private val GITHUB_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
+
+    /**
+     * Validates an optional GitHub repository identifier in strict "owner/repo" format.
+     */
+    fun validateGitHubRepo(rawRepo: String): UrlValidationResult {
+        val trimmed = rawRepo.trim().trim('/')
+        val parts = trimmed.split('/')
+        if (parts.size != 2 || parts.any { it.isEmpty() || it == "." || it == ".." || !GITHUB_SEGMENT_REGEX.matches(it) }) {
+            return UrlValidationResult.Invalid("Repository must be in 'owner/repo' format.")
+        }
+        return UrlValidationResult.Valid(
+            normalizedUrl = "${parts[0]}/${parts[1]}",
+            isLoopback = false,
+        )
+    }
+
+    /**
+     * Validates a relative repository path for GitHub contents read requests.
+     * Prevents path traversal (".."), query/fragment injection, and control characters.
+     */
+    fun validateGitHubFilePath(rawPath: String): UrlValidationResult {
+        val trimmed = rawPath.trim().trim('/')
+        if (trimmed.isEmpty()) {
+            return UrlValidationResult.Valid(normalizedUrl = "", isLoopback = false)
+        }
+        if (trimmed.contains('\\') || trimmed.contains('?') || trimmed.contains('#') || trimmed.any { it.code < 32 }) {
+            return UrlValidationResult.Invalid("Repository path contains illegal characters.")
+        }
+        val segments = trimmed.split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." }) {
+            return UrlValidationResult.Invalid("Repository path must not contain traversal segments.")
+        }
+        return UrlValidationResult.Valid(
+            normalizedUrl = segments.joinToString("/"),
+            isLoopback = false,
+        )
+    }
+
+    /**
+     * Validates an optional HTTP JSON-RPC MCP server endpoint using the same strict
+     * HTTPS-or-127.0.0.1 rules as LLM endpoints.
+     */
+    fun validateMcpEndpoint(rawUrl: String): UrlValidationResult = validateLlmEndpoint(rawUrl)
 }

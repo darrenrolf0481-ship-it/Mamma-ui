@@ -301,7 +301,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             repository.clearStoredSecrets()
             _notice.value = BannerNotice(
                 title = "Secrets Cleared",
-                message = "Stored API key was removed from encrypted Keystore storage.",
+                message = "All stored API keys, PATs, and Bearer tokens were erased from Android Keystore.",
             )
         }
     }

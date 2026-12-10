@@ -77,6 +77,7 @@ import com.example.security.UrlValidationResult
 import com.example.sensors.SensorPolicy
 import com.example.ui.SensorRuntimeState
 import com.example.ui.VaultCounts
+import com.example.ui.components.ToolsSettingsCard
 import com.example.ui.theme.EmeraldOk
 import java.time.Instant
 import java.time.ZoneId
@@ -415,7 +416,7 @@ fun SettingsStatusScreen(
                         Text(stringResource(R.string.settings_save_button))
                     }
 
-                    if (settings.llmApiKey.isNotBlank()) {
+                    if (settings.hasAnyStoredSecret) {
                         OutlinedButton(
                             onClick = { showClearSecretsDialog = true },
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
@@ -432,6 +433,14 @@ fun SettingsStatusScreen(
                     }
                 }
             }
+        }
+
+        // External Tools & MCP Card (Perplexity, GitHub Read-Only, Optional HTTP MCP — all OFF by default)
+        item(key = "tools_integrations_card") {
+            ToolsSettingsCard(
+                settings = settings,
+                onSaveSettings = onSaveSettings,
+            )
         }
 
         // Phone Sensors Card (4 switches, ALL OFF by default, switch-gated permissions)

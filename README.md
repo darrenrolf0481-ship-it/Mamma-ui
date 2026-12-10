@@ -1,6 +1,6 @@
 # ADHD — Local-First Android Assistant
 
-A native Kotlin + Jetpack Compose personal-use assistant app inspired by the dark obsidian aesthetic of `mama-ui`. All chat history, memories, and daily journal entries stay locally on-device in Room/SQLite with full Storage Access Framework (SAF) JSON backup/restore, Android Keystore-encrypted settings, an AI-controlled customizable human/geometric chat avatar, and explicit switch-gated in-app phone sensors.
+A native Kotlin + Jetpack Compose personal-use assistant app inspired by the dark obsidian aesthetic of `mama-ui`. All chat history, memories, and daily journal entries stay locally on-device in Room/SQLite with full Storage Access Framework (SAF) JSON backup/restore, Android Keystore-encrypted settings, an AI-controlled customizable human/geometric chat avatar, explicit switch-gated in-app phone sensors, and an OpenAI-compatible tool-calling loop with optional switch-gated Perplexity web search, read-only GitHub repository access, and HTTP JSON-RPC MCP client support.
 
 ## Build & Test Steps
 
@@ -8,7 +8,7 @@ A native Kotlin + Jetpack Compose personal-use assistant app inspired by the dar
 # Build installable debug APK
 ./gradlew assembleDebug
 
-# Run all JVM unit tests (SAF JSON round-trip, URL validation, diagnostic redaction, encrypted settings, sensor policies)
+# Run all JVM unit tests (tool-calling loop, SAF JSON round-trip, URL validation, diagnostic redaction, encrypted settings, sensor policies, avatar directives)
 ./gradlew :app:testDebugUnitTest
 ```
 
@@ -32,10 +32,11 @@ No storage permissions are requested: Export/Import uses Android Storage Access 
 - `android:allowBackup="false"`
 - `android:usesCleartextTraffic="false"` with `res/xml/network_security_config.xml` permitting cleartext **only** to `127.0.0.1`
 - All Android components are non-exported except the launcher `MainActivity`
-- `EncryptedSettingsManager` stores all user preferences, API keys, and AI-controlled chat avatar state (`form` including stylized human body designs `human_femme` / `human_masc` / `human_andro` / `human_cyber` and geometric forms, `hair`, `attire`, `mood`, `palette`, `aura`, `energy`, `aiControlEnabled`) exclusively in `EncryptedSharedPreferences` backed by Android Keystore (`MasterKey.KeyScheme.AES256_GCM`, `AES256_SIV` keys / `AES256_GCM` values), supports one-tap secret erasure (`clearSecrets()`), and recovers from Keystore corruption by recreating the encrypted store without ever falling back to plaintext `SharedPreferences`
-- All 4 **Phone Sensors** switches (Device Status, Coarse Location, Speech TTS, Camera Snapshot) are **OFF by default**, never run on timers or in the background, and execute only on explicit user trigger
-- Diagnostic logs are structurally limited to `(timestamp, action_code, ok/fail)` (last 100 entries, including `sensor_status`, `sensor_location`, `sensor_speak`, `sensor_camera`, and `avatar_update`) and never store chat text, memory bodies, journal entries, coordinates, speech text, image data, or secrets
-- Zero hardcoded keys, personal details, or sample memories
+- `EncryptedSettingsManager` stores all user preferences, secret slots (LLM API key, loopback token, Perplexity API key, GitHub PAT, MCP Bearer token), and AI-controlled chat avatar state (`form` including stylized human body designs `human_femme` / `human_masc` / `human_andro` / `human_cyber` and geometric forms, `hair`, `attire`, `mood`, `palette`, `aura`, `energy`, `aiControlEnabled`) exclusively in `EncryptedSharedPreferences` backed by Android Keystore (`MasterKey.KeyScheme.AES256_GCM`, `AES256_SIV` keys / `AES256_GCM` values), supports one-tap erasure of all secrets (`clearSecrets()`), and recovers from Keystore corruption by recreating the encrypted store without ever falling back to plaintext `SharedPreferences`
+- All 4 **Phone Sensors** switches (Device Status, Coarse Location, Speech TTS, Camera Snapshot) and all 3 **Tools & Integrations** switches (Perplexity Web Search, GitHub Read-Only, Optional HTTP MCP Server) are **OFF by default**, never run on timers or in the background, and execute only on explicit user trigger or user-initiated chat turns
+- The OpenAI-compatible tool-calling loop (`ToolCallingOrchestrator`) exposes ONLY local Room tools (`memory_search`, `memory_save`, `journal_read`, `journal_write`) plus tools whose switch is ON (`device_status`, `coarse_location`, `speak_text`, `web_search`, `github_list_files`, `github_get_file`, and HTTP JSON-RPC MCP tools). Camera capture is strictly user-button-triggered and never exposed to the model. Tool calls are capped at **max 4 rounds** per message, omitting `tools` on the 5th round to force a final text answer
+- Diagnostic logs are structurally limited to `(timestamp, action_code, ok/fail)` (last 100 entries, including `tool_call`, `perplexity_search`, `github_read`, `mcp_call`, `sensor_status`, `sensor_location`, `sensor_speak`, `sensor_camera`, and `avatar_update`) and never store chat text, query strings, file contents, memory bodies, journal entries, coordinates, speech text, image data, or secrets
+- Zero hardcoded keys, personal details, or sample memories; no Supermemory or cloud memory sync — memories and journals stay strictly local-only
 
 ## Dependencies
 
@@ -68,6 +69,8 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 - Cannot scan Bluetooth or Wi-Fi networks, or start automatically at device boot.
 - Cannot send analytics, crash reports, telemetry, ads, update checks, or background network requests.
 - Cannot connect to Firebase, Google Play Services, or render WebViews.
-- Cannot send chat requests to unencrypted `http://` URLs outside `127.0.0.1`.
-- Cannot log memory contents, journal text, chat messages, coordinates, speech text, image data, or API keys.
-- Cannot execute shell commands (`Runtime.exec`), dynamic code loading, native binaries, or hidden endpoints.
+- Cannot send chat requests or MCP JSON-RPC calls to unencrypted `http://` URLs outside `127.0.0.1`, nor call Perplexity outside `https://api.perplexity.ai` or GitHub outside `https://api.github.com`.
+- Cannot auto-upload memories or journals to GitHub, Supermemory, or any cloud memory service — GitHub integration is strictly read-only (`github_list_files`, `github_get_file`).
+- Cannot spawn local stdio processes or shell commands (`Runtime.exec`), perform dynamic code loading, execute native binaries, or contact hidden endpoints (MCP is HTTP JSON-RPC `tools/list` and `tools/call` only).
+- Cannot autonomously trigger camera capture from model tool calls (camera remains user-button-triggered only).
+- Cannot log memory contents, journal text, chat messages, tool queries, file contents, coordinates, speech text, image data, or API keys/tokens.

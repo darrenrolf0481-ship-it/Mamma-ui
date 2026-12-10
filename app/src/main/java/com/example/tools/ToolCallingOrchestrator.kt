@@ -1,0 +1,572 @@
+package com.example.tools
+
+import com.example.data.network.ChatCompletionGateway
+import com.example.data.network.OpenAiChatMessage
+import com.example.data.network.OpenAiFunctionDefinition
+import com.example.data.network.OpenAiToolCall
+import com.example.data.network.OpenAiToolDefinition
+import com.example.security.AppSettings
+import com.example.security.DiagnosticAction
+import com.example.security.EndpointValidator
+import com.example.security.UrlValidationResult
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import java.io.IOException
+import java.time.LocalDate
+
+/**
+ * Execution environment for all local, sensor, and switch-gated external tools.
+ * Separated from [ToolCallingOrchestrator] so tool-loop policy can be thoroughly unit-tested on JVM.
+ */
+interface ToolExecutionEnvironment {
+    suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean)
+
+    // Always-available local Room tools
+    suspend fun memorySearch(query: String, limit: Int): String
+    suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String
+    suspend fun journalRead(date: String?, limit: Int): String
+    suspend fun journalWrite(date: String, title: String, body: String): String
+
+    // Switch-gated local sensors (camera is intentionally excluded — user-button-triggered only)
+    suspend fun readDeviceStatus(): Result<String>
+    suspend fun readCoarseLocation(): Result<String>
+    suspend fun speakText(text: String): Result<Unit>
+
+    // Switch-gated external HTTPS/loopback tools
+    suspend fun perplexitySearch(query: String, apiKey: String, model: String): Result<String>
+    suspend fun githubListFiles(ownerRepo: String, path: String, ref: String?, pat: String): Result<String>
+    suspend fun githubGetFile(ownerRepo: String, path: String, ref: String?, pat: String): Result<String>
+    suspend fun mcpListTools(serverUrl: String, bearerToken: String): Result<List<McpDiscoveredTool>>
+    suspend fun mcpCallTool(
+        serverUrl: String,
+        bearerToken: String,
+        toolName: String,
+        arguments: Map<String, Any?>,
+    ): Result<String>
+}
+
+/**
+ * Orchestrates OpenAI-compatible multi-round tool calling with strict switch gating:
+ * - Offers ONLY tools whose corresponding switch is ON (plus always-available local Room tools).
+ * - Never exposes or executes camera capture via model tool calls.
+ * - Rejects any model attempt to invoke a disabled or unknown tool.
+ * - Enforces a maximum of [MAX_TOOL_ROUNDS] (4) tool-call rounds; on the 5th round, omits `tools`
+ *   so the model must return a final text answer.
+ * - Records only closed [DiagnosticAction] codes (`tool_call`, `perplexity_search`, `github_read`,
+ *   `mcp_call`, etc.) without logging queries, arguments, file contents, or keys.
+ */
+class ToolCallingOrchestrator(
+    private val gateway: ChatCompletionGateway,
+    private val env: ToolExecutionEnvironment,
+) {
+    private val moshi = Moshi.Builder().build()
+    private val argsAdapter = moshi.adapter<Map<String, Any?>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
+
+    /**
+     * Builds the OpenAI `tools` payload for the current settings and discovered MCP tools.
+     * Also returns a mapping from exposed wire tool names to remote MCP tool names.
+     */
+    fun buildAvailableTools(
+        settings: AppSettings,
+        discoveredMcpTools: List<McpDiscoveredTool> = emptyList(),
+    ): Pair<List<OpenAiToolDefinition>, Map<String, String>> {
+        val definitions = mutableListOf<OpenAiToolDefinition>()
+        val mcpWireToRemoteName = mutableMapOf<String, String>()
+
+        // 1. Always available (local Room)
+        definitions += functionTool(
+            name = TOOL_MEMORY_SEARCH,
+            description = "Search local on-device Memory Vault entries by keyword or tag.",
+            properties = mapOf(
+                "query" to prop("string", "Search keywords or tag to match (empty returns top pinned/recent memories)."),
+                "limit" to prop("integer", "Maximum number of results to return (1-20, default 8)."),
+            ),
+            required = listOf("query"),
+        )
+        definitions += functionTool(
+            name = TOOL_MEMORY_SAVE,
+            description = "Save a new durable note or fact into the local on-device Memory Vault.",
+            properties = mapOf(
+                "title" to prop("string", "Short descriptive title for the memory."),
+                "body" to prop("string", "Full memory content to store locally."),
+                "tags" to prop("string", "Optional comma-separated tags."),
+                "pinned" to prop("boolean", "Optional flag to pin this memory to priority context."),
+            ),
+            required = listOf("title", "body"),
+        )
+        definitions += functionTool(
+            name = TOOL_JOURNAL_READ,
+            description = "Read local on-device daily journal entries by YYYY-MM-DD date or most recent days.",
+            properties = mapOf(
+                "date" to prop("string", "Optional exact date in YYYY-MM-DD format."),
+                "limit" to prop("integer", "Max recent entries to return when date is omitted (1-10, default 5)."),
+            ),
+            required = emptyList(),
+        )
+        definitions += functionTool(
+            name = TOOL_JOURNAL_WRITE,
+            description = "Create or update a local on-device daily journal entry for a specific YYYY-MM-DD date.",
+            properties = mapOf(
+                "date" to prop("string", "Date in YYYY-MM-DD format (defaults to today if omitted)."),
+                "title" to prop("string", "Title for the journal entry."),
+                "body" to prop("string", "Journal body text."),
+            ),
+            required = listOf("title", "body"),
+        )
+
+        // 2. Switch-gated phone sensors (Camera is intentionally NEVER exposed as a model tool)
+        if (settings.sensorStatusEnabled) {
+            definitions += functionTool(
+                name = TOOL_DEVICE_STATUS,
+                description = "Read one-shot device status (battery, ambient light, orientation, air pressure).",
+                properties = emptyMap(),
+                required = emptyList(),
+            )
+        }
+        if (settings.sensorLocationEnabled) {
+            definitions += functionTool(
+                name = TOOL_COARSE_LOCATION,
+                description = "Read a single coarse (~1 km, 2-decimal rounded) transient network location fix.",
+                properties = emptyMap(),
+                required = emptyList(),
+            )
+        }
+        if (settings.sensorSpeechEnabled) {
+            definitions += functionTool(
+                name = TOOL_SPEAK_TEXT,
+                description = "Speak short text (1-400 characters) aloud using on-device Android Text-to-Speech.",
+                properties = mapOf(
+                    "text" to prop("string", "Short text to speak aloud (1-400 characters)."),
+                ),
+                required = listOf("text"),
+            )
+        }
+
+        // 3. Switch-gated HTTPS tools
+        if (settings.perplexityEnabled && settings.perplexityApiKey.isNotBlank()) {
+            definitions += functionTool(
+                name = TOOL_WEB_SEARCH,
+                description = "Search the live web using Perplexity and return grounded answers with citations.",
+                properties = mapOf(
+                    "query" to prop("string", "Web search query."),
+                ),
+                required = listOf("query"),
+            )
+        }
+
+        if (settings.githubEnabled) {
+            val defaultHint = if (settings.githubDefaultRepo.isNotBlank()) {
+                " Optional; defaults to '${settings.githubDefaultRepo}'."
+            } else {
+                " Required in 'owner/repo' format."
+            }
+            definitions += functionTool(
+                name = TOOL_GITHUB_LIST_FILES,
+                description = "List files and folders in a GitHub repository (read-only).",
+                properties = mapOf(
+                    "repo" to prop("string", "Repository in 'owner/repo' format.$defaultHint"),
+                    "path" to prop("string", "Optional relative directory path inside the repository."),
+                    "ref" to prop("string", "Optional branch, tag, or commit SHA."),
+                ),
+                required = emptyList(),
+            )
+            definitions += functionTool(
+                name = TOOL_GITHUB_GET_FILE,
+                description = "Read a UTF-8 text file from a GitHub repository (read-only).",
+                properties = mapOf(
+                    "repo" to prop("string", "Repository in 'owner/repo' format.$defaultHint"),
+                    "path" to prop("string", "Relative file path inside the repository."),
+                    "ref" to prop("string", "Optional branch, tag, or commit SHA."),
+                ),
+                required = listOf("path"),
+            )
+        }
+
+        // 4. Switch-gated MCP tools (HTTP JSON-RPC only)
+        if (settings.mcpEnabled &&
+            EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
+        ) {
+            val builtInNames = definitions.map { it.function.name }.toSet()
+            discoveredMcpTools.forEach { remote ->
+                val sanitized = remote.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(48)
+                if (sanitized.isEmpty()) return@forEach
+                val wireName = if (sanitized in builtInNames || sanitized in mcpWireToRemoteName) {
+                    "mcp_$sanitized"
+                } else {
+                    "mcp_$sanitized"
+                }
+                if (wireName !in mcpWireToRemoteName) {
+                    mcpWireToRemoteName[wireName] = remote.name
+                    definitions += OpenAiToolDefinition(
+                        type = "function",
+                        function = OpenAiFunctionDefinition(
+                            name = wireName,
+                            description = "[MCP] ${remote.description}",
+                            parameters = normalizeSchema(remote.inputSchema),
+                        ),
+                    )
+                }
+            }
+        }
+
+        return definitions to mcpWireToRemoteName
+    }
+
+    suspend fun runConversation(
+        settings: AppSettings,
+        initialMessages: List<OpenAiChatMessage>,
+        attachedImageJpeg: ByteArray? = null,
+    ): Result<String> {
+        val discoveredMcpTools = if (
+            settings.mcpEnabled &&
+            EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
+        ) {
+            val listResult = env.mcpListTools(
+                serverUrl = settings.mcpServerUrl,
+                bearerToken = settings.mcpBearerToken,
+            )
+            env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = listResult.isSuccess)
+            listResult.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val (availableTools, mcpWireToRemoteName) = buildAvailableTools(
+            settings = settings,
+            discoveredMcpTools = discoveredMcpTools,
+        )
+
+        val workingMessages = initialMessages.toMutableList()
+
+        // Rounds 0..3 offer `availableTools` (max 4 tool-call rounds).
+        // Round 4 (5th round) omits `tools` completely so the model must return a final text reply.
+        for (round in 0..MAX_TOOL_ROUNDS) {
+            val isFinalForcedRound = round == MAX_TOOL_ROUNDS
+            val toolsForRound = if (isFinalForcedRound) emptyList() else availableTools
+            val imageForRound = if (round == 0) attachedImageJpeg else null
+
+            val turnResult = gateway.sendChatCompletionTurn(
+                endpointUrl = settings.llmEndpointUrl,
+                modelId = settings.llmModelId,
+                apiKey = settings.llmApiKey,
+                messages = workingMessages.toList(),
+                tools = toolsForRound,
+                attachedImageJpeg = imageForRound,
+            )
+
+            if (turnResult.isFailure) {
+                return Result.failure(turnResult.exceptionOrNull() ?: IOException("LLM turn failed."))
+            }
+
+            val turn = turnResult.getOrThrow()
+
+            if (turn.toolCalls.isEmpty() || isFinalForcedRound) {
+                val finalContent = turn.content?.trim()
+                if (finalContent.isNullOrEmpty()) {
+                    return Result.failure(IOException("Endpoint returned an empty final reply."))
+                }
+                return Result.success(finalContent)
+            }
+
+            // Record assistant tool_calls turn before appending tool responses
+            workingMessages += OpenAiChatMessage(
+                role = "assistant",
+                content = turn.content,
+                toolCalls = turn.toolCalls,
+            )
+
+            for (call in turn.toolCalls.take(MAX_CALLS_PER_ROUND)) {
+                val output = executeToolCall(
+                    call = call,
+                    settings = settings,
+                    mcpWireToRemoteName = mcpWireToRemoteName,
+                )
+                workingMessages += OpenAiChatMessage(
+                    role = "tool",
+                    toolCallId = call.id,
+                    name = call.function.name,
+                    content = output,
+                )
+            }
+        }
+
+        return Result.failure(IOException("Tool calling loop ended without a final response."))
+    }
+
+    internal suspend fun executeToolCall(
+        call: OpenAiToolCall,
+        settings: AppSettings,
+        mcpWireToRemoteName: Map<String, String>,
+    ): String {
+        val name = call.function.name.trim()
+        val args = parseArguments(call.function.arguments)
+
+        return when (name) {
+            TOOL_MEMORY_SEARCH -> {
+                val query = args.stringArg("query").orEmpty()
+                val limit = args.intArg("limit", defaultValue = 8).coerceIn(1, 20)
+                val result = env.memorySearch(query = query, limit = limit)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                result
+            }
+
+            TOOL_MEMORY_SAVE -> {
+                val title = args.stringArg("title").orEmpty().trim()
+                val body = args.stringArg("body").orEmpty().trim()
+                val tags = args.stringArg("tags").orEmpty()
+                val pinned = args.boolArg("pinned", defaultValue = false)
+                if (title.isEmpty() && body.isEmpty()) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    "Error: memory_save requires a title or body."
+                } else {
+                    val result = env.memorySave(
+                        title = title.ifEmpty { body.take(48) },
+                        body = body,
+                        tags = tags,
+                        pinned = pinned,
+                    )
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                    result
+                }
+            }
+
+            TOOL_JOURNAL_READ -> {
+                val date = args.stringArg("date")?.trim()?.takeIf { it.isNotEmpty() }
+                val limit = args.intArg("limit", defaultValue = 5).coerceIn(1, 10)
+                val result = env.journalRead(date = date, limit = limit)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                result
+            }
+
+            TOOL_JOURNAL_WRITE -> {
+                val date = args.stringArg("date")?.trim().orEmpty().ifEmpty { LocalDate.now().toString() }
+                val title = args.stringArg("title").orEmpty().trim()
+                val body = args.stringArg("body").orEmpty().trim()
+                if (!DATE_REGEX.matches(date)) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    "Error: journal_write date must be YYYY-MM-DD."
+                } else if (title.isEmpty() && body.isEmpty()) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    "Error: journal_write requires a title or body."
+                } else {
+                    val result = env.journalWrite(
+                        date = date,
+                        title = title.ifEmpty { "Entry $date" },
+                        body = body,
+                    )
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                    result
+                }
+            }
+
+            TOOL_DEVICE_STATUS -> {
+                if (!settings.sensorStatusEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val res = env.readDeviceStatus()
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Device status failed."}" })
+            }
+
+            TOOL_COARSE_LOCATION -> {
+                if (!settings.sensorLocationEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val res = env.readCoarseLocation()
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Coarse location failed."}" })
+            }
+
+            TOOL_SPEAK_TEXT -> {
+                if (!settings.sensorSpeechEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val text = args.stringArg("text").orEmpty()
+                val res = env.speakText(text)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(
+                    onSuccess = { "Spoken aloud successfully." },
+                    onFailure = { "Error: ${it.message ?: "Text-to-Speech failed."}" },
+                )
+            }
+
+            TOOL_WEB_SEARCH -> {
+                if (!settings.perplexityEnabled || settings.perplexityApiKey.isBlank()) {
+                    env.recordDiagnostic(DiagnosticAction.PERPLEXITY_SEARCH, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val query = args.stringArg("query").orEmpty()
+                val res = env.perplexitySearch(
+                    query = query,
+                    apiKey = settings.perplexityApiKey,
+                    model = settings.perplexityModel,
+                )
+                env.recordDiagnostic(DiagnosticAction.PERPLEXITY_SEARCH, ok = res.isSuccess)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Web search failed."}" })
+            }
+
+            TOOL_GITHUB_LIST_FILES -> {
+                if (!settings.githubEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val repo = args.stringArg("repo")?.trim().orEmpty().ifEmpty { settings.githubDefaultRepo.trim() }
+                val path = args.stringArg("path").orEmpty()
+                val ref = args.stringArg("ref")?.trim()?.takeIf { it.isNotEmpty() }
+                if (repo.isEmpty()) {
+                    env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return "Error: Specify 'repo' in owner/repo format or set a default repo in Settings."
+                }
+                val res = env.githubListFiles(
+                    ownerRepo = repo,
+                    path = path,
+                    ref = ref,
+                    pat = settings.githubPat,
+                )
+                env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = res.isSuccess)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "GitHub list failed."}" })
+            }
+
+            TOOL_GITHUB_GET_FILE -> {
+                if (!settings.githubEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val repo = args.stringArg("repo")?.trim().orEmpty().ifEmpty { settings.githubDefaultRepo.trim() }
+                val path = args.stringArg("path").orEmpty()
+                val ref = args.stringArg("ref")?.trim()?.takeIf { it.isNotEmpty() }
+                if (repo.isEmpty()) {
+                    env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return "Error: Specify 'repo' in owner/repo format or set a default repo in Settings."
+                }
+                val res = env.githubGetFile(
+                    ownerRepo = repo,
+                    path = path,
+                    ref = ref,
+                    pat = settings.githubPat,
+                )
+                env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = res.isSuccess)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "GitHub file read failed."}" })
+            }
+
+            else -> {
+                val remoteMcpName = mcpWireToRemoteName[name]
+                if (remoteMcpName != null && settings.mcpEnabled &&
+                    EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
+                ) {
+                    val res = env.mcpCallTool(
+                        serverUrl = settings.mcpServerUrl,
+                        bearerToken = settings.mcpBearerToken,
+                        toolName = remoteMcpName,
+                        arguments = args,
+                    )
+                    env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = res.isSuccess)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                    res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "MCP tool call failed."}" })
+                } else {
+                    if (name.startsWith("mcp_")) {
+                        env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = false)
+                    }
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    disabledToolError(name)
+                }
+            }
+        }
+    }
+
+    private fun disabledToolError(toolName: String): String =
+        "Error: Tool '$toolName' is disabled or unavailable."
+
+    private fun parseArguments(rawJson: String): Map<String, Any?> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty() || trimmed == "{}") return emptyMap()
+        return try {
+            argsAdapter.fromJson(trimmed) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun Map<String, Any?>.stringArg(key: String): String? =
+        when (val v = this[key]) {
+            is String -> v
+            is Number -> v.toString()
+            is Boolean -> v.toString()
+            else -> null
+        }
+
+    private fun Map<String, Any?>.intArg(key: String, defaultValue: Int): Int =
+        when (val v = this[key]) {
+            is Number -> v.toInt()
+            is String -> v.trim().toIntOrNull() ?: defaultValue
+            else -> defaultValue
+        }
+
+    private fun Map<String, Any?>.boolArg(key: String, defaultValue: Boolean): Boolean =
+        when (val v = this[key]) {
+            is Boolean -> v
+            is String -> v.equals("true", ignoreCase = true)
+            else -> defaultValue
+        }
+
+    private fun functionTool(
+        name: String,
+        description: String,
+        properties: Map<String, Any?>,
+        required: List<String>,
+    ): OpenAiToolDefinition = OpenAiToolDefinition(
+        type = "function",
+        function = OpenAiFunctionDefinition(
+            name = name,
+            description = description,
+            parameters = buildMap {
+                put("type", "object")
+                put("properties", properties)
+                if (required.isNotEmpty()) {
+                    put("required", required)
+                }
+            },
+        ),
+    )
+
+    private fun prop(type: String, description: String): Map<String, Any?> =
+        mapOf("type" to type, "description" to description)
+
+    private fun normalizeSchema(schema: Map<String, Any?>): Map<String, Any?> {
+        if (schema["type"] == "object") return schema
+        return mapOf(
+            "type" to "object",
+            "properties" to (schema["properties"] ?: emptyMap<String, Any?>()),
+        )
+    }
+
+    companion object {
+        const val MAX_TOOL_ROUNDS = 4
+        private const val MAX_CALLS_PER_ROUND = 6
+        private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+
+        const val TOOL_MEMORY_SEARCH = "memory_search"
+        const val TOOL_MEMORY_SAVE = "memory_save"
+        const val TOOL_JOURNAL_READ = "journal_read"
+        const val TOOL_JOURNAL_WRITE = "journal_write"
+        const val TOOL_DEVICE_STATUS = "device_status"
+        const val TOOL_COARSE_LOCATION = "coarse_location"
+        const val TOOL_SPEAK_TEXT = "speak_text"
+        const val TOOL_WEB_SEARCH = "web_search"
+        const val TOOL_GITHUB_LIST_FILES = "github_list_files"
+        const val TOOL_GITHUB_GET_FILE = "github_get_file"
+    }
+}

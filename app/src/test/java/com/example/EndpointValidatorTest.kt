@@ -65,4 +65,66 @@ class EndpointValidatorTest {
             assertTrue("Expected loopback invalid for $url", result is UrlValidationResult.Invalid)
         }
     }
+
+    @Test
+    fun perplexityEndpointStrictlyRequiresApiPerplexityAiHttps() {
+        val valid = EndpointValidator.validatePerplexityEndpoint("https://api.perplexity.ai/chat/completions")
+        assertTrue(valid is UrlValidationResult.Valid)
+
+        val rejected = listOf(
+            "http://api.perplexity.ai/chat/completions",
+            "https://evil.example.com/chat/completions",
+            "https://api.perplexity.ai.evil.com/chat/completions",
+            "http://127.0.0.1:8765/chat/completions",
+            "https://user:pass@api.perplexity.ai/chat/completions",
+        )
+        rejected.forEach { url ->
+            val result = EndpointValidator.validatePerplexityEndpoint(url)
+            assertTrue("Expected Perplexity invalid for $url", result is UrlValidationResult.Invalid)
+        }
+    }
+
+    @Test
+    fun githubApiUrlRepoAndPathValidationRejectsTraversalAndOtherHosts() {
+        assertTrue(
+            EndpointValidator.validateGitHubApiUrl("https://api.github.com/repos/octocat/hello-world/contents/README.md")
+                is UrlValidationResult.Valid
+        )
+        listOf(
+            "http://api.github.com/repos/octocat/hello-world/contents/README.md",
+            "https://github.com/octocat/hello-world",
+            "https://raw.githubusercontent.com/octocat/hello-world/main/README.md",
+            "https://api.github.com.evil.com/repos/a/b",
+        ).forEach { url ->
+            assertTrue("Expected GitHub URL invalid for $url", EndpointValidator.validateGitHubApiUrl(url) is UrlValidationResult.Invalid)
+        }
+
+        assertTrue(EndpointValidator.validateGitHubRepo("octocat/hello-world") is UrlValidationResult.Valid)
+        listOf("", "octocat", "a/b/c", "../secret", "owner/repo?foo=1", "owner/repo name").forEach { repo ->
+            assertTrue("Expected invalid repo $repo", EndpointValidator.validateGitHubRepo(repo) is UrlValidationResult.Invalid)
+        }
+
+        assertTrue(EndpointValidator.validateGitHubFilePath("") is UrlValidationResult.Valid)
+        assertTrue(EndpointValidator.validateGitHubFilePath("docs/README.md") is UrlValidationResult.Valid)
+        listOf("../secret", "a/../b", "docs\\file.txt", "README.md?ref=x", "README.md#top").forEach { path ->
+            assertTrue("Expected invalid path $path", EndpointValidator.validateGitHubFilePath(path) is UrlValidationResult.Invalid)
+        }
+    }
+
+    @Test
+    fun mcpEndpointAllowsHttpsAndExactLoopbackOnly() {
+        assertTrue(EndpointValidator.validateMcpEndpoint("https://mcp.example.com/jsonrpc") is UrlValidationResult.Valid)
+        assertTrue(EndpointValidator.validateMcpEndpoint("http://127.0.0.1:8765/mcp") is UrlValidationResult.Valid)
+
+        listOf(
+            "",
+            "http://mcp.example.com/jsonrpc",
+            "http://192.168.1.50:8765/mcp",
+            "http://localhost:8765/mcp",
+            "stdio://local-server",
+            "file:///usr/bin/mcp",
+        ).forEach { url ->
+            assertTrue("Expected MCP invalid for $url", EndpointValidator.validateMcpEndpoint(url) is UrlValidationResult.Invalid)
+        }
+    }
 }

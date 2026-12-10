@@ -84,7 +84,24 @@
     <string name="settings_include_journal_context">Include recent Journal context</string>
     <string name="settings_clear_secrets_button">Clear Stored Secrets</string>
     <string name="settings_clear_secrets_dialog_title">Erase stored secrets?</string>
-    <string name="settings_clear_secrets_dialog_body">This removes your API key from encrypted Keystore storage while keeping your endpoint URL and preferences.</string>
+    <string name="settings_clear_secrets_dialog_body">This removes your LLM API key, Perplexity API key, GitHub PAT, and MCP/loopback tokens from encrypted Keystore storage while keeping URLs and preferences.</string>
+
+    <!-- Tools & Integrations (v4, all OFF by default) -->
+    <string name="tools_section_title">Tools &amp; Integrations</string>
+    <string name="tools_section_subtitle">All switches OFF by default. Memories and journals remain strictly local-only.</string>
+    <string name="tool_perplexity_title">Perplexity Web Search</string>
+    <string name="tool_perplexity_desc">Enables web_search via https://api.perplexity.ai/chat/completions (default model: sonar).</string>
+    <string name="tool_perplexity_key_label">Perplexity API Key (Encrypted Keystore)</string>
+    <string name="tool_perplexity_model_label">Perplexity Model</string>
+    <string name="tool_github_title">GitHub Read-Only</string>
+    <string name="tool_github_desc">Enables github_list_files &amp; github_get_file against https://api.github.com only. Never uploads memories or journals.</string>
+    <string name="tool_github_pat_label">GitHub PAT (Optional, Encrypted Keystore)</string>
+    <string name="tool_github_repo_label">Default Repository (owner/repo)</string>
+    <string name="tool_mcp_title">Optional MCP Server</string>
+    <string name="tool_mcp_desc">HTTP JSON-RPC tools/list &amp; tools/call over HTTPS or 127.0.0.1 only (no stdio).</string>
+    <string name="tool_mcp_url_label">MCP Server URL (HTTPS or 127.0.0.1)</string>
+    <string name="tool_mcp_token_label">MCP Bearer Token (Optional, Encrypted Keystore)</string>
+    <string name="tools_save_button">Save Tool Settings</string>
 
     <!-- Phone Sensors (v2, all OFF by default) -->
     <string name="sensors_section_title">Phone Sensors</string>

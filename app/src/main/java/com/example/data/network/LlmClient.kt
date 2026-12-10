@@ -1,12 +1,12 @@
 package com.example.data.network
 
-import android.util.Base64
 import com.example.security.DiagnosticRedactor
 import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -14,48 +14,51 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
+data class OpenAiToolCallFunction(
+    val name: String,
+    val arguments: String = "{}",
+)
+
+@JsonClass(generateAdapter = true)
+data class OpenAiToolCall(
+    val id: String,
+    val type: String = "function",
+    val function: OpenAiToolCallFunction,
+)
+
+data class OpenAiFunctionDefinition(
+    val name: String,
+    val description: String,
+    val parameters: Map<String, Any?>,
+)
+
+data class OpenAiToolDefinition(
+    val type: String = "function",
+    val function: OpenAiFunctionDefinition,
+)
+
 data class OpenAiChatMessage(
     val role: String,
-    val content: String,
+    val content: String? = null,
+    val toolCalls: List<OpenAiToolCall>? = null,
+    val toolCallId: String? = null,
+    val name: String? = null,
 )
 
-@JsonClass(generateAdapter = true)
-data class OpenAiChatRequest(
-    val model: String,
-    val messages: List<OpenAiChatMessage>,
-)
-
-@JsonClass(generateAdapter = true)
-data class OpenAiImageUrl(
-    val url: String,
-)
-
-@JsonClass(generateAdapter = true)
-data class OpenAiContentPart(
-    val type: String,
-    val text: String? = null,
-    @Json(name = "image_url") val imageUrl: OpenAiImageUrl? = null,
-)
-
-@JsonClass(generateAdapter = true)
-data class OpenAiMultimodalMessage(
-    val role: String,
-    val content: List<OpenAiContentPart>,
-)
-
-@JsonClass(generateAdapter = true)
-data class OpenAiMultimodalRequest(
-    val model: String,
-    val messages: List<OpenAiMultimodalMessage>,
+data class LlmTurnResponse(
+    val content: String?,
+    val toolCalls: List<OpenAiToolCall> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)
 data class OpenAiChoiceMessage(
     val role: String? = null,
     val content: String? = null,
+    @Json(name = "tool_calls") val toolCalls: List<OpenAiToolCall>? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -75,10 +78,26 @@ data class OpenAiChatResponse(
 )
 
 /**
- * Minimal OkHttp client with ZERO logging interceptors, ZERO hidden calls, and
- * strict URL validation before every user-initiated network request.
+ * Abstraction over OpenAI-compatible chat completion turns so the tool-calling loop
+ * can be deterministically unit-tested on the JVM.
  */
-class LlmClient {
+interface ChatCompletionGateway {
+    suspend fun sendChatCompletionTurn(
+        endpointUrl: String,
+        modelId: String,
+        apiKey: String,
+        messages: List<OpenAiChatMessage>,
+        tools: List<OpenAiToolDefinition> = emptyList(),
+        attachedImageJpeg: ByteArray? = null,
+    ): Result<LlmTurnResponse>
+}
+
+/**
+ * Minimal OkHttp client with ZERO logging interceptors, ZERO hidden calls,
+ * OpenAI-compatible tool calling (`tools` + `tool_calls`), and strict URL validation
+ * before every user-initiated network request.
+ */
+class LlmClient : ChatCompletionGateway {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -89,18 +108,20 @@ class LlmClient {
         .build()
 
     private val moshi = Moshi.Builder().build()
-    private val requestAdapter = moshi.adapter(OpenAiChatRequest::class.java)
-    private val multimodalRequestAdapter = moshi.adapter(OpenAiMultimodalRequest::class.java)
+    private val mapAdapter = moshi.adapter<Map<String, Any?>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
     private val responseAdapter = moshi.adapter(OpenAiChatResponse::class.java)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    suspend fun sendChatCompletion(
+    override suspend fun sendChatCompletionTurn(
         endpointUrl: String,
         modelId: String,
         apiKey: String,
         messages: List<OpenAiChatMessage>,
-        attachedImageJpeg: ByteArray? = null,
-    ): Result<String> = withContext(Dispatchers.IO) {
+        tools: List<OpenAiToolDefinition>,
+        attachedImageJpeg: ByteArray?,
+    ): Result<LlmTurnResponse> = withContext(Dispatchers.IO) {
         val validation = EndpointValidator.validateLlmEndpoint(endpointUrl)
         if (validation !is UrlValidationResult.Valid) {
             val reason = (validation as UrlValidationResult.Invalid).reason
@@ -113,43 +134,77 @@ class LlmClient {
             return@withContext Result.failure(IllegalArgumentException("API Key is not configured."))
         }
 
-        val bodyJson = if (attachedImageJpeg != null && attachedImageJpeg.isNotEmpty() && messages.isNotEmpty()) {
-            val encodedImage = Base64.encodeToString(attachedImageJpeg, Base64.NO_WRAP)
-            val dataUrl = "data:image/jpeg;base64,$encodedImage"
-            val lastIdx = messages.lastIndex
-            val multimodalMessages = messages.mapIndexed { idx, msg ->
-                if (idx == lastIdx && msg.role == "user") {
-                    OpenAiMultimodalMessage(
-                        role = msg.role,
-                        content = listOf(
-                            OpenAiContentPart(type = "text", text = msg.content),
-                            OpenAiContentPart(
-                                type = "image_url",
-                                imageUrl = OpenAiImageUrl(url = dataUrl),
+        val lastUserIdx = messages.indexOfLast { it.role == "user" }
+        val encodedImageDataUrl = if (attachedImageJpeg != null && attachedImageJpeg.isNotEmpty() && lastUserIdx >= 0) {
+            val encodedImage = Base64.getEncoder().encodeToString(attachedImageJpeg)
+            "data:image/jpeg;base64,$encodedImage"
+        } else {
+            null
+        }
+
+        val serializedMessages = messages.mapIndexed { idx, msg ->
+            buildMap<String, Any?> {
+                put("role", msg.role)
+                if (encodedImageDataUrl != null && idx == lastUserIdx) {
+                    put(
+                        "content",
+                        listOf(
+                            mapOf("type" to "text", "text" to (msg.content ?: "")),
+                            mapOf(
+                                "type" to "image_url",
+                                "image_url" to mapOf("url" to encodedImageDataUrl),
                             ),
                         ),
                     )
-                } else {
-                    OpenAiMultimodalMessage(
-                        role = msg.role,
-                        content = listOf(OpenAiContentPart(type = "text", text = msg.content)),
+                } else if (msg.content != null || msg.toolCalls.isNullOrEmpty()) {
+                    put("content", msg.content ?: "")
+                }
+                if (!msg.toolCalls.isNullOrEmpty()) {
+                    put(
+                        "tool_calls",
+                        msg.toolCalls.map { call ->
+                            mapOf(
+                                "id" to call.id,
+                                "type" to call.type,
+                                "function" to mapOf(
+                                    "name" to call.function.name,
+                                    "arguments" to call.function.arguments,
+                                ),
+                            )
+                        },
                     )
                 }
+                if (!msg.toolCallId.isNullOrBlank()) {
+                    put("tool_call_id", msg.toolCallId)
+                }
+                if (!msg.name.isNullOrBlank()) {
+                    put("name", msg.name)
+                }
             }
-            multimodalRequestAdapter.toJson(
-                OpenAiMultimodalRequest(
-                    model = modelId.trim(),
-                    messages = multimodalMessages,
-                )
-            )
-        } else {
-            requestAdapter.toJson(
-                OpenAiChatRequest(
-                    model = modelId.trim(),
-                    messages = messages,
-                )
-            )
         }
+
+        val payloadMap = buildMap<String, Any?> {
+            put("model", modelId.trim())
+            put("messages", serializedMessages)
+            // Omit `tools` completely when empty (e.g. on round 5 to force a final text reply)
+            if (tools.isNotEmpty()) {
+                put(
+                    "tools",
+                    tools.map { tool ->
+                        mapOf(
+                            "type" to tool.type,
+                            "function" to mapOf(
+                                "name" to tool.function.name,
+                                "description" to tool.function.description,
+                                "parameters" to tool.function.parameters,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+
+        val bodyJson = mapAdapter.toJson(payloadMap)
 
         val request = Request.Builder()
             .url(validation.normalizedUrl)
@@ -178,16 +233,36 @@ class LlmClient {
                 } catch (_: Exception) {
                     null
                 }
-                val reply = parsed?.choices?.firstOrNull()?.message?.content?.trim()
-                if (reply.isNullOrEmpty()) {
+                val choiceMsg = parsed?.choices?.firstOrNull()?.message
+                val replyText = choiceMsg?.content?.trim()?.takeIf { it.isNotEmpty() }
+                val calls = choiceMsg?.toolCalls.orEmpty()
+
+                if (replyText == null && calls.isEmpty()) {
                     return@withContext Result.failure(IOException("Endpoint returned an empty reply."))
                 }
-                Result.success(reply)
+                Result.success(LlmTurnResponse(content = replyText, toolCalls = calls))
             }
         } catch (_: IOException) {
             Result.failure(IOException("Network request failed. Check endpoint URL and connection."))
         } catch (_: Exception) {
             Result.failure(IOException("Unexpected error while contacting configured endpoint."))
         }
+    }
+
+    suspend fun sendChatCompletion(
+        endpointUrl: String,
+        modelId: String,
+        apiKey: String,
+        messages: List<OpenAiChatMessage>,
+        attachedImageJpeg: ByteArray? = null,
+    ): Result<String> = sendChatCompletionTurn(
+        endpointUrl = endpointUrl,
+        modelId = modelId,
+        apiKey = apiKey,
+        messages = messages,
+        tools = emptyList(),
+        attachedImageJpeg = attachedImageJpeg,
+    ).mapCatching { turn ->
+        turn.content ?: throw IOException("Endpoint returned an empty reply.")
     }
 }
