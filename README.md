@@ -79,3 +79,20 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 - Cannot spawn local stdio processes or shell commands (`Runtime.exec`), perform dynamic code loading, execute native binaries, or contact hidden endpoints (MCP is HTTP JSON-RPC `tools/list` and `tools/call` only).
 - Cannot autonomously trigger camera capture from model tool calls (camera remains user-button-triggered only).
 - Cannot log memory contents, journal text, chat messages, Discord messages or usernames, tool queries, file contents, coordinates, speech text, image data, or API keys/tokens.
+
+## Recent Changes
+
+### 2026-12-10 — Avatar Graphics & Live Portrait Stage Enhancement
+- **Files changed:**
+  - `app/src/main/java/com/example/ui/components/ChatAvatarCanvas.kt`
+  - `app/src/main/java/com/example/ui/screens/ChatScreen.kt`
+  - `app/src/main/java/com/example/ui/components/AvatarCustomizerDialog.kt`
+  - `README.md`
+- **What changed:**
+  - Upgraded `ChatAvatarCanvas.kt` (100% pure Jetpack Compose Canvas) with multi-stop radial face/skin shading, bangs & chin cast shadows, warm cheek blush, collarbone definition, directional palette rim lighting, layered eyes (sclera, limbal ring, radial gradient iris, pupil, dual catchlights, tapered lash lines), curved sculpted eyebrows, subtle nose & lip shading, glossy hair sheen + gently swaying accent strands, and glowing attire seams/clasps.
+  - Upgraded all 5 geometric forms (`CRYSTAL`, `ORB`, `STAR`, `HEX`, `PULSE_RING`) with multi-facet 3D shading and Fresnel glass highlights.
+  - Split aura rendering into back (`drawAuraBack`) and front (`drawAuraFront`) layers for 3D wrap-around depth, added smooth `animateFloatAsState` transitions for energy and head tilt, and added LOD scaling (`highDetail = minDim >= 110f`) so tiny chat-bubble avatars stay crisp while larger portraits show full detail.
+  - Added a collapsible `148.dp` Live Portrait Stage in `ChatScreen.kt` (collapsed by default, toggled via chevron in the header) and enlarged the showcase preview in `AvatarCustomizerDialog.kt` to `156.dp`.
+- **Permissions added/removed:** none.
+- **Dependencies added/removed:** none.
+- **Security, network, storage, or logging changes:** none.

@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +35,8 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
@@ -58,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
@@ -110,6 +118,7 @@ fun ChatScreen(
     var draft by rememberSaveable { mutableStateOf("") }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
     var showAvatarStudio by rememberSaveable { mutableStateOf(false) }
+    var showPortraitStage by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val avatarState = settings.avatar
     val anySensorEnabled = settings.sensorStatusEnabled ||
@@ -211,6 +220,25 @@ fun ChatScreen(
                 }
 
                 IconButton(
+                    onClick = { showPortraitStage = !showPortraitStage },
+                    modifier = Modifier.testTag("chat_portrait_toggle"),
+                ) {
+                    Icon(
+                        imageVector = if (showPortraitStage) {
+                            Icons.Filled.ExpandLess
+                        } else {
+                            Icons.Filled.ExpandMore
+                        },
+                        contentDescription = if (showPortraitStage) {
+                            "Collapse portrait view"
+                        } else {
+                            "Expand portrait view"
+                        },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                IconButton(
                     onClick = { showClearDialog = true },
                     enabled = messages.isNotEmpty() && !isSending,
                     modifier = Modifier.testTag("chat_clear_button"),
@@ -223,6 +251,59 @@ fun ChatScreen(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         },
+                    )
+                }
+            }
+        }
+
+        // Collapsible high-detail Live Portrait Stage (collapsed by default)
+        AnimatedVisibility(
+            visible = showPortraitStage,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            val palettePrimary = Color(avatarState.palette.primaryHex)
+            val paletteSecondary = Color(avatarState.palette.secondaryHex)
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                border = BorderStroke(1.dp, palettePrimary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chat_portrait_stage"),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    palettePrimary.copy(alpha = 0.16f),
+                                    paletteSecondary.copy(alpha = 0.06f),
+                                    Color.Transparent,
+                                )
+                            )
+                        )
+                        .padding(vertical = 14.dp, horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CompanionAvatar(
+                        state = avatarState,
+                        size = 148.dp,
+                        isThinking = isSending,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { showAvatarStudio = true },
+                    )
+                    Text(
+                        text = if (avatarState.form.isHuman) {
+                            "${avatarState.form.label} • ${avatarState.mood.label} • Tap to customize"
+                        } else {
+                            "${avatarState.form.label} • ${avatarState.aura.label} • Tap to customize"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

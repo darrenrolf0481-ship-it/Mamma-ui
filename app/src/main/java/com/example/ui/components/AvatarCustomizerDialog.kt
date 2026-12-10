@@ -121,7 +121,8 @@ fun AvatarCustomizerDialog(
                             .background(
                                 Brush.radialGradient(
                                     colors = listOf(
-                                        Color(draftState.palette.primaryHex).copy(alpha = 0.14f),
+                                        Color(draftState.palette.primaryHex).copy(alpha = 0.20f),
+                                        Color(draftState.palette.secondaryHex).copy(alpha = 0.08f),
                                         Color.Transparent,
                                     )
                                 )
@@ -132,7 +133,7 @@ fun AvatarCustomizerDialog(
                     ) {
                         CompanionAvatar(
                             state = draftState,
-                            size = 132.dp,
+                            size = 156.dp,
                             modifier = Modifier.testTag("avatar_studio_preview"),
                         )
                         Text(
