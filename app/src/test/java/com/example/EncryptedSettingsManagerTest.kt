@@ -1,5 +1,12 @@
 package com.example
 
+import com.example.avatar.AvatarAttire
+import com.example.avatar.AvatarAura
+import com.example.avatar.AvatarForm
+import com.example.avatar.AvatarHairStyle
+import com.example.avatar.AvatarMood
+import com.example.avatar.AvatarPalette
+import com.example.avatar.AvatarState
 import com.example.security.AppSettings
 import com.example.security.EncryptedPreferencesBackend
 import com.example.security.EncryptedPreferencesEditor
@@ -139,14 +146,33 @@ class EncryptedSettingsManagerTest {
                 maxContextMemories = 0,
                 sensorStatusEnabled = true,
                 sensorSpeechEnabled = true,
+                avatar = AvatarState(
+                    form = AvatarForm.HUMAN_CYBER,
+                    hair = AvatarHairStyle.SPIKED,
+                    attire = AvatarAttire.JACKET,
+                    mood = AvatarMood.HAPPY,
+                    palette = AvatarPalette.ROSE,
+                    aura = AvatarAura.ORBIT,
+                    energy = 0.85f,
+                    aiControlEnabled = false,
+                ),
             )
         }
-        assertEquals("custom/model", manager.settings.value.llmModelId)
-        assertEquals(AppSettings.MIN_CONTEXT_MEMORIES, manager.settings.value.maxContextMemories)
-        assertTrue(manager.settings.value.sensorStatusEnabled)
-        assertTrue(manager.settings.value.sensorSpeechEnabled)
-        assertFalse(manager.settings.value.sensorLocationEnabled)
-        assertFalse(manager.settings.value.sensorCameraEnabled)
+        val reloaded = EncryptedSettingsManager(backend).current()
+        assertEquals("custom/model", reloaded.llmModelId)
+        assertEquals(AppSettings.MIN_CONTEXT_MEMORIES, reloaded.maxContextMemories)
+        assertTrue(reloaded.sensorStatusEnabled)
+        assertTrue(reloaded.sensorSpeechEnabled)
+        assertFalse(reloaded.sensorLocationEnabled)
+        assertFalse(reloaded.sensorCameraEnabled)
+        assertEquals(AvatarForm.HUMAN_CYBER, reloaded.avatar.form)
+        assertEquals(AvatarHairStyle.SPIKED, reloaded.avatar.hair)
+        assertEquals(AvatarAttire.JACKET, reloaded.avatar.attire)
+        assertEquals(AvatarMood.HAPPY, reloaded.avatar.mood)
+        assertEquals(AvatarPalette.ROSE, reloaded.avatar.palette)
+        assertEquals(AvatarAura.ORBIT, reloaded.avatar.aura)
+        assertEquals(0.85f, reloaded.avatar.energy, 0.001f)
+        assertFalse(reloaded.avatar.aiControlEnabled)
 
         manager.resetToDefaults()
         assertEquals(AppSettings(), manager.settings.value)

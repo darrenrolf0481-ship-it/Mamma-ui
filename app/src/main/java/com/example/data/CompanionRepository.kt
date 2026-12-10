@@ -12,6 +12,8 @@ import com.example.data.local.MemoryEntity
 import com.example.data.network.LlmClient
 import com.example.data.network.OpenAiChatMessage
 import androidx.lifecycle.LifecycleOwner
+import com.example.avatar.AvatarDirectiveParser
+import com.example.avatar.AvatarState
 import com.example.security.AppSettings
 import com.example.security.DiagnosticAction
 import com.example.security.DiagnosticRedactor
@@ -110,11 +112,19 @@ class CompanionRepository(
         )
 
         return response.fold(
-            onSuccess = { reply ->
+            onSuccess = { rawReply ->
+                val parsed = AvatarDirectiveParser.parseAndStrip(
+                    rawReply = rawReply,
+                    current = settingsManager.current().avatar,
+                )
+                if (parsed.avatarChanged) {
+                    settingsManager.update { it.copy(avatar = parsed.updatedAvatar) }
+                    recordDiagnostic(DiagnosticAction.AVATAR_UPDATE, ok = true)
+                }
                 database.chatMessageDao().insert(
                     ChatMessageEntity(
                         role = "assistant",
-                        content = reply,
+                        content = parsed.cleanReply,
                         createdAt = System.currentTimeMillis(),
                     )
                 )
@@ -286,6 +296,11 @@ class CompanionRepository(
         recordDiagnostic(DiagnosticAction.SETTINGS_SAVE, ok = true)
     }
 
+    suspend fun updateAvatar(avatar: AvatarState) {
+        settingsManager.update { it.copy(avatar = avatar.clamped()) }
+        recordDiagnostic(DiagnosticAction.AVATAR_UPDATE, ok = true)
+    }
+
     suspend fun readDeviceStatus(): Result<DeviceStatusSnapshot> {
         val result = sensorsManager.readDeviceStatus(settingsManager.current().sensorStatusEnabled)
         recordDiagnostic(DiagnosticAction.SENSOR_STATUS, ok = result.isSuccess)
@@ -365,7 +380,11 @@ class CompanionRepository(
         val recentJournals = allJournals.take(3)
 
         return buildString {
-            appendLine("You are a private, helpful personal companion assistant.")
+            appendLine("You are ADHD, a private, helpful personal assistant.")
+            if (currentSettings.avatar.aiControlEnabled) {
+                appendLine()
+                appendLine(AvatarDirectiveParser.buildSystemPromptInstructions(currentSettings.avatar))
+            }
             if (pinned.isNotEmpty() || matched.isNotEmpty()) {
                 appendLine()
                 appendLine("Relevant local memories:")

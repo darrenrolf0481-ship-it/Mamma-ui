@@ -63,14 +63,21 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.avatar.AvatarState
 import com.example.data.local.ChatMessageEntity
 import com.example.security.AppSettings
 import com.example.sensors.SensorPolicy
 import com.example.ui.SensorRuntimeState
 import com.example.ui.VaultCounts
+import com.example.ui.components.AvatarCustomizerDialog
+import com.example.ui.components.CompanionAvatar
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldOk
 import com.example.ui.theme.IndigoSecondary
@@ -96,12 +103,15 @@ fun ChatScreen(
     onTriggerSpeak: (String) -> Unit,
     onTriggerCamera: (LifecycleOwner, Boolean) -> Unit,
     onDiscardCameraSnapshot: () -> Unit,
+    onUpdateAvatar: (AvatarState) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var draft by rememberSaveable { mutableStateOf("") }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    var showAvatarStudio by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val avatarState = settings.avatar
     val anySensorEnabled = settings.sensorStatusEnabled ||
         settings.sensorLocationEnabled ||
         settings.sensorSpeechEnabled ||
@@ -129,36 +139,32 @@ fun ChatScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val avatarButtonDesc = stringResource(R.string.avatar_customize_cd)
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    CyanPrimary.copy(alpha = 0.24f),
-                                    IndigoSecondary.copy(alpha = 0.24f),
-                                )
-                            )
-                        ),
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
+                        .clickable(role = Role.Button) { showAvatarStudio = true }
+                        .semantics { contentDescription = avatarButtonDesc }
+                        .testTag("chat_avatar_button"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Bolt,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
+                    CompanionAvatar(
+                        state = avatarState,
+                        size = 44.dp,
+                        isThinking = isSending,
                     )
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
                             text = stringResource(R.string.chat_title),
@@ -174,7 +180,13 @@ fun ChatScreen(
                             },
                         ) {
                             Text(
-                                text = if (settings.isLlmReady) "HTTPS READY" else "SETUP NEEDED",
+                                text = if (isSending) {
+                                    "THINKING"
+                                } else if (settings.isLlmReady) {
+                                    "${avatarState.mood.label.uppercase()}${if (avatarState.aiControlEnabled) " • AI" else ""}"
+                                } else {
+                                    "SETUP NEEDED"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (settings.isLlmReady) {
                                     EmeraldOk
@@ -187,9 +199,9 @@ fun ChatScreen(
                     }
                     Text(
                         text = if (settings.llmModelId.isNotBlank()) {
-                            "${settings.llmModelId} • ${counts.totalMemories}M / ${counts.totalJournals}J context"
+                            "${settings.llmModelId} • ${counts.totalMemories}M / ${counts.totalJournals}J"
                         } else {
-                            stringResource(R.string.chat_subtitle)
+                            "Tap avatar to customize • ${stringResource(R.string.chat_subtitle)}"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -233,21 +245,16 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(
+                    CompanionAvatar(
+                        state = avatarState,
+                        size = 112.dp,
+                        isThinking = isSending,
                         modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(16.dp))
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { showAvatarStudio = true }
+                            .testTag("chat_empty_avatar"),
+                    )
+                    Spacer(Modifier.height(14.dp))
                     Text(
                         text = stringResource(R.string.chat_empty_title),
                         style = MaterialTheme.typography.titleLarge,
@@ -260,20 +267,29 @@ fun ChatScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.widthIn(max = 360.dp),
                     )
-                    if (!settings.isLlmReady) {
-                        Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
-                            onClick = onOpenSettings,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                            modifier = Modifier.testTag("chat_open_settings_button"),
+                            onClick = { showAvatarStudio = true },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                            modifier = Modifier.testTag("chat_customize_avatar_cta"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Settings,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.chat_configure_cta))
+                            Text(stringResource(R.string.avatar_customize_button))
+                        }
+                        if (!settings.isLlmReady) {
+                            OutlinedButton(
+                                onClick = onOpenSettings,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                                modifier = Modifier.testTag("chat_open_settings_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.chat_configure_cta))
+                            }
                         }
                     }
                 }
@@ -285,7 +301,7 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(messages, key = { it.id }) { msg ->
-                        ChatBubble(message = msg)
+                        ChatBubble(message = msg, avatarState = avatarState)
                     }
                     if (isSending) {
                         item(key = "sending_indicator") {
@@ -529,10 +545,23 @@ fun ChatScreen(
             },
         )
     }
+    if (showAvatarStudio) {
+        AvatarCustomizerDialog(
+            initialState = avatarState,
+            onDismiss = { showAvatarStudio = false },
+            onSave = { updated ->
+                onUpdateAvatar(updated)
+                showAvatarStudio = false
+            },
+        )
+    }
 }
 
 @Composable
-private fun ChatBubble(message: ChatMessageEntity) {
+private fun ChatBubble(
+    message: ChatMessageEntity,
+    avatarState: AvatarState,
+) {
     val isUser = message.role == "user"
     val isSystem = message.role == "system"
     val timeLabel = CHAT_TIME_FORMATTER.format(Instant.ofEpochMilli(message.createdAt))
@@ -543,31 +572,28 @@ private fun ChatBubble(message: ChatMessageEntity) {
         verticalAlignment = Alignment.Top,
     ) {
         if (!isUser) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(
-                        if (isSystem) {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        }
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (isSystem) Icons.Filled.ErrorOutline else Icons.Filled.Bolt,
-                    contentDescription = null,
-                    tint = if (isSystem) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                    modifier = Modifier.size(16.dp),
+            if (isSystem) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else {
+                CompanionAvatar(
+                    state = avatarState,
+                    size = 34.dp,
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
         }
 
         Surface(

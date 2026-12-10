@@ -25,7 +25,8 @@ enum class DiagnosticAction(val code: String) {
     SENSOR_STATUS("sensor_status"),
     SENSOR_LOCATION("sensor_location"),
     SENSOR_SPEAK("sensor_speak"),
-    SENSOR_CAMERA("sensor_camera");
+    SENSOR_CAMERA("sensor_camera"),
+    AVATAR_UPDATE("avatar_update");
 
     companion object {
         private val byCode = entries.associateBy { it.code }

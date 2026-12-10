@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Mama"
+rootProject.name = "ADHD"
 
 include(":app")

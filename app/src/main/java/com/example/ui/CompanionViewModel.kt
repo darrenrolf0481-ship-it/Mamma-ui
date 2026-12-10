@@ -13,6 +13,7 @@ import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
+import com.example.avatar.AvatarState
 import com.example.security.AppSettings
 import com.example.security.EncryptedSettingsManager
 import com.example.sensors.CameraSnapshotResult
@@ -301,6 +302,20 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             _notice.value = BannerNotice(
                 title = "Secrets Cleared",
                 message = "Stored API key was removed from encrypted Keystore storage.",
+            )
+        }
+    }
+
+    fun updateAvatar(avatar: AvatarState) {
+        viewModelScope.launch {
+            repository.updateAvatar(avatar)
+            _notice.value = BannerNotice(
+                title = "Avatar Updated",
+                message = if (avatar.aiControlEnabled) {
+                    "${avatar.form.label} (${avatar.mood.label}) saved — AI control is ON."
+                } else {
+                    "${avatar.form.label} (${avatar.mood.label}) locked manually."
+                },
             )
         }
     }

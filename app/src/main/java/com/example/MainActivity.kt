@@ -228,6 +228,7 @@ fun MamaCompanionApp(
                                 onTriggerSpeak = viewModel::triggerSpeak,
                                 onTriggerCamera = viewModel::triggerCameraSnapshot,
                                 onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
+                                onUpdateAvatar = viewModel::updateAvatar,
                             )
                             CompanionTab.VAULT -> MemoryVaultScreen(
                                 memories = memories,

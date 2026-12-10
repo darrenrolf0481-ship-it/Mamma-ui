@@ -1,0 +1,116 @@
+package com.example
+
+import com.example.avatar.AvatarAttire
+import com.example.avatar.AvatarAura
+import com.example.avatar.AvatarDirectiveParser
+import com.example.avatar.AvatarForm
+import com.example.avatar.AvatarHairStyle
+import com.example.avatar.AvatarMood
+import com.example.avatar.AvatarPalette
+import com.example.avatar.AvatarState
+import com.example.security.DiagnosticAction
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AvatarDirectiveParserTest {
+
+    @Test
+    fun parsesFullDirectiveAndStripsTagFromReply() {
+        val initial = AvatarState()
+        val raw = "I'm feeling bright and ready to explore that idea with you!\n" +
+            "[[avatar: form=star, mood=curious, palette=violet, aura=sparks, energy=0.85]]"
+
+        val parsed = AvatarDirectiveParser.parseAndStrip(raw, initial)
+
+        assertTrue(parsed.avatarChanged)
+        assertEquals("I'm feeling bright and ready to explore that idea with you!", parsed.cleanReply)
+        assertEquals(AvatarForm.STAR, parsed.updatedAvatar.form)
+        assertEquals(AvatarMood.CURIOUS, parsed.updatedAvatar.mood)
+        assertEquals(AvatarPalette.VIOLET, parsed.updatedAvatar.palette)
+        assertEquals(AvatarAura.SPARKS, parsed.updatedAvatar.aura)
+        assertEquals(0.85f, parsed.updatedAvatar.energy, 0.001f)
+    }
+
+    @Test
+    fun parsesPartialUpdateClampsEnergyAndIgnoresUnknownFields() {
+        val initial = AvatarState(
+            form = AvatarForm.HEX,
+            mood = AvatarMood.CALM,
+            palette = AvatarPalette.EMERALD,
+            aura = AvatarAura.GRID,
+            energy = 0.5f,
+        )
+        val raw = "[[AVATAR: mood=protective; energy=9.5; form=invalid_shape; foo=bar]] Got your back."
+
+        val parsed = AvatarDirectiveParser.parseAndStrip(raw, initial)
+
+        assertTrue(parsed.avatarChanged)
+        assertEquals("Got your back.", parsed.cleanReply)
+        assertEquals(AvatarForm.HEX, parsed.updatedAvatar.form)
+        assertEquals(AvatarMood.PROTECTIVE, parsed.updatedAvatar.mood)
+        assertEquals(AvatarPalette.EMERALD, parsed.updatedAvatar.palette)
+        assertEquals(AvatarAura.GRID, parsed.updatedAvatar.aura)
+        assertEquals(AvatarState.MAX_ENERGY, parsed.updatedAvatar.energy, 0.001f)
+    }
+
+    @Test
+    fun stripsTagWithoutMutatingStateWhenAiControlIsDisabled() {
+        val locked = AvatarState(
+            form = AvatarForm.ORB,
+            mood = AvatarMood.CALM,
+            palette = AvatarPalette.AMBER,
+            aura = AvatarAura.HALO,
+            energy = 0.4f,
+            aiControlEnabled = false,
+        )
+        val raw = "Sure thing! [[avatar: form=star, mood=happy, palette=rose]]"
+
+        val parsed = AvatarDirectiveParser.parseAndStrip(raw, locked)
+
+        assertFalse(parsed.avatarChanged)
+        assertEquals("Sure thing!", parsed.cleanReply)
+        assertEquals(locked, parsed.updatedAvatar)
+    }
+
+    @Test
+    fun parsesHumanBodyHairAttireAndAliases() {
+        val initial = AvatarState()
+        val raw = "Switching into battle-ready mode!\n" +
+            "[[avatar: body=human_femme, hair=bun, outfit=armor, mood=protective, palette=rose, aura=orbit, energy=0.9]]"
+
+        val parsed = AvatarDirectiveParser.parseAndStrip(raw, initial)
+
+        assertTrue(parsed.avatarChanged)
+        assertEquals("Switching into battle-ready mode!", parsed.cleanReply)
+        assertEquals(AvatarForm.HUMAN_FEMME, parsed.updatedAvatar.form)
+        assertTrue(parsed.updatedAvatar.form.isHuman)
+        assertEquals(AvatarHairStyle.BUN, parsed.updatedAvatar.hair)
+        assertEquals(AvatarAttire.ARMOR, parsed.updatedAvatar.attire)
+        assertEquals(AvatarMood.PROTECTIVE, parsed.updatedAvatar.mood)
+        assertEquals(AvatarPalette.ROSE, parsed.updatedAvatar.palette)
+        assertEquals(AvatarAura.ORBIT, parsed.updatedAvatar.aura)
+        assertEquals(0.9f, parsed.updatedAvatar.energy, 0.001f)
+
+        val aliasParsed = AvatarDirectiveParser.parseAndStrip(
+            "Back to default human. [[avatar: form=human, hairstyle=spiked, clothes=jacket]]",
+            parsed.updatedAvatar,
+        )
+        assertTrue(aliasParsed.avatarChanged)
+        assertEquals("Back to default human.", aliasParsed.cleanReply)
+        assertEquals(AvatarForm.HUMAN_ANDRO, aliasParsed.updatedAvatar.form)
+        assertEquals(AvatarHairStyle.SPIKED, aliasParsed.updatedAvatar.hair)
+        assertEquals(AvatarAttire.JACKET, aliasParsed.updatedAvatar.attire)
+    }
+
+    @Test
+    fun leavesReplyUntouchedWhenNoDirectivePresent() {
+        val initial = AvatarState()
+        val parsed = AvatarDirectiveParser.parseAndStrip("Hello there.", initial)
+        assertFalse(parsed.avatarChanged)
+        assertEquals("Hello there.", parsed.cleanReply)
+        assertEquals(initial, parsed.updatedAvatar)
+        assertEquals(DiagnosticAction.AVATAR_UPDATE, DiagnosticAction.fromCodeOrNull("avatar_update"))
+    }
+}

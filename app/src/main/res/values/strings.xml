@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Mama</string>
+    <string name="app_name">ADHD</string>
 
     <!-- Navigation -->
     <string name="nav_chat">Chat</string>
@@ -8,15 +8,15 @@
     <string name="nav_settings">Settings</string>
 
     <!-- Chat -->
-    <string name="chat_title">Core Chat</string>
+    <string name="chat_title">ADHD</string>
     <string name="chat_subtitle">LOCAL-FIRST UPLINK</string>
-    <string name="chat_input_placeholder">Message companion…</string>
+    <string name="chat_input_placeholder">Message ADHD…</string>
     <string name="chat_send_cd">Send message</string>
     <string name="chat_clear_cd">Clear chat history</string>
     <string name="chat_clear_dialog_title">Clear chat view?</string>
     <string name="chat_clear_dialog_body">This removes local chat messages from the conversation screen. Your saved Memories and Journal entries will not be touched.</string>
     <string name="chat_clear_confirm">Clear Chat</string>
-    <string name="chat_empty_title">Local Companion Ready</string>
+    <string name="chat_empty_title">ADHD Ready</string>
     <string name="chat_empty_body">Messages stay on this device. When you tap Send, relevant Memory Vault and Journal context is sent only to your configured HTTPS endpoint.</string>
     <string name="chat_configure_cta">Open Settings</string>
     <string name="chat_sending">Transmitting…</string>
@@ -104,6 +104,16 @@
     <string name="sensor_camera_front_toggle">Use front camera (back camera by default)</string>
     <string name="sensor_camera_action">Capture Still</string>
     <string name="sensor_camera_preview_cd">In-memory camera snapshot preview</string>
+
+    <!-- AI-Controlled Avatar -->
+    <string name="avatar_studio_title">ADHD Avatar</string>
+    <string name="avatar_studio_ai_active">AI CONTROLLED • DYNAMIC EXPRESSION</string>
+    <string name="avatar_studio_manual_lock">MANUAL LOCK • AI OVERRIDES PAUSED</string>
+    <string name="avatar_ai_control_label">Allow AI to control avatar</string>
+    <string name="avatar_ai_control_desc">Lets ADHD dynamically shift body style, hair, attire, form, expression, color, aura, and energy in replies.</string>
+    <string name="avatar_customize_cd">Customize ADHD avatar</string>
+    <string name="avatar_customize_button">Customize Avatar</string>
+    <string name="avatar_reset_default">Reset Default</string>
 
     <!-- Common -->
     <string name="action_save">Save</string>

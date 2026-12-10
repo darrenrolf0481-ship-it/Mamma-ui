@@ -4,6 +4,13 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.example.avatar.AvatarAttire
+import com.example.avatar.AvatarAura
+import com.example.avatar.AvatarForm
+import com.example.avatar.AvatarHairStyle
+import com.example.avatar.AvatarMood
+import com.example.avatar.AvatarPalette
+import com.example.avatar.AvatarState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +31,7 @@ data class AppSettings(
     val sensorLocationEnabled: Boolean = false,
     val sensorSpeechEnabled: Boolean = false,
     val sensorCameraEnabled: Boolean = false,
+    val avatar: AvatarState = AvatarState(),
 ) {
     val isLlmReady: Boolean
         get() = EndpointValidator.validateLlmEndpoint(llmEndpointUrl) is UrlValidationResult.Valid &&
@@ -132,10 +140,19 @@ class EncryptedSettingsManager(
             putBoolean(KEY_INCLUDE_MEMORY_CONTEXT, updated.includeMemoryContext)
             putBoolean(KEY_INCLUDE_JOURNAL_CONTEXT, updated.includeJournalContext)
             putInt(KEY_MAX_CONTEXT_MEMORIES, clampedCount)
+            val clampedAvatar = updated.avatar.clamped()
             putBoolean(KEY_SENSOR_STATUS_ENABLED, updated.sensorStatusEnabled)
             putBoolean(KEY_SENSOR_LOCATION_ENABLED, updated.sensorLocationEnabled)
             putBoolean(KEY_SENSOR_SPEECH_ENABLED, updated.sensorSpeechEnabled)
             putBoolean(KEY_SENSOR_CAMERA_ENABLED, updated.sensorCameraEnabled)
+            putString(KEY_AVATAR_FORM, clampedAvatar.form.wireName)
+            putString(KEY_AVATAR_HAIR, clampedAvatar.hair.wireName)
+            putString(KEY_AVATAR_ATTIRE, clampedAvatar.attire.wireName)
+            putString(KEY_AVATAR_MOOD, clampedAvatar.mood.wireName)
+            putString(KEY_AVATAR_PALETTE, clampedAvatar.palette.wireName)
+            putString(KEY_AVATAR_AURA, clampedAvatar.aura.wireName)
+            putInt(KEY_AVATAR_ENERGY_PCT, (clampedAvatar.energy * 100f).toInt())
+            putBoolean(KEY_AVATAR_AI_CONTROL, clampedAvatar.aiControlEnabled)
         }
         _settings.value = readSettings()
     }
@@ -181,6 +198,28 @@ class EncryptedSettingsManager(
         sensorLocationEnabled = backend.getBoolean(KEY_SENSOR_LOCATION_ENABLED, false),
         sensorSpeechEnabled = backend.getBoolean(KEY_SENSOR_SPEECH_ENABLED, false),
         sensorCameraEnabled = backend.getBoolean(KEY_SENSOR_CAMERA_ENABLED, false),
+        avatar = AvatarState(
+            form = AvatarForm.fromWireOrNull(
+                backend.getString(KEY_AVATAR_FORM, AvatarForm.HUMAN_ANDRO.wireName)
+            ) ?: AvatarForm.HUMAN_ANDRO,
+            hair = AvatarHairStyle.fromWireOrNull(
+                backend.getString(KEY_AVATAR_HAIR, AvatarHairStyle.FLOWING.wireName)
+            ) ?: AvatarHairStyle.FLOWING,
+            attire = AvatarAttire.fromWireOrNull(
+                backend.getString(KEY_AVATAR_ATTIRE, AvatarAttire.CLOAK.wireName)
+            ) ?: AvatarAttire.CLOAK,
+            mood = AvatarMood.fromWireOrNull(
+                backend.getString(KEY_AVATAR_MOOD, AvatarMood.CALM.wireName)
+            ) ?: AvatarMood.CALM,
+            palette = AvatarPalette.fromWireOrNull(
+                backend.getString(KEY_AVATAR_PALETTE, AvatarPalette.CYAN.wireName)
+            ) ?: AvatarPalette.CYAN,
+            aura = AvatarAura.fromWireOrNull(
+                backend.getString(KEY_AVATAR_AURA, AvatarAura.HALO.wireName)
+            ) ?: AvatarAura.HALO,
+            energy = backend.getInt(KEY_AVATAR_ENERGY_PCT, 60) / 100f,
+            aiControlEnabled = backend.getBoolean(KEY_AVATAR_AI_CONTROL, true),
+        ).clamped(),
     )
 
     companion object {
@@ -199,6 +238,14 @@ class EncryptedSettingsManager(
         private const val KEY_SENSOR_LOCATION_ENABLED = "sensor_location_enabled"
         private const val KEY_SENSOR_SPEECH_ENABLED = "sensor_speech_enabled"
         private const val KEY_SENSOR_CAMERA_ENABLED = "sensor_camera_enabled"
+        private const val KEY_AVATAR_FORM = "avatar_form"
+        private const val KEY_AVATAR_HAIR = "avatar_hair"
+        private const val KEY_AVATAR_ATTIRE = "avatar_attire"
+        private const val KEY_AVATAR_MOOD = "avatar_mood"
+        private const val KEY_AVATAR_PALETTE = "avatar_palette"
+        private const val KEY_AVATAR_AURA = "avatar_aura"
+        private const val KEY_AVATAR_ENERGY_PCT = "avatar_energy_pct"
+        private const val KEY_AVATAR_AI_CONTROL = "avatar_ai_control"
 
         fun create(context: Context): EncryptedSettingsManager {
             val appContext = context.applicationContext

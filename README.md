@@ -1,6 +1,6 @@
-# Mama — Local-First Android Companion
+# ADHD — Local-First Android Assistant
 
-A native Kotlin + Jetpack Compose personal-use companion app inspired by the dark obsidian aesthetic of `mama-ui`. All chat history, memories, and daily journal entries stay locally on-device in Room/SQLite with full Storage Access Framework (SAF) JSON backup/restore, Android Keystore-encrypted settings, and explicit switch-gated in-app phone sensors.
+A native Kotlin + Jetpack Compose personal-use assistant app inspired by the dark obsidian aesthetic of `mama-ui`. All chat history, memories, and daily journal entries stay locally on-device in Room/SQLite with full Storage Access Framework (SAF) JSON backup/restore, Android Keystore-encrypted settings, an AI-controlled customizable human/geometric chat avatar, and explicit switch-gated in-app phone sensors.
 
 ## Build & Test Steps
 
@@ -32,9 +32,9 @@ No storage permissions are requested: Export/Import uses Android Storage Access 
 - `android:allowBackup="false"`
 - `android:usesCleartextTraffic="false"` with `res/xml/network_security_config.xml` permitting cleartext **only** to `127.0.0.1`
 - All Android components are non-exported except the launcher `MainActivity`
-- `EncryptedSettingsManager` stores all user preferences and API keys exclusively in `EncryptedSharedPreferences` backed by Android Keystore (`MasterKey.KeyScheme.AES256_GCM`, `AES256_SIV` keys / `AES256_GCM` values), supports one-tap secret erasure (`clearSecrets()`), and recovers from Keystore corruption by recreating the encrypted store without ever falling back to plaintext `SharedPreferences`
+- `EncryptedSettingsManager` stores all user preferences, API keys, and AI-controlled chat avatar state (`form` including stylized human body designs `human_femme` / `human_masc` / `human_andro` / `human_cyber` and geometric forms, `hair`, `attire`, `mood`, `palette`, `aura`, `energy`, `aiControlEnabled`) exclusively in `EncryptedSharedPreferences` backed by Android Keystore (`MasterKey.KeyScheme.AES256_GCM`, `AES256_SIV` keys / `AES256_GCM` values), supports one-tap secret erasure (`clearSecrets()`), and recovers from Keystore corruption by recreating the encrypted store without ever falling back to plaintext `SharedPreferences`
 - All 4 **Phone Sensors** switches (Device Status, Coarse Location, Speech TTS, Camera Snapshot) are **OFF by default**, never run on timers or in the background, and execute only on explicit user trigger
-- Diagnostic logs are structurally limited to `(timestamp, action_code, ok/fail)` (last 100 entries, including `sensor_status`, `sensor_location`, `sensor_speak`, `sensor_camera`) and never store chat text, memory bodies, journal entries, coordinates, speech text, image data, or secrets
+- Diagnostic logs are structurally limited to `(timestamp, action_code, ok/fail)` (last 100 entries, including `sensor_status`, `sensor_location`, `sensor_speak`, `sensor_camera`, and `avatar_update`) and never store chat text, memory bodies, journal entries, coordinates, speech text, image data, or secrets
 - Zero hardcoded keys, personal details, or sample memories
 
 ## Dependencies

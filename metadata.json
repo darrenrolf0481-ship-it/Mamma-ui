@@ -1,6 +1,6 @@
 {
-  "name": "Mama",
-  "description": "Local-first Android companion with encrypted settings, Room memory vault, daily journal, and SAF backup/restore.",
+  "name": "ADHD",
+  "description": "ADHD — Local-first Android assistant with customizable AI-controlled human and geometric avatars, encrypted settings, Room memory vault, daily journal, and SAF backup/restore.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

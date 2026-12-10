@@ -1,0 +1,107 @@
+package com.example.avatar
+
+data class ParsedAvatarReply(
+    val cleanReply: String,
+    val updatedAvatar: AvatarState,
+    val avatarChanged: Boolean,
+)
+
+/**
+ * Parses and strips optional AI avatar directives of the form:
+ * [[avatar: form=human_femme, hair=flowing, attire=cloak, mood=curious, palette=indigo, aura=orbit, energy=0.8]]
+ *
+ * Invalid or unrecognized attributes are ignored safely so untrusted model text
+ * can never break avatar state or UI rendering.
+ */
+object AvatarDirectiveParser {
+
+    private val directiveRegex = Regex(
+        pattern = "\\[\\[\\s*avatar\\s*:\\s*([^\\]]+)\\]\\]",
+        option = RegexOption.IGNORE_CASE,
+    )
+
+    fun buildSystemPromptInstructions(current: AvatarState): String = buildString {
+        appendLine("Live Avatar Control:")
+        appendLine(
+            "You control your animated chat avatar (current: form=${current.form.wireName}, " +
+                "hair=${current.hair.wireName}, attire=${current.attire.wireName}, " +
+                "mood=${current.mood.wireName}, palette=${current.palette.wireName}, " +
+                "aura=${current.aura.wireName}, energy=${"%.2f".format(java.util.Locale.US, current.energy)})."
+        )
+        appendLine(
+            "Whenever you want to shift your expression, human body style, or abstract form to match the conversation " +
+                "or when the user asks you to change how you look, include ONE tag at the end of your reply:"
+        )
+        appendLine(
+            "[[avatar: form=human_femme|human_masc|human_andro|human_cyber|crystal|orb|star|hex|pulse_ring, " +
+                "hair=flowing|bob|spiked|bun|short, attire=cloak|jacket|tunic|armor, " +
+                "mood=calm|curious|happy|focused|protective|thinking, " +
+                "palette=cyan|indigo|amber|emerald|rose|violet, aura=none|halo|sparks|orbit|grid, energy=0.2..1.0]]"
+        )
+        appendLine("Include only the fields you want to change. The app hides this tag from the visible chat message.")
+    }.trim()
+
+    fun parseAndStrip(
+        rawReply: String,
+        current: AvatarState,
+    ): ParsedAvatarReply {
+        val matches = directiveRegex.findAll(rawReply).toList()
+        if (matches.isEmpty()) {
+            return ParsedAvatarReply(
+                cleanReply = rawReply.trim(),
+                updatedAvatar = current,
+                avatarChanged = false,
+            )
+        }
+
+        // Always strip avatar tags from visible chat text even if AI control is paused
+        val cleaned = directiveRegex.replace(rawReply, "")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+
+        if (!current.aiControlEnabled) {
+            return ParsedAvatarReply(
+                cleanReply = cleaned.ifEmpty { rawReply.trim() },
+                updatedAvatar = current,
+                avatarChanged = false,
+            )
+        }
+
+        var next = current
+        for (match in matches) {
+            val payload = match.groupValues.getOrNull(1).orEmpty()
+            val pairs = payload.split(',', ';')
+            for (pair in pairs) {
+                val eqIdx = pair.indexOf('=')
+                if (eqIdx <= 0) continue
+                val key = pair.substring(0, eqIdx).trim().lowercase()
+                val value = pair.substring(eqIdx + 1).trim()
+                if (value.isEmpty()) continue
+
+                next = when (key) {
+                    "form", "shape", "body" -> AvatarForm.fromWireOrNull(value)?.let { next.copy(form = it) } ?: next
+                    "hair", "hairstyle" -> AvatarHairStyle.fromWireOrNull(value)?.let { next.copy(hair = it) } ?: next
+                    "attire", "outfit", "clothes" -> AvatarAttire.fromWireOrNull(value)?.let { next.copy(attire = it) } ?: next
+                    "mood", "expression" -> AvatarMood.fromWireOrNull(value)?.let { next.copy(mood = it) } ?: next
+                    "palette", "color", "colour" -> AvatarPalette.fromWireOrNull(value)?.let { next.copy(palette = it) } ?: next
+                    "aura", "effect" -> AvatarAura.fromWireOrNull(value)?.let { next.copy(aura = it) } ?: next
+                    "energy", "intensity" -> value.toFloatOrNull()?.let { parsed ->
+                        if (parsed.isFinite()) {
+                            next.copy(energy = parsed.coerceIn(AvatarState.MIN_ENERGY, AvatarState.MAX_ENERGY))
+                        } else {
+                            next
+                        }
+                    } ?: next
+                    else -> next
+                }
+            }
+        }
+
+        val normalizedNext = next.clamped()
+        return ParsedAvatarReply(
+            cleanReply = cleaned.ifEmpty { "Avatar updated." },
+            updatedAvatar = normalizedNext,
+            avatarChanged = normalizedNext != current,
+        )
+    }
+}
