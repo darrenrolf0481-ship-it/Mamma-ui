@@ -349,4 +349,60 @@ class ToolCallingOrchestratorTest {
         assertTrue(env.diagnostics.contains(DiagnosticAction.MCP_CALL to true))
         assertTrue(env.diagnostics.contains(DiagnosticAction.TOOL_CALL to true))
     }
+
+    @Test
+    fun memoryAndJournalTogglesOffExcludeAndRejectLocalTools() = runTest {
+        val env = RecordingEnv()
+        val offSettings = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "test/model",
+            llmApiKey = "sk-test-12345678",
+            includeMemoryContext = false,
+            includeJournalContext = false,
+        )
+
+        var offeredToolNames = emptySet<String>()
+        val toolReplies = mutableListOf<OpenAiChatMessage>()
+        val gateway = object : ChatCompletionGateway {
+            private var turn = 0
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                return if (turn++ == 0) {
+                    offeredToolNames = tools.map { it.function.name }.toSet()
+                    Result.success(
+                        LlmTurnResponse(
+                            content = null,
+                            toolCalls = listOf(
+                                OpenAiToolCall("m1", function = OpenAiToolCallFunction("memory_search", """{"query":"test"}""")),
+                                OpenAiToolCall("j1", function = OpenAiToolCallFunction("journal_read", "{}")),
+                            ),
+                        )
+                    )
+                } else {
+                    toolReplies += messages.filter { it.role == "tool" }
+                    Result.success(LlmTurnResponse(content = "Understood, memory and journal are off."))
+                }
+            }
+        }
+
+        val orchestrator = ToolCallingOrchestrator(gateway = gateway, env = env)
+        val result = orchestrator.runConversation(
+            settings = offSettings,
+            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Check vault")),
+        )
+
+        assertTrue(result.isSuccess)
+        assertTrue(offeredToolNames.isEmpty())
+        assertEquals(0, env.memorySearchCalls)
+        assertEquals(2, toolReplies.size)
+        toolReplies.forEach { reply ->
+            assertTrue(reply.content.orEmpty().contains("disabled or unavailable", ignoreCase = true))
+        }
+    }
 }

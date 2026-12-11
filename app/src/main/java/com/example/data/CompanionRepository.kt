@@ -269,8 +269,9 @@ class CompanionRepository(
         val memoriesSnapshot = database.memoryDao().getAllOnce()
         val journalsSnapshot = database.journalDao().getAllOnce()
         val json = BackupSerializer.exportToJson(memoriesSnapshot, journalsSnapshot)
+        val obsidianFiles = BackupSerializer.buildObsidianMarkdownFiles(memoriesSnapshot, journalsSnapshot)
 
-        return safBackupManager.writeBundleToFolder(treeUri, json).fold(
+        return safBackupManager.writeBundleToFolder(treeUri, json, obsidianFiles).fold(
             onSuccess = { fileName ->
                 recordDiagnostic(DiagnosticAction.SAF_EXPORT, ok = true)
                 Result.success(

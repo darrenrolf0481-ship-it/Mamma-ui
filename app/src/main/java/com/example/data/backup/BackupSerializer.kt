@@ -52,6 +52,12 @@ data class ParsedBackup(
     val exportedAt: String,
 )
 
+data class ObsidianMarkdownFile(
+    val folder: String,
+    val fileName: String,
+    val content: String,
+)
+
 object BackupSerializer {
     private val moshi: Moshi = Moshi.Builder().build()
     private val adapter = moshi.adapter(CompanionBackupBundle::class.java).indent("  ")
@@ -139,4 +145,106 @@ object BackupSerializer {
             Result.failure(IllegalArgumentException("Invalid JSON backup format."))
         }
     }
+
+    /**
+     * Builds Obsidian-compatible Markdown files for both Journals (`Mama YYYY-MM-DD.md`)
+     * and Memories (`Memories Index.md` + individual `.md` notes with YAML frontmatter).
+     */
+    fun buildObsidianMarkdownFiles(
+        memories: List<MemoryEntity>,
+        journalEntries: List<JournalEntryEntity>,
+        exportedAtIso: String = Instant.now().toString(),
+    ): List<ObsidianMarkdownFile> {
+        val files = mutableListOf<ObsidianMarkdownFile>()
+
+        journalEntries
+            .sortedByDescending { it.date }
+            .forEach { entry ->
+                val safeDate = sanitizeFileSegment(entry.date).ifEmpty { "undated" }
+                val md = buildString {
+                    appendLine("---")
+                    appendLine("date: ${yamlQuote(entry.date)}")
+                    appendLine("title: ${yamlQuote(entry.title)}")
+                    appendLine("updatedAt: ${entry.updatedAt}")
+                    appendLine("---")
+                    appendLine()
+                    if (entry.title.isNotBlank()) {
+                        appendLine("# ${entry.title}")
+                        appendLine()
+                    }
+                    appendLine(entry.body)
+                }
+                files += ObsidianMarkdownFile(
+                    folder = "Journals",
+                    fileName = "Mama $safeDate.md",
+                    content = md,
+                )
+            }
+
+        val memoryLinks = mutableListOf<String>()
+        memories
+            .sortedWith(compareByDescending<MemoryEntity> { it.pinned }.thenByDescending { it.updatedAt })
+            .forEach { mem ->
+                val shortId = sanitizeFileSegment(mem.id).take(8).ifEmpty { "note" }
+                val safeTitle = sanitizeFileSegment(mem.title).take(48).ifEmpty { "memory" }
+                val baseName = "$safeTitle-$shortId"
+                val tagItems = mem.tagList()
+                val md = buildString {
+                    appendLine("---")
+                    appendLine("id: ${yamlQuote(mem.id)}")
+                    appendLine("title: ${yamlQuote(mem.title)}")
+                    appendLine("pinned: ${mem.pinned}")
+                    if (tagItems.isNotEmpty()) {
+                        appendLine("tags:")
+                        tagItems.forEach { t -> appendLine("  - ${yamlQuote(t)}") }
+                    }
+                    appendLine("createdAt: ${mem.createdAt}")
+                    appendLine("updatedAt: ${mem.updatedAt}")
+                    appendLine("---")
+                    appendLine()
+                    if (mem.title.isNotBlank()) {
+                        appendLine("# ${mem.title}")
+                        appendLine()
+                    }
+                    appendLine(mem.body)
+                }
+                files += ObsidianMarkdownFile(
+                    folder = "Memories",
+                    fileName = "$baseName.md",
+                    content = md,
+                )
+                val pinMark = if (mem.pinned) " (pinned)" else ""
+                memoryLinks += "- [[$baseName|${mem.title.ifBlank { baseName }}]]$pinMark"
+            }
+
+        val indexMd = buildString {
+            appendLine("# Memories Index")
+            appendLine()
+            appendLine("- Exported: $exportedAtIso")
+            appendLine("- Memories: ${memories.size} (${memories.count { it.pinned }} pinned)")
+            appendLine("- Journal days: ${journalEntries.size}")
+            appendLine()
+            if (memoryLinks.isEmpty()) {
+                appendLine("_No memories stored yet._")
+            } else {
+                memoryLinks.forEach { appendLine(it) }
+            }
+        }
+        files += ObsidianMarkdownFile(
+            folder = "Memories",
+            fileName = "Memories Index.md",
+            content = indexMd,
+        )
+
+        return files
+    }
+
+    private fun sanitizeFileSegment(raw: String): String =
+        raw.trim()
+            .replace(Regex("[\\\\/:*?\"<>|]+"), "-")
+            .replace(Regex("\\s+"), " ")
+            .trim('.', ' ', '-')
+
+    private fun yamlQuote(value: String): String =
+        "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") + "\""
 }

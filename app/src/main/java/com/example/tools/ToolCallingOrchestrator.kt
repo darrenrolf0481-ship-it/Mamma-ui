@@ -75,46 +75,50 @@ class ToolCallingOrchestrator(
         val definitions = mutableListOf<OpenAiToolDefinition>()
         val mcpWireToRemoteName = mutableMapOf<String, String>()
 
-        // 1. Always available (local Room)
-        definitions += functionTool(
-            name = TOOL_MEMORY_SEARCH,
-            description = "Search local on-device Memory Vault entries by keyword or tag.",
-            properties = mapOf(
-                "query" to prop("string", "Search keywords or tag to match (empty returns top pinned/recent memories)."),
-                "limit" to prop("integer", "Maximum number of results to return (1-20, default 8)."),
-            ),
-            required = listOf("query"),
-        )
-        definitions += functionTool(
-            name = TOOL_MEMORY_SAVE,
-            description = "Save a new durable note or fact into the local on-device Memory Vault.",
-            properties = mapOf(
-                "title" to prop("string", "Short descriptive title for the memory."),
-                "body" to prop("string", "Full memory content to store locally."),
-                "tags" to prop("string", "Optional comma-separated tags."),
-                "pinned" to prop("boolean", "Optional flag to pin this memory to priority context."),
-            ),
-            required = listOf("title", "body"),
-        )
-        definitions += functionTool(
-            name = TOOL_JOURNAL_READ,
-            description = "Read local on-device daily journal entries by YYYY-MM-DD date or most recent days.",
-            properties = mapOf(
-                "date" to prop("string", "Optional exact date in YYYY-MM-DD format."),
-                "limit" to prop("integer", "Max recent entries to return when date is omitted (1-10, default 5)."),
-            ),
-            required = emptyList(),
-        )
-        definitions += functionTool(
-            name = TOOL_JOURNAL_WRITE,
-            description = "Create or update a local on-device daily journal entry for a specific YYYY-MM-DD date.",
-            properties = mapOf(
-                "date" to prop("string", "Date in YYYY-MM-DD format (defaults to today if omitted)."),
-                "title" to prop("string", "Title for the journal entry."),
-                "body" to prop("string", "Journal body text."),
-            ),
-            required = listOf("title", "body"),
-        )
+        // 1. Local Room tools — gated by includeMemoryContext / includeJournalContext so OFF truly means OFF
+        if (settings.includeMemoryContext) {
+            definitions += functionTool(
+                name = TOOL_MEMORY_SEARCH,
+                description = "Search local on-device Memory Vault entries by keyword or tag.",
+                properties = mapOf(
+                    "query" to prop("string", "Search keywords or tag to match (empty returns top pinned/recent memories)."),
+                    "limit" to prop("integer", "Maximum number of results to return (1-20, default 8)."),
+                ),
+                required = listOf("query"),
+            )
+            definitions += functionTool(
+                name = TOOL_MEMORY_SAVE,
+                description = "Save a new durable note or fact into the local on-device Memory Vault.",
+                properties = mapOf(
+                    "title" to prop("string", "Short descriptive title for the memory."),
+                    "body" to prop("string", "Full memory content to store locally."),
+                    "tags" to prop("string", "Optional comma-separated tags."),
+                    "pinned" to prop("boolean", "Optional flag to pin this memory to priority context."),
+                ),
+                required = listOf("title", "body"),
+            )
+        }
+        if (settings.includeJournalContext) {
+            definitions += functionTool(
+                name = TOOL_JOURNAL_READ,
+                description = "Read local on-device daily journal entries by YYYY-MM-DD date or most recent days.",
+                properties = mapOf(
+                    "date" to prop("string", "Optional exact date in YYYY-MM-DD format."),
+                    "limit" to prop("integer", "Max recent entries to return when date is omitted (1-10, default 5)."),
+                ),
+                required = emptyList(),
+            )
+            definitions += functionTool(
+                name = TOOL_JOURNAL_WRITE,
+                description = "Create or update a local on-device daily journal entry for a specific YYYY-MM-DD date.",
+                properties = mapOf(
+                    "date" to prop("string", "Date in YYYY-MM-DD format (defaults to today if omitted)."),
+                    "title" to prop("string", "Title for the journal entry."),
+                    "body" to prop("string", "Journal body text."),
+                ),
+                required = listOf("title", "body"),
+            )
+        }
 
         // 2. Switch-gated phone sensors (Camera is intentionally NEVER exposed as a model tool)
         if (settings.sensorStatusEnabled) {
@@ -305,59 +309,79 @@ class ToolCallingOrchestrator(
 
         return when (name) {
             TOOL_MEMORY_SEARCH -> {
-                val query = args.stringArg("query").orEmpty()
-                val limit = args.intArg("limit", defaultValue = 8).coerceIn(1, 20)
-                val result = env.memorySearch(query = query, limit = limit)
-                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
-                result
-            }
-
-            TOOL_MEMORY_SAVE -> {
-                val title = args.stringArg("title").orEmpty().trim()
-                val body = args.stringArg("body").orEmpty().trim()
-                val tags = args.stringArg("tags").orEmpty()
-                val pinned = args.boolArg("pinned", defaultValue = false)
-                if (title.isEmpty() && body.isEmpty()) {
+                if (!settings.includeMemoryContext) {
                     env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                    "Error: memory_save requires a title or body."
+                    "Error: Tool '$name' is disabled or unavailable in Settings."
                 } else {
-                    val result = env.memorySave(
-                        title = title.ifEmpty { body.take(48) },
-                        body = body,
-                        tags = tags,
-                        pinned = pinned,
-                    )
+                    val query = args.stringArg("query").orEmpty()
+                    val limit = args.intArg("limit", defaultValue = 8).coerceIn(1, 20)
+                    val result = env.memorySearch(query = query, limit = limit)
                     env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
                     result
                 }
             }
 
+            TOOL_MEMORY_SAVE -> {
+                if (!settings.includeMemoryContext) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    "Error: Tool '$name' is disabled or unavailable in Settings."
+                } else {
+                    val title = args.stringArg("title").orEmpty().trim()
+                    val body = args.stringArg("body").orEmpty().trim()
+                    val tags = args.stringArg("tags").orEmpty()
+                    val pinned = args.boolArg("pinned", defaultValue = false)
+                    if (title.isEmpty() && body.isEmpty()) {
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                        "Error: memory_save requires a title or body."
+                    } else {
+                        val result = env.memorySave(
+                            title = title.ifEmpty { body.take(48) },
+                            body = body,
+                            tags = tags,
+                            pinned = pinned,
+                        )
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                        result
+                    }
+                }
+            }
+
             TOOL_JOURNAL_READ -> {
-                val date = args.stringArg("date")?.trim()?.takeIf { it.isNotEmpty() }
-                val limit = args.intArg("limit", defaultValue = 5).coerceIn(1, 10)
-                val result = env.journalRead(date = date, limit = limit)
-                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
-                result
+                if (!settings.includeJournalContext) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    "Error: Tool '$name' is disabled or unavailable in Settings."
+                } else {
+                    val date = args.stringArg("date")?.trim()?.takeIf { it.isNotEmpty() }
+                    val limit = args.intArg("limit", defaultValue = 5).coerceIn(1, 10)
+                    val result = env.journalRead(date = date, limit = limit)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                    result
+                }
             }
 
             TOOL_JOURNAL_WRITE -> {
-                val date = args.stringArg("date")?.trim().orEmpty().ifEmpty { LocalDate.now().toString() }
-                val title = args.stringArg("title").orEmpty().trim()
-                val body = args.stringArg("body").orEmpty().trim()
-                if (!DATE_REGEX.matches(date)) {
+                if (!settings.includeJournalContext) {
                     env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                    "Error: journal_write date must be YYYY-MM-DD."
-                } else if (title.isEmpty() && body.isEmpty()) {
-                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                    "Error: journal_write requires a title or body."
+                    "Error: Tool '$name' is disabled or unavailable in Settings."
                 } else {
-                    val result = env.journalWrite(
-                        date = date,
-                        title = title.ifEmpty { "Entry $date" },
-                        body = body,
-                    )
-                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
-                    result
+                    val date = args.stringArg("date")?.trim().orEmpty().ifEmpty { LocalDate.now().toString() }
+                    val title = args.stringArg("title").orEmpty().trim()
+                    val body = args.stringArg("body").orEmpty().trim()
+                    if (!DATE_REGEX.matches(date)) {
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                        "Error: journal_write date must be YYYY-MM-DD."
+                    } else if (title.isEmpty() && body.isEmpty()) {
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                        "Error: journal_write requires a title or body."
+                    } else {
+                        val result = env.journalWrite(
+                            date = date,
+                            title = title.ifEmpty { "Entry $date" },
+                            body = body,
+                        )
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                        result
+                    }
                 }
             }
 

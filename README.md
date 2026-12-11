@@ -82,6 +82,23 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 
 ## Recent Changes
 
+### 2026-12-11 — Obsidian Markdown Export, 10 MB Bounded SAF Import & Strict OFF Toggles
+- **Files changed:**
+  - `app/src/main/java/com/example/data/backup/BackupSerializer.kt`
+  - `app/src/main/java/com/example/data/backup/SafBackupManager.kt`
+  - `app/src/main/java/com/example/data/CompanionRepository.kt`
+  - `app/src/main/java/com/example/tools/ToolCallingOrchestrator.kt`
+  - `app/src/test/java/com/example/BackupSerializerTest.kt`
+  - `app/src/test/java/com/example/ToolCallingOrchestratorTest.kt`
+  - `README.md`
+- **What changed:**
+  - SAF Export now writes BOTH the lossless timestamped JSON bundle (`mama-backup-YYYYMMDD-HHmmss.json`) AND Obsidian-compatible Markdown files (`Obsidian/Journals/Mama YYYY-MM-DD.md`, `Obsidian/Memories/Memories Index.md`, and individual memory `.md` notes with YAML frontmatter, updated in place) into the user-chosen SAF folder (e.g. inside `/sdcard/Documents/`).
+  - Hardened `SafBackupManager.readBundleFromDocument` with a 10 MB streaming byte cap (`readStreamBounded`, 8 KB chunks + length pre-check) so oversized files fail fast with a clear error instead of exhausting memory.
+  - Gated `memory_search`/`memory_save` on `includeMemoryContext` and `journal_read`/`journal_write` on `includeJournalContext` in `ToolCallingOrchestrator` so toggling either switch OFF prevents both prompt injection and tool access.
+- **Permissions added/removed:** none.
+- **Dependencies added/removed:** none.
+- **Security, network, storage, or logging changes:** bounded SAF import stream (10 MB max) and stricter OFF gating for local memory/journal tools; SAF export mirrors Markdown files inside the user-selected SAF folder only.
+
 ### 2026-12-10 — Avatar Graphics & Live Portrait Stage Enhancement
 - **Files changed:**
   - `app/src/main/java/com/example/ui/components/ChatAvatarCanvas.kt`
