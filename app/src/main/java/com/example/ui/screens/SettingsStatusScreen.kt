@@ -113,6 +113,7 @@ fun SettingsStatusScreen(
 
     var endpointUrl by rememberSaveable { mutableStateOf(settings.llmEndpointUrl) }
     var modelId by rememberSaveable { mutableStateOf(settings.llmModelId) }
+    var fallbackModels by rememberSaveable { mutableStateOf(settings.llmFallbackModels) }
     var apiKey by rememberSaveable { mutableStateOf(settings.llmApiKey) }
     var showApiKey by rememberSaveable { mutableStateOf(false) }
     var includeMemoryContext by rememberSaveable { mutableStateOf(settings.includeMemoryContext) }
@@ -148,6 +149,7 @@ fun SettingsStatusScreen(
     LaunchedEffect(settings) {
         endpointUrl = settings.llmEndpointUrl
         modelId = settings.llmModelId
+        fallbackModels = settings.llmFallbackModels
         apiKey = settings.llmApiKey
         includeMemoryContext = settings.includeMemoryContext
         includeJournalContext = settings.includeJournalContext
@@ -316,12 +318,37 @@ fun SettingsStatusScreen(
                         value = modelId,
                         onValueChange = { modelId = it },
                         label = { Text(stringResource(R.string.settings_model_label)) },
-                        placeholder = { Text("e.g. anthropic/claude-3.5-sonnet") },
+                        placeholder = { Text(AppSettings.DEFAULT_LLM_MODEL) },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("settings_model_input"),
                     )
+
+                    OutlinedTextField(
+                        value = fallbackModels,
+                        onValueChange = { fallbackModels = it },
+                        label = { Text("Fallback Models (auto-failover order)") },
+                        placeholder = { Text("One model ID per line") },
+                        supportingText = {
+                            Text("Tried automatically in order on 402/429/5xx/timeout; stops on 401/403.")
+                        },
+                        minLines = 2,
+                        maxLines = 5,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_fallback_models_input"),
+                    )
+
+                    TextButton(
+                        onClick = {
+                            modelId = AppSettings.DEFAULT_LLM_MODEL
+                            fallbackModels = AppSettings.DEFAULT_LLM_FALLBACK_MODELS
+                        },
+                        modifier = Modifier.testTag("settings_reset_lineage_models_button"),
+                    ) {
+                        Text("Reset to Meta Muse-Ember fallback chain")
+                    }
 
                     OutlinedTextField(
                         value = apiKey,
@@ -406,6 +433,7 @@ fun SettingsStatusScreen(
                                 settings.copy(
                                     llmEndpointUrl = endpointUrl.trim(),
                                     llmModelId = modelId.trim(),
+                                    llmFallbackModels = fallbackModels.trim(),
                                     llmApiKey = apiKey.trim(),
                                     includeMemoryContext = includeMemoryContext,
                                     includeJournalContext = includeJournalContext,

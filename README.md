@@ -82,6 +82,22 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 
 ## Recent Changes
 
+### 2026-12-11 — Built-in Meta Muse-Ember Automatic Model Fallback Chain
+- **Files changed:**
+  - `app/src/main/java/com/example/data/network/ModelFallbackRouter.kt` *(new)*
+  - `app/src/main/java/com/example/data/network/LlmClient.kt`
+  - `app/src/main/java/com/example/security/EncryptedSettingsManager.kt`
+  - `app/src/main/java/com/example/tools/ToolCallingOrchestrator.kt`
+  - `app/src/main/java/com/example/ui/screens/SettingsStatusScreen.kt`
+  - `app/src/test/java/com/example/ModelFallbackRouterTest.kt` *(new)*
+  - `README.md`
+- **What changed:**
+  - Pre-filled Mama's Meta `muse-ember` lineage chain (`meta/muse-ember-1.1:free` → `meta/muse-ember` → `particle-ai/particle-1:free` → `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` → `nvidia/nemotron-3-ultra-550b-a55b:free`) with editable fallback models and a reset button in Settings.
+  - Automatic failover on `402` (no credits), `404`, `408`, `429`, `5xx`, or transient network/empty errors; stops immediately on `401`/`403` auth errors.
+- **Permissions added/removed:** none.
+- **Dependencies added/removed:** none.
+- **Security, network, storage, or logging changes:** none (uses existing HTTPS endpoint validation and `EncryptedSharedPreferences`).
+
 ### 2026-12-11 — Obsidian Markdown Export, 10 MB Bounded SAF Import & Strict OFF Toggles
 - **Files changed:**
   - `app/src/main/java/com/example/data/backup/BackupSerializer.kt`

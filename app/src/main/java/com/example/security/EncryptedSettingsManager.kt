@@ -11,6 +11,7 @@ import com.example.avatar.AvatarHairStyle
 import com.example.avatar.AvatarMood
 import com.example.avatar.AvatarPalette
 import com.example.avatar.AvatarState
+import com.example.data.network.ModelFallbackRouter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,7 +20,8 @@ import java.security.GeneralSecurityException
 
 data class AppSettings(
     val llmEndpointUrl: String = DEFAULT_LLM_ENDPOINT,
-    val llmModelId: String = "",
+    val llmModelId: String = DEFAULT_LLM_MODEL,
+    val llmFallbackModels: String = DEFAULT_LLM_FALLBACK_MODELS,
     val llmApiKey: String = "",
     val loopbackEnabled: Boolean = false,
     val loopbackBaseUrl: String = DEFAULT_LOOPBACK_URL,
@@ -62,6 +64,8 @@ data class AppSettings(
 
     companion object {
         const val DEFAULT_LLM_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+        const val DEFAULT_LLM_MODEL = ModelFallbackRouter.DEFAULT_PRIMARY_MODEL
+        val DEFAULT_LLM_FALLBACK_MODELS: String = ModelFallbackRouter.DEFAULT_FALLBACK_MODELS_TEXT
         const val DEFAULT_LOOPBACK_URL = "http://127.0.0.1:8765"
         const val DEFAULT_PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/chat/completions"
         const val DEFAULT_PERPLEXITY_MODEL = "sonar"
@@ -160,6 +164,7 @@ class EncryptedSettingsManager(
         backend.editAll {
             putString(KEY_LLM_ENDPOINT, updated.llmEndpointUrl.trim())
             putString(KEY_LLM_MODEL, updated.llmModelId.trim())
+            putString(KEY_LLM_FALLBACK_MODELS, updated.llmFallbackModels.trim())
             putString(KEY_LLM_API_KEY, updated.llmApiKey.trim())
             putBoolean(KEY_LOOPBACK_ENABLED, updated.loopbackEnabled)
             putString(KEY_LOOPBACK_URL, updated.loopbackBaseUrl.trim())
@@ -232,7 +237,8 @@ class EncryptedSettingsManager(
 
     private fun readSettings(): AppSettings = AppSettings(
         llmEndpointUrl = backend.getString(KEY_LLM_ENDPOINT, AppSettings.DEFAULT_LLM_ENDPOINT),
-        llmModelId = backend.getString(KEY_LLM_MODEL, ""),
+        llmModelId = backend.getString(KEY_LLM_MODEL, AppSettings.DEFAULT_LLM_MODEL),
+        llmFallbackModels = backend.getString(KEY_LLM_FALLBACK_MODELS, AppSettings.DEFAULT_LLM_FALLBACK_MODELS),
         llmApiKey = backend.getString(KEY_LLM_API_KEY, ""),
         loopbackEnabled = backend.getBoolean(KEY_LOOPBACK_ENABLED, false),
         loopbackBaseUrl = backend.getString(KEY_LOOPBACK_URL, AppSettings.DEFAULT_LOOPBACK_URL),
@@ -291,6 +297,7 @@ class EncryptedSettingsManager(
 
         private const val KEY_LLM_ENDPOINT = "llm_endpoint_url"
         private const val KEY_LLM_MODEL = "llm_model_id"
+        private const val KEY_LLM_FALLBACK_MODELS = "llm_fallback_models"
         private const val KEY_LLM_API_KEY = "llm_api_key"
         private const val KEY_LOOPBACK_ENABLED = "loopback_enabled"
         private const val KEY_LOOPBACK_URL = "loopback_base_url"

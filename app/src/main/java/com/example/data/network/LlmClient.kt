@@ -225,7 +225,12 @@ class LlmClient : ChatCompletionGateway {
                     val safeDetail = parsedError
                         ?.let { DiagnosticRedactor.redactSecrets(it).take(160) }
                         ?: "HTTP ${response.code}"
-                    return@withContext Result.failure(IOException("Endpoint returned error: $safeDetail"))
+                    return@withContext Result.failure(
+                        LlmHttpException(
+                            statusCode = response.code,
+                            message = "Endpoint returned error: $safeDetail",
+                        )
+                    )
                 }
 
                 val parsed = try {

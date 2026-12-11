@@ -1,6 +1,7 @@
 package com.example.tools
 
 import com.example.data.network.ChatCompletionGateway
+import com.example.data.network.ModelFallbackRouter
 import com.example.data.network.OpenAiChatMessage
 import com.example.data.network.OpenAiFunctionDefinition
 import com.example.data.network.OpenAiToolCall
@@ -251,14 +252,20 @@ class ToolCallingOrchestrator(
             val toolsForRound = if (isFinalForcedRound) emptyList() else availableTools
             val imageForRound = if (round == 0) attachedImageJpeg else null
 
-            val turnResult = gateway.sendChatCompletionTurn(
-                endpointUrl = settings.llmEndpointUrl,
-                modelId = settings.llmModelId,
-                apiKey = settings.llmApiKey,
-                messages = workingMessages.toList(),
-                tools = toolsForRound,
-                attachedImageJpeg = imageForRound,
+            val candidates = ModelFallbackRouter.buildCandidateChain(
+                primaryModel = settings.llmModelId,
+                fallbackModelsRaw = settings.llmFallbackModels,
             )
+            val turnResult = ModelFallbackRouter.executeWithFallback(candidates) { candidateModel ->
+                gateway.sendChatCompletionTurn(
+                    endpointUrl = settings.llmEndpointUrl,
+                    modelId = candidateModel,
+                    apiKey = settings.llmApiKey,
+                    messages = workingMessages.toList(),
+                    tools = toolsForRound,
+                    attachedImageJpeg = imageForRound,
+                )
+            }
 
             if (turnResult.isFailure) {
                 return Result.failure(turnResult.exceptionOrNull() ?: IOException("LLM turn failed."))
