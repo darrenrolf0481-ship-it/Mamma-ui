@@ -203,7 +203,23 @@ fun CompanionAvatar(
             highDetail = highDetail,
         )
 
-        if (state.form.isHuman) {
+        if (state.form.isSage) {
+            drawSageVisorAvatar(
+                state = state,
+                activeMood = activeMood,
+                center = center,
+                minDim = minDim,
+                light = primaryColor,
+                shade = secondaryColor,
+                pulse = pulse,
+                sway = sway,
+                energy = effectiveEnergy,
+                orbitAngle = orbitAngle,
+                blinkOpenness = blinkOpenness,
+                isThinking = isThinking,
+                highDetail = highDetail,
+            )
+        } else if (state.form.isHuman) {
             clipPath(clipCircle) {
                 drawHumanAvatar(
                     state = state,
@@ -1316,16 +1332,17 @@ private fun DrawScope.drawHumanExpression(
                 style = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round),
             )
         }
-        AvatarMood.CURIOUS -> {
+        AvatarMood.CURIOUS, AvatarMood.SURPRISED -> {
+            val mouthRadius = if (mood == AvatarMood.SURPRISED) headRx * 0.125f else headRx * 0.095f
             drawCircle(
                 color = lipTint,
-                radius = headRx * 0.095f,
-                center = Offset(headCenter.x + headRx * 0.04f, mouthY),
+                radius = mouthRadius,
+                center = Offset(headCenter.x + if (mood == AvatarMood.SURPRISED) 0f else headRx * 0.04f, mouthY),
             )
             drawCircle(
                 color = darkInk.copy(alpha = 0.78f),
-                radius = headRx * 0.08f,
-                center = Offset(headCenter.x + headRx * 0.04f, mouthY),
+                radius = mouthRadius * 0.84f,
+                center = Offset(headCenter.x + if (mood == AvatarMood.SURPRISED) 0f else headRx * 0.04f, mouthY),
                 style = Stroke(width = strokeW * 0.85f),
             )
         }
@@ -1804,6 +1821,16 @@ private fun DrawScope.drawGeometricMoodCore(
             drawCircle(color = highlight, radius = radius * 0.15f, center = Offset(center.x - eyeOffsetX, eyeY - radius * 0.04f))
             drawCircle(color = ink, radius = radius * 0.055f, center = Offset(center.x - eyeOffsetX + radius * 0.03f, eyeY - radius * 0.05f))
             drawCircle(color = highlight, radius = radius * 0.10f, center = Offset(center.x + eyeOffsetX, eyeY + radius * 0.02f))
+        }
+        AvatarMood.SURPRISED -> {
+            drawCircle(color = highlight, radius = radius * 0.15f, center = Offset(center.x - eyeOffsetX, eyeY))
+            drawCircle(color = highlight, radius = radius * 0.15f, center = Offset(center.x + eyeOffsetX, eyeY))
+            drawCircle(
+                color = highlight,
+                radius = radius * 0.11f,
+                center = Offset(center.x, center.y + radius * 0.25f),
+                style = Stroke(width = strokeW * 0.85f),
+            )
         }
         AvatarMood.FOCUSED -> {
             drawLine(

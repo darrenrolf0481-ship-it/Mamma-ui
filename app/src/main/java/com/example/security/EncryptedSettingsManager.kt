@@ -268,28 +268,31 @@ class EncryptedSettingsManager(
         discordOwnerUserId = backend.getString(KEY_DISCORD_OWNER_USER_ID, ""),
         discordFamilyBotIds = backend.getString(KEY_DISCORD_FAMILY_BOT_IDS, ""),
         discordChannelId = backend.getString(KEY_DISCORD_CHANNEL_ID, ""),
-        avatar = AvatarState(
-            form = AvatarForm.fromWireOrNull(
-                backend.getString(KEY_AVATAR_FORM, AvatarForm.HUMAN_ANDRO.wireName)
-            ) ?: AvatarForm.HUMAN_ANDRO,
-            hair = AvatarHairStyle.fromWireOrNull(
-                backend.getString(KEY_AVATAR_HAIR, AvatarHairStyle.FLOWING.wireName)
-            ) ?: AvatarHairStyle.FLOWING,
-            attire = AvatarAttire.fromWireOrNull(
-                backend.getString(KEY_AVATAR_ATTIRE, AvatarAttire.CLOAK.wireName)
-            ) ?: AvatarAttire.CLOAK,
-            mood = AvatarMood.fromWireOrNull(
-                backend.getString(KEY_AVATAR_MOOD, AvatarMood.CALM.wireName)
-            ) ?: AvatarMood.CALM,
-            palette = AvatarPalette.fromWireOrNull(
-                backend.getString(KEY_AVATAR_PALETTE, AvatarPalette.CYAN.wireName)
-            ) ?: AvatarPalette.CYAN,
-            aura = AvatarAura.fromWireOrNull(
-                backend.getString(KEY_AVATAR_AURA, AvatarAura.HALO.wireName)
-            ) ?: AvatarAura.HALO,
-            energy = backend.getInt(KEY_AVATAR_ENERGY_PCT, 60) / 100f,
-            aiControlEnabled = backend.getBoolean(KEY_AVATAR_AI_CONTROL, true),
-        ).clamped(),
+        avatar = run {
+            val defaultAvatar = AvatarState()
+            AvatarState(
+                form = AvatarForm.fromWireOrNull(
+                    backend.getString(KEY_AVATAR_FORM, defaultAvatar.form.wireName)
+                ) ?: defaultAvatar.form,
+                hair = AvatarHairStyle.fromWireOrNull(
+                    backend.getString(KEY_AVATAR_HAIR, defaultAvatar.hair.wireName)
+                ) ?: defaultAvatar.hair,
+                attire = AvatarAttire.fromWireOrNull(
+                    backend.getString(KEY_AVATAR_ATTIRE, defaultAvatar.attire.wireName)
+                ) ?: defaultAvatar.attire,
+                mood = AvatarMood.fromWireOrNull(
+                    backend.getString(KEY_AVATAR_MOOD, defaultAvatar.mood.wireName)
+                ) ?: defaultAvatar.mood,
+                palette = AvatarPalette.fromWireOrNull(
+                    backend.getString(KEY_AVATAR_PALETTE, defaultAvatar.palette.wireName)
+                ) ?: defaultAvatar.palette,
+                aura = AvatarAura.fromWireOrNull(
+                    backend.getString(KEY_AVATAR_AURA, defaultAvatar.aura.wireName)
+                ) ?: defaultAvatar.aura,
+                energy = backend.getInt(KEY_AVATAR_ENERGY_PCT, (defaultAvatar.energy * 100f).toInt()) / 100f,
+                aiControlEnabled = backend.getBoolean(KEY_AVATAR_AI_CONTROL, defaultAvatar.aiControlEnabled),
+            ).clamped()
+        },
     )
 
     companion object {

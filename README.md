@@ -82,6 +82,25 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 
 ## Recent Changes
 
+### 2026-12-12 — MAMA Sage Holographic Visor Avatar Port (`mama-ui-avatar`)
+- **Files changed (avatar visuals & studio):**
+  - `app/src/main/java/com/example/avatar/AvatarState.kt`
+  - `app/src/main/java/com/example/avatar/AvatarDirectiveParser.kt`
+  - `app/src/main/java/com/example/security/EncryptedSettingsManager.kt`
+  - `app/src/main/java/com/example/ui/components/SageAvatarRenderer.kt` *(new)*
+  - `app/src/main/java/com/example/ui/components/ChatAvatarCanvas.kt`
+  - `app/src/main/java/com/example/ui/components/AvatarCustomizerDialog.kt`
+  - `app/src/test/java/com/example/AvatarDirectiveParserTest.kt`
+  - `README.md`
+  - Removed uploaded `mama-ui-avatar.zip` web reference archive after porting it to pure Compose Canvas.
+- **What changed:**
+  - Ported `SageAvatar.tsx` directly into pure Jetpack Compose Canvas (`SageAvatarRenderer.kt`): pearlescent shell, side ear-pods, cosmic-glass visor with reflection and diamond jewel, 3 headpiece forms (**Sage • Halo**, **Sage • Lynx**, **Sage • Crown**), 6 new palettes (**Aurora**, **Orchid**, **Ember**, **Jade**, **Lunar**, **Solar**), **Surprised** expression, blush marks, twinkling 4-point sparkles, floating motion, and animated equalizer bars while thinking.
+  - Set default avatar look to **Sage • Halo + Aurora + 65% energy + Sparks** (matching `AVATAR.md`), while preserving all existing Human & Geometric forms and classic palettes.
+  - Updated `AvatarCustomizerDialog` with a dedicated **MAMA SAGE PORTRAIT** selector and gradient palette swatch grid, and updated `AvatarDirectiveParser` + unit tests.
+- **Permissions added/removed:** none.
+- **Dependencies added/removed:** none.
+- **Security, network, storage, or logging changes:** none (uses existing `EncryptedSharedPreferences` avatar keys).
+
 ### 2026-12-12 — Signal Wave & Deep Midnight Glass Visual Redesign (Cosmetic Only)
 - **Files changed (cosmetic only):**
   - `app/src/main/java/com/example/ui/theme/Color.kt`

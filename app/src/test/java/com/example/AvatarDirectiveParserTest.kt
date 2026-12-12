@@ -113,4 +113,31 @@ class AvatarDirectiveParserTest {
         assertEquals(initial, parsed.updatedAvatar)
         assertEquals(DiagnosticAction.AVATAR_UPDATE, DiagnosticAction.fromCodeOrNull("avatar_update"))
     }
+
+    @Test
+    fun parsesSageVisorFormsPalettesAndSurprisedExpression() {
+        val def = AvatarState()
+        assertEquals(AvatarForm.SAGE_HALO, def.form)
+        assertEquals(AvatarPalette.AURORA, def.palette)
+        assertEquals(0.65f, def.energy, 0.001f)
+
+        val parsed = AvatarDirectiveParser.parseAndStrip(
+            "Whoa, I just spotted that! [[avatar: form=lynx, expression=surprised, palette=ember, energy=0.8]]",
+            def,
+        )
+        assertTrue(parsed.avatarChanged)
+        assertEquals("Whoa, I just spotted that!", parsed.cleanReply)
+        assertEquals(AvatarForm.SAGE_LYNX, parsed.updatedAvatar.form)
+        assertTrue(parsed.updatedAvatar.form.isSage)
+        assertEquals(AvatarMood.SURPRISED, parsed.updatedAvatar.mood)
+        assertEquals(AvatarPalette.EMBER, parsed.updatedAvatar.palette)
+        assertEquals(0.8f, parsed.updatedAvatar.energy, 0.001f)
+
+        val crownParsed = AvatarDirectiveParser.parseAndStrip(
+            "Feeling royal. [[avatar: form=sage_crown, palette=solar]]",
+            parsed.updatedAvatar,
+        )
+        assertEquals(AvatarForm.SAGE_CROWN, crownParsed.updatedAvatar.form)
+        assertEquals(AvatarPalette.SOLAR, crownParsed.updatedAvatar.palette)
+    }
 }

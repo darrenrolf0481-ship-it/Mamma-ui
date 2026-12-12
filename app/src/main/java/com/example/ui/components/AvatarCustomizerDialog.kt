@@ -71,19 +71,21 @@ fun AvatarCustomizerDialog(
     var energy by rememberSaveable { mutableFloatStateOf(initialState.energy) }
     var aiControlEnabled by rememberSaveable { mutableStateOf(initialState.aiControlEnabled) }
 
+    val defaultAvatar = AvatarState()
     val draftState = AvatarState(
-        form = AvatarForm.fromWireOrNull(formName) ?: AvatarForm.HUMAN_ANDRO,
-        hair = AvatarHairStyle.fromWireOrNull(hairName) ?: AvatarHairStyle.FLOWING,
-        attire = AvatarAttire.fromWireOrNull(attireName) ?: AvatarAttire.CLOAK,
-        mood = AvatarMood.fromWireOrNull(moodName) ?: AvatarMood.CALM,
-        palette = AvatarPalette.fromWireOrNull(paletteName) ?: AvatarPalette.CYAN,
-        aura = AvatarAura.fromWireOrNull(auraName) ?: AvatarAura.HALO,
+        form = AvatarForm.fromWireOrNull(formName) ?: defaultAvatar.form,
+        hair = AvatarHairStyle.fromWireOrNull(hairName) ?: defaultAvatar.hair,
+        attire = AvatarAttire.fromWireOrNull(attireName) ?: defaultAvatar.attire,
+        mood = AvatarMood.fromWireOrNull(moodName) ?: defaultAvatar.mood,
+        palette = AvatarPalette.fromWireOrNull(paletteName) ?: defaultAvatar.palette,
+        aura = AvatarAura.fromWireOrNull(auraName) ?: defaultAvatar.aura,
         energy = energy,
         aiControlEnabled = aiControlEnabled,
     ).clamped()
 
+    val sageForms = AvatarForm.entries.filter { it.isSage }
     val humanForms = AvatarForm.entries.filter { it.isHuman }
-    val abstractForms = AvatarForm.entries.filter { !it.isHuman }
+    val abstractForms = AvatarForm.entries.filter { !it.isHuman && !it.isSage }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -170,6 +172,26 @@ fun AvatarCustomizerDialog(
                         onCheckedChange = { aiControlEnabled = it },
                         modifier = Modifier.testTag("avatar_ai_control_switch"),
                     )
+                }
+
+                // MAMA Sage Portrait Headpieces (from mama-ui-avatar)
+                Text(
+                    text = "MAMA SAGE PORTRAIT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    sageForms.forEach { form ->
+                        FilterChip(
+                            selected = draftState.form == form,
+                            onClick = { formName = form.wireName },
+                            label = { Text(form.label) },
+                            modifier = Modifier.testTag("avatar_form_${form.wireName}"),
+                        )
+                    }
                 }
 
                 // Human Body Design Forms
@@ -273,23 +295,28 @@ fun AvatarCustomizerDialog(
                     }
                 }
 
-                // Palette swatches
+                // Palette swatches (gradient discs supporting all 12 palettes cleanly)
                 Text(
-                    text = "PALETTE",
+                    text = "PALETTE • ${draftState.palette.label.uppercase()}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     AvatarPalette.entries.forEach { pal ->
                         val selected = draftState.palette == pal
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
-                                .background(Color(pal.primaryHex))
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(Color(pal.primaryHex), Color(pal.secondaryHex))
+                                    )
+                                )
                                 .clickable(role = Role.Button) { paletteName = pal.wireName }
                                 .semantics { contentDescription = "${pal.label} palette" }
                                 .testTag("avatar_palette_${pal.wireName}"),
@@ -298,7 +325,7 @@ fun AvatarCustomizerDialog(
                             if (selected) {
                                 Box(
                                     modifier = Modifier
-                                        .size(16.dp)
+                                        .size(14.dp)
                                         .clip(CircleShape)
                                         .background(Color.White),
                                 )

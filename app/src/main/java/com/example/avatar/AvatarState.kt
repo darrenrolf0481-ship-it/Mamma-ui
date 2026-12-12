@@ -4,7 +4,11 @@ enum class AvatarForm(
     val wireName: String,
     val label: String,
     val isHuman: Boolean,
+    val isSage: Boolean = false,
 ) {
+    SAGE_HALO("sage_halo", "Sage • Halo", isHuman = false, isSage = true),
+    SAGE_LYNX("sage_lynx", "Sage • Lynx", isHuman = false, isSage = true),
+    SAGE_CROWN("sage_crown", "Sage • Crown", isHuman = false, isSage = true),
     HUMAN_FEMME("human_femme", "Human • Flowing", isHuman = true),
     HUMAN_MASC("human_masc", "Human • Structured", isHuman = true),
     HUMAN_ANDRO("human_andro", "Human • Ethereal", isHuman = true),
@@ -18,8 +22,13 @@ enum class AvatarForm(
     companion object {
         fun fromWireOrNull(raw: String): AvatarForm? {
             val normalized = raw.trim().lowercase()
-            if (normalized == "human") return HUMAN_ANDRO
-            return entries.firstOrNull { it.wireName.equals(normalized, ignoreCase = true) }
+            return when (normalized) {
+                "human" -> HUMAN_ANDRO
+                "sage", "halo" -> SAGE_HALO
+                "lynx" -> SAGE_LYNX
+                "crown" -> SAGE_CROWN
+                else -> entries.firstOrNull { it.wireName.equals(normalized, ignoreCase = true) }
+            }
         }
     }
 }
@@ -54,6 +63,7 @@ enum class AvatarMood(val wireName: String, val label: String) {
     CURIOUS("curious", "Curious"),
     HAPPY("happy", "Happy"),
     FOCUSED("focused", "Focused"),
+    SURPRISED("surprised", "Surprised"),
     PROTECTIVE("protective", "Protective"),
     THINKING("thinking", "Thinking");
 
@@ -69,6 +79,15 @@ enum class AvatarPalette(
     val primaryHex: Long,
     val secondaryHex: Long,
 ) {
+    // Palettes from mama-ui-avatar (SageAvatar.tsx)
+    AURORA("aurora", "Aurora", 0xFF57F5FF, 0xFF8870FF),
+    ORCHID("orchid", "Orchid", 0xFFFFADF7, 0xFF9056FF),
+    EMBER("ember", "Ember", 0xFFFFDF87, 0xFFFF5265),
+    JADE("jade", "Jade", 0xFF93FFD8, 0xFF09A9B5),
+    LUNAR("lunar", "Lunar", 0xFFF5FAFF, 0xFF83A6EB),
+    SOLAR("solar", "Solar", 0xFFFFF2AB, 0xFFFD922F),
+
+    // Classic palettes preserved for backwards compatibility
     CYAN("cyan", "Cyan", 0xFF38BDF8, 0xFF0284C7),
     INDIGO("indigo", "Indigo", 0xFF818CF8, 0xFF4F46E5),
     AMBER("amber", "Amber", 0xFFF59E0B, 0xFFD97706),
@@ -96,13 +115,13 @@ enum class AvatarAura(val wireName: String, val label: String) {
 }
 
 data class AvatarState(
-    val form: AvatarForm = AvatarForm.HUMAN_ANDRO,
+    val form: AvatarForm = AvatarForm.SAGE_HALO,
     val hair: AvatarHairStyle = AvatarHairStyle.FLOWING,
     val attire: AvatarAttire = AvatarAttire.CLOAK,
-    val mood: AvatarMood = AvatarMood.CALM,
-    val palette: AvatarPalette = AvatarPalette.CYAN,
-    val aura: AvatarAura = AvatarAura.HALO,
-    val energy: Float = 0.6f,
+    val mood: AvatarMood = AvatarMood.CURIOUS,
+    val palette: AvatarPalette = AvatarPalette.AURORA,
+    val aura: AvatarAura = AvatarAura.SPARKS,
+    val energy: Float = 0.65f,
     val aiControlEnabled: Boolean = true,
 ) {
     fun clamped(): AvatarState = copy(
