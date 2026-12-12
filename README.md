@@ -82,6 +82,26 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 
 ## Recent Changes
 
+### 2026-12-12 — Signal Wave & Deep Midnight Glass Visual Redesign (Cosmetic Only)
+- **Files changed (cosmetic only):**
+  - `app/src/main/java/com/example/ui/theme/Color.kt`
+  - `app/src/main/java/com/example/ui/theme/Theme.kt`
+  - `app/src/main/java/com/example/ui/components/SignalWaveBackdrop.kt` *(new)*
+  - `app/src/main/java/com/example/MainActivity.kt`
+  - `app/src/main/java/com/example/ui/screens/ChatScreen.kt`
+  - `app/src/main/java/com/example/ui/screens/MemoryVaultScreen.kt`
+  - `app/src/main/java/com/example/ui/screens/JournalScreen.kt`
+  - `app/src/main/java/com/example/ui/screens/SettingsStatusScreen.kt`
+  - `README.md`
+  - Removed uploaded `mama-ui-visuals.zip` web reference archive after porting its visuals into native Compose.
+- **What changed:**
+  - Ported the `mama-ui-visuals` Deep Midnight Glass palette (`#080D19` workspace, `#0C1221` header/nav, `#A3CAFF29` ice-blue glass borders, `#1D407C` user bubbles, `#19263BF5` assistant bubbles, `#172239` composer with `#4FD8F4` focus highlight) into Material 3 theme tokens.
+  - Added pure Jetpack Compose Canvas `SignalWaveBackdrop` porting `signal.svg`'s 36-strand cyan-to-violet wave ribbon (`#05BCFF` → `#60FAFF` → `#648DFF` → `#BA81FF` → `#785AFA`), luminous lead ridge, corner ambient glows, and drifting `#B5DCFF` starlight field behind the chat panel.
+  - Added `GlowingStatusPill` (glowing indicator dot badge) and `StabilityAccentBar` (`#568BFF` → `#2BE0F5` → `#88FFEC`) across screen headers.
+- **Permissions added/removed:** none.
+- **Dependencies added/removed:** none.
+- **Security, network, storage, or logging changes:** none (strictly cosmetic UI).
+
 ### 2026-12-11 — Built-in Meta Muse-Ember Automatic Model Fallback Chain
 - **Files changed:**
   - `app/src/main/java/com/example/data/network/ModelFallbackRouter.kt` *(new)*

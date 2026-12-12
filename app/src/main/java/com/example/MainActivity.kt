@@ -68,9 +68,11 @@ import com.example.ui.screens.JournalScreen
 import com.example.ui.screens.MemoryVaultScreen
 import com.example.ui.screens.SettingsStatusScreen
 import com.example.ui.theme.CyanPrimary
-import com.example.ui.theme.IndigoSecondary
+import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.MamaCompanionTheme
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.WorkspaceVioletGlow
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -172,24 +174,24 @@ fun MamaCompanionApp(
             .fillMaxSize()
             .background(ObsidianBg)
             .drawBehind {
-                // Subtle obsidian mesh atmosphere inspired by mama-ui/src/index.css
+                // Deep midnight workspace atmosphere from mama-ui-visuals (.workspace)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(CyanPrimary.copy(alpha = 0.08f), Color.Transparent),
-                        center = Offset(size.width * 0.12f, size.height * 0.08f),
-                        radius = size.maxDimension * 0.55f,
+                        center = Offset(size.width * 0.10f, size.height * 0.08f),
+                        radius = size.maxDimension * 0.52f,
                     ),
-                    radius = size.maxDimension * 0.55f,
-                    center = Offset(size.width * 0.12f, size.height * 0.08f),
+                    radius = size.maxDimension * 0.52f,
+                    center = Offset(size.width * 0.10f, size.height * 0.08f),
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(IndigoSecondary.copy(alpha = 0.08f), Color.Transparent),
-                        center = Offset(size.width * 0.90f, size.height * 0.88f),
-                        radius = size.maxDimension * 0.60f,
+                        colors = listOf(WorkspaceVioletGlow, Color.Transparent),
+                        center = Offset(size.width * 0.82f, size.height * 0.98f),
+                        radius = size.maxDimension * 0.62f,
                     ),
-                    radius = size.maxDimension * 0.60f,
-                    center = Offset(size.width * 0.90f, size.height * 0.88f),
+                    radius = size.maxDimension * 0.62f,
+                    center = Offset(size.width * 0.82f, size.height * 0.98f),
                 )
             },
     ) {
@@ -282,8 +284,17 @@ fun MamaCompanionApp(
                     .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
                 NavigationRail(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                    modifier = Modifier.fillMaxHeight(),
+                    containerColor = ObsidianSurface.copy(alpha = 0.95f),
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .drawBehind {
+                            drawLine(
+                                color = GlassBorder,
+                                start = Offset(size.width, 0f),
+                                end = Offset(size.width, size.height),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        },
                 ) {
                     NAV_DESTINATIONS.forEach { dest ->
                         val selected = selectedTab == dest.tab
@@ -314,8 +325,16 @@ fun MamaCompanionApp(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 bottomBar = {
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        containerColor = ObsidianSurface.copy(alpha = 0.97f),
                         windowInsets = WindowInsets.navigationBars,
+                        modifier = Modifier.drawBehind {
+                            drawLine(
+                                color = GlassBorder,
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, 0f),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        },
                     ) {
                         NAV_DESTINATIONS.forEach { dest ->
                             val selected = selectedTab == dest.tab

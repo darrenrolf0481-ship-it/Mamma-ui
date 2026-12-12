@@ -68,7 +68,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.clickable
@@ -86,9 +85,22 @@ import com.example.ui.SensorRuntimeState
 import com.example.ui.VaultCounts
 import com.example.ui.components.AvatarCustomizerDialog
 import com.example.ui.components.CompanionAvatar
+import com.example.ui.components.GlowingStatusPill
+import com.example.ui.components.SignalWaveBackdrop
+import com.example.ui.components.StabilityAccentBar
+import com.example.ui.theme.AssistantBubbleFill
+import com.example.ui.theme.ComposerBorder
+import com.example.ui.theme.ComposerFill
+import com.example.ui.theme.ComposerFocusBorder
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldOk
+import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.IndigoSecondary
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.SystemAvatarBg
+import com.example.ui.theme.SystemAvatarTint
+import com.example.ui.theme.SystemBubbleInk
+import com.example.ui.theme.UserBubbleFill
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -138,121 +150,117 @@ fun ChatScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Header inspired by mama-ui Header.tsx
+        // Header styled from mama-ui-visuals (.sage-header + glowing pill + .stability-meter)
         Surface(
             shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = ObsidianSurface.copy(alpha = 0.94f),
+            border = BorderStroke(1.dp, GlassBorder),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val avatarButtonDesc = stringResource(R.string.avatar_customize_cd)
-                Box(
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
-                        .clickable(role = Role.Button) { showAvatarStudio = true }
-                        .semantics { contentDescription = avatarButtonDesc }
-                        .testTag("chat_avatar_button"),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    CompanionAvatar(
-                        state = avatarState,
-                        size = 44.dp,
-                        isThinking = isSending,
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    val avatarButtonDesc = stringResource(R.string.avatar_customize_cd)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.72f))
+                            .clickable(role = Role.Button) { showAvatarStudio = true }
+                            .semantics { contentDescription = avatarButtonDesc }
+                            .testTag("chat_avatar_button"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = stringResource(R.string.chat_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                        CompanionAvatar(
+                            state = avatarState,
+                            size = 44.dp,
+                            isThinking = isSending,
                         )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (settings.isLlmReady) {
-                                EmeraldOk.copy(alpha = 0.14f)
-                            } else {
-                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f)
-                            },
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = if (isSending) {
+                                text = stringResource(R.string.chat_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            GlowingStatusPill(
+                                label = if (isSending) {
                                     "THINKING"
                                 } else if (settings.isLlmReady) {
                                     "${avatarState.mood.label.uppercase()}${if (avatarState.aiControlEnabled) " • AI" else ""}"
                                 } else {
                                     "SETUP NEEDED"
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (settings.isLlmReady) {
+                                accentColor = if (isSending) {
+                                    CyanPrimary
+                                } else if (settings.isLlmReady) {
                                     EmeraldOk
                                 } else {
                                     MaterialTheme.colorScheme.tertiary
                                 },
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
+                        Text(
+                            text = if (settings.llmModelId.isNotBlank()) {
+                                "${settings.llmModelId} • ${counts.totalMemories}M / ${counts.totalJournals}J"
+                            } else {
+                                "Tap avatar to customize • ${stringResource(R.string.chat_subtitle)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Text(
-                        text = if (settings.llmModelId.isNotBlank()) {
-                            "${settings.llmModelId} • ${counts.totalMemories}M / ${counts.totalJournals}J"
-                        } else {
-                            "Tap avatar to customize • ${stringResource(R.string.chat_subtitle)}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
 
-                IconButton(
-                    onClick = { showPortraitStage = !showPortraitStage },
-                    modifier = Modifier.testTag("chat_portrait_toggle"),
-                ) {
-                    Icon(
-                        imageVector = if (showPortraitStage) {
-                            Icons.Filled.ExpandLess
-                        } else {
-                            Icons.Filled.ExpandMore
-                        },
-                        contentDescription = if (showPortraitStage) {
-                            "Collapse portrait view"
-                        } else {
-                            "Expand portrait view"
-                        },
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                    IconButton(
+                        onClick = { showPortraitStage = !showPortraitStage },
+                        modifier = Modifier.testTag("chat_portrait_toggle"),
+                    ) {
+                        Icon(
+                            imageVector = if (showPortraitStage) {
+                                Icons.Filled.ExpandLess
+                            } else {
+                                Icons.Filled.ExpandMore
+                            },
+                            contentDescription = if (showPortraitStage) {
+                                "Collapse portrait view"
+                            } else {
+                                "Expand portrait view"
+                            },
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
 
-                IconButton(
-                    onClick = { showClearDialog = true },
-                    enabled = messages.isNotEmpty() && !isSending,
-                    modifier = Modifier.testTag("chat_clear_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteSweep,
-                        contentDescription = stringResource(R.string.chat_clear_cd),
-                        tint = if (messages.isNotEmpty()) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                        },
-                    )
+                    IconButton(
+                        onClick = { showClearDialog = true },
+                        enabled = messages.isNotEmpty() && !isSending,
+                        modifier = Modifier.testTag("chat_clear_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteSweep,
+                            contentDescription = stringResource(R.string.chat_clear_cd),
+                            tint = if (messages.isNotEmpty()) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            },
+                        )
+                    }
                 }
+                StabilityAccentBar(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                )
             }
         }
 
@@ -309,98 +317,102 @@ fun ChatScreen(
             }
         }
 
-        // Messages container
+        // Messages container with luminous Signal Wave + starlight backdrop (.conversation)
         Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(18.dp),
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, GlassBorder),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            if (messages.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(28.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    CompanionAvatar(
-                        state = avatarState,
-                        size = 112.dp,
-                        isThinking = isSending,
+            Box(modifier = Modifier.fillMaxSize()) {
+                SignalWaveBackdrop(modifier = Modifier.matchParentSize())
+
+                if (messages.isEmpty()) {
+                    Column(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { showAvatarStudio = true }
-                            .testTag("chat_empty_avatar"),
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = stringResource(R.string.chat_empty_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.chat_empty_body),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.widthIn(max = 360.dp),
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = { showAvatarStudio = true },
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
-                            modifier = Modifier.testTag("chat_customize_avatar_cta"),
-                        ) {
-                            Text(stringResource(R.string.avatar_customize_button))
-                        }
-                        if (!settings.isLlmReady) {
+                            .fillMaxSize()
+                            .padding(28.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        CompanionAvatar(
+                            state = avatarState,
+                            size = 112.dp,
+                            isThinking = isSending,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) { showAvatarStudio = true }
+                                .testTag("chat_empty_avatar"),
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = stringResource(R.string.chat_empty_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.chat_empty_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.widthIn(max = 360.dp),
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(
-                                onClick = onOpenSettings,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                                modifier = Modifier.testTag("chat_open_settings_button"),
+                                onClick = { showAvatarStudio = true },
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                                modifier = Modifier.testTag("chat_customize_avatar_cta"),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Settings,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.chat_configure_cta))
+                                Text(stringResource(R.string.avatar_customize_button))
+                            }
+                            if (!settings.isLlmReady) {
+                                OutlinedButton(
+                                    onClick = onOpenSettings,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                                    modifier = Modifier.testTag("chat_open_settings_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Settings,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.chat_configure_cta))
+                                }
                             }
                         }
                     }
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(messages, key = { it.id }) { msg ->
-                        ChatBubble(message = msg, avatarState = avatarState)
-                    }
-                    if (isSending) {
-                        item(key = "sending_indicator") {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(top = 4.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    text = stringResource(R.string.chat_sending),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(messages, key = { it.id }) { msg ->
+                            ChatBubble(message = msg, avatarState = avatarState)
+                        }
+                        if (isSending) {
+                            item(key = "sending_indicator") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(top = 4.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.chat_sending),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -565,10 +577,10 @@ fun ChatScreen(
                 maxLines = 4,
                 shape = RoundedCornerShape(18.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedBorderColor = ComposerFocusBorder,
+                    unfocusedBorderColor = ComposerBorder,
+                    focusedContainerColor = ComposerFill,
+                    unfocusedContainerColor = ComposerFill,
                 ),
                 modifier = Modifier
                     .weight(1f)
@@ -657,14 +669,14 @@ private fun ChatBubble(
                 Box(
                     modifier = Modifier
                         .size(30.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(SystemAvatarBg),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.ErrorOutline,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
+                        tint = SystemAvatarTint,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -685,16 +697,16 @@ private fun ChatBubble(
                 bottomEnd = 18.dp,
             ),
             color = when {
-                isUser -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                isSystem -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                isUser -> UserBubbleFill
+                isSystem -> AssistantBubbleFill
+                else -> AssistantBubbleFill
             },
             border = BorderStroke(
                 width = 1.dp,
                 color = when {
-                    isUser -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                    isSystem -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
-                    else -> MaterialTheme.colorScheme.outlineVariant
+                    isUser -> ComposerFocusBorder.copy(alpha = 0.35f)
+                    isSystem -> GlassBorder
+                    else -> GlassBorder
                 },
             ),
             modifier = Modifier.widthIn(max = 310.dp),
@@ -703,14 +715,14 @@ private fun ChatBubble(
                 Text(
                     text = message.content,
                     style = if (isSystem) {
-                        MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic)
+                        MaterialTheme.typography.bodySmall
                     } else {
                         MaterialTheme.typography.bodyMedium
                     },
-                    color = if (isSystem) {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
+                    color = when {
+                        isUser -> Color.White
+                        isSystem -> SystemBubbleInk
+                        else -> MaterialTheme.colorScheme.onSurface
                     },
                 )
                 Spacer(Modifier.height(4.dp))

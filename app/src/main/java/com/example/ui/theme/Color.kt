@@ -2,21 +2,50 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Obsidian dark palette faithful to mama-ui
-val ObsidianBg = Color(0xFF08080C)
-val ObsidianSurface = Color(0xFF10121A)
-val ObsidianSurfaceVariant = Color(0xFF171A26)
-val ObsidianContainerHigh = Color(0xFF1E2232)
-val GlassBorder = Color(0x1FFFFFFF)
-val GlassBorderStrong = Color(0x33FFFFFF)
+// Deep Midnight Glass palette ported from mama-ui-visuals (src/index.css + src/signal.svg)
+val ObsidianBg = Color(0xFF080D19)
+val ObsidianSurface = Color(0xFF0C1221)
+val ObsidianSurfaceVariant = Color(0xFF131C30)
+val ObsidianContainerHigh = Color(0xFF19263B)
+val GlassBorder = Color(0x29A3CAFF) // #a3caff29
+val GlassBorderStrong = Color(0x52A3CAFF)
+
+// Signal Wave & conversation glass tokens
+val ConversationTopLeft = Color(0xFF111C31)
+val ConversationMid = Color(0xFF0A1122)
+val ConversationBottomRight = Color(0xFF0E1225)
+val WorkspaceVioletGlow = Color(0x88201839)
+val ConversationCyanGlow = Color(0x280A9EC6)
+val ConversationVioletGlow = Color(0x2A7842FF)
+
+val SignalWaveCyan = Color(0xFF05BCFF)
+val SignalWaveAqua = Color(0xFF60FAFF)
+val SignalWaveCobalt = Color(0xFF648DFF)
+val SignalWaveLavender = Color(0xFFBA81FF)
+val SignalWaveIndigo = Color(0xFF785AFA)
+val SignalStarlight = Color(0xFFB5DCFF)
+
+val StabilityStart = Color(0xFF568BFF)
+val StabilityMid = Color(0xFF2BE0F5)
+val StabilityEnd = Color(0xFF88FFEC)
+
+val UserBubbleFill = Color(0xFF1D407C)
+val AssistantBubbleFill = Color(0xF519263B)
+val SystemAvatarBg = Color(0xFF15334B)
+val SystemAvatarTint = Color(0xFF6CE7FF)
+val SystemBubbleInk = Color(0xFFC1D4EE)
+
+val ComposerFill = Color(0xFF172239)
+val ComposerBorder = Color(0xFF435979)
+val ComposerFocusBorder = Color(0xFF4FD8F4)
 
 // Accent tokens per domain
-val CyanPrimary = Color(0xFF38BDF8)
+val CyanPrimary = Color(0xFF4FD8F4)
 val CyanOnPrimary = Color(0xFF031926)
-val CyanContainer = Color(0xFF0C2B3E)
-val CyanOnContainer = Color(0xFFBAE6FD)
+val CyanContainer = Color(0xFF12324B)
+val CyanOnContainer = Color(0xFFCCF5FF)
 
-val IndigoSecondary = Color(0xFF818CF8)
+val IndigoSecondary = Color(0xFF919CFF)
 val IndigoOnSecondary = Color(0xFF121536)
 val IndigoContainer = Color(0xFF1E224A)
 val IndigoOnContainer = Color(0xFFE0E7FF)
@@ -31,6 +60,6 @@ val CrimsonError = Color(0xFFF87171)
 val CrimsonContainer = Color(0xFF3B1219)
 val CrimsonOnContainer = Color(0xFFFECACA)
 
-val SlateInk = Color(0xFFE2E8F0)
-val SlateMuted = Color(0xFF94A3B8)
-val SlateDim = Color(0xFF64748B)
+val SlateInk = Color(0xFFE2ECFA)
+val SlateMuted = Color(0xFFB1C3DA)
+val SlateDim = Color(0xFF9CAECA)
