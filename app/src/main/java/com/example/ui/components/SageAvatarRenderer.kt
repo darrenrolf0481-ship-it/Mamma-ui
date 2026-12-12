@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
 import com.example.avatar.AvatarAura
 import com.example.avatar.AvatarForm
@@ -38,15 +39,16 @@ internal fun DrawScope.drawSageVisorAvatar(
     blinkOpenness: Float,
     isThinking: Boolean,
     highDetail: Boolean,
+    motion: AvatarMotionFrame = AvatarMotionFrame(),
 ) {
-    val scale = minDim / 160f
-    val originX = center.x - 80f * scale
-    val originY = center.y - 80f * scale
-    fun px(x: Float): Float = originX + x * scale
-    fun py(y: Float): Float = originY + y * scale
-    fun ps(v: Float): Float = v * scale
+    val scaleFactor = minDim / 160f
+    val originX = center.x - 80f * scaleFactor
+    val originY = center.y - 80f * scaleFactor
+    fun px(x: Float): Float = originX + x * scaleFactor
+    fun py(y: Float): Float = originY + y * scaleFactor
+    fun ps(v: Float): Float = v * scaleFactor
 
-    val bloom = energy.coerceIn(0.2f, 1.0f)
+    val bloom = (energy + motion.glowBoost * 0.35f).coerceIn(0.2f, 1.0f)
 
     // 1. Ambient mist aura + floating ground shadow
     val mistBrush = Brush.radialGradient(
@@ -84,14 +86,16 @@ internal fun DrawScope.drawSageVisorAvatar(
         }
     }
 
-    // 3. Head float + gentle thinking tilt
-    val floatOffsetY = ps(-4.2f * pulse)
-    val headRotation = when {
+    // 3. Head float + dynamic reaction motion (bounce, sway, nod, shake, tilt)
+    val floatOffsetX = (motion.bodySwayX + motion.headShakeX) * minDim
+    val floatOffsetY = ps(-4.2f * pulse) + (motion.bodyBounceY + motion.headNodY) * minDim
+    val baseRotation = when {
         isThinking -> sway * 5.2f
         activeMood == AvatarMood.CURIOUS -> -3.2f + sway * 1.4f
         activeMood == AvatarMood.HAPPY -> sway * 1.8f
         else -> sway * 1.0f
     }
+    val headRotation = baseRotation + motion.bodyTiltDeg * 0.65f + motion.headTiltDeg
 
     val shellBrush = Brush.linearGradient(
         0.00f to Color.White,
@@ -102,8 +106,9 @@ internal fun DrawScope.drawSageVisorAvatar(
         end = Offset(px(76f), py(140f)),
     )
 
+    scale(scale = motion.bodyScale, pivot = Offset(px(80f), py(86f))) {
     withTransform({
-        translate(left = 0f, top = floatOffsetY)
+        translate(left = floatOffsetX, top = floatOffsetY)
         rotate(degrees = headRotation, pivot = Offset(px(80f), py(86f)))
     }) {
         // 3a. Headpiece (Halo / Lynx / Crown)
@@ -405,6 +410,7 @@ internal fun DrawScope.drawSageVisorAvatar(
             color = light.copy(alpha = 0.7f),
             style = Stroke(width = ps(2.4f), cap = StrokeCap.Round),
         )
+    }
     }
 }
 
