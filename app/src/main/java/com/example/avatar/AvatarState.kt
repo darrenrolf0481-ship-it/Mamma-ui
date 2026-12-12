@@ -9,6 +9,8 @@ enum class AvatarForm(
     SAGE_HALO("sage_halo", "Sage • Halo", isHuman = false, isSage = true),
     SAGE_LYNX("sage_lynx", "Sage • Lynx", isHuman = false, isSage = true),
     SAGE_CROWN("sage_crown", "Sage • Crown", isHuman = false, isSage = true),
+    SAGE_VEIL("sage_veil", "Sage • Veil", isHuman = false, isSage = true),
+    SAGE_CREST("sage_crest", "Sage • Crest", isHuman = false, isSage = true),
     HUMAN_FEMME("human_femme", "Human • Flowing", isHuman = true),
     HUMAN_MASC("human_masc", "Human • Structured", isHuman = true),
     HUMAN_ANDRO("human_andro", "Human • Ethereal", isHuman = true),
@@ -27,6 +29,8 @@ enum class AvatarForm(
                 "sage", "halo" -> SAGE_HALO
                 "lynx" -> SAGE_LYNX
                 "crown" -> SAGE_CROWN
+                "veil" -> SAGE_VEIL
+                "crest" -> SAGE_CREST
                 else -> entries.firstOrNull { it.wireName.equals(normalized, ignoreCase = true) }
             }
         }
@@ -35,6 +39,8 @@ enum class AvatarForm(
 
 enum class AvatarHairStyle(val wireName: String, val label: String) {
     FLOWING("flowing", "Flowing"),
+    WAVES("waves", "Soft Waves"),
+    BRAID("braid", "Side Braid"),
     BOB("bob", "Sleek Bob"),
     SPIKED("spiked", "Layered"),
     BUN("bun", "Updo"),
@@ -50,7 +56,9 @@ enum class AvatarAttire(val wireName: String, val label: String) {
     CLOAK("cloak", "Tech Cloak"),
     JACKET("jacket", "Cyber Jacket"),
     TUNIC("tunic", "Minimal Tunic"),
-    ARMOR("armor", "Holo Mantle");
+    ARMOR("armor", "Holo Mantle"),
+    SCARF("scarf", "Signal Scarf"),
+    GOWN("gown", "Glass Gown");
 
     companion object {
         fun fromWireOrNull(raw: String): AvatarAttire? =
@@ -86,6 +94,9 @@ enum class AvatarPalette(
     JADE("jade", "Jade", 0xFF93FFD8, 0xFF09A9B5),
     LUNAR("lunar", "Lunar", 0xFFF5FAFF, 0xFF83A6EB),
     SOLAR("solar", "Solar", 0xFFFFF2AB, 0xFFFD922F),
+    NOVA("nova", "Nova", 0xFF7CFFC4, 0xFF3B82F6),
+    ABYSS("abyss", "Abyss", 0xFF8EE7FF, 0xFF24145A),
+    PEARL("pearl", "Pearl", 0xFFFFF4EA, 0xFFE8B4D4),
 
     // Classic palettes preserved for backwards compatibility
     CYAN("cyan", "Cyan", 0xFF38BDF8, 0xFF0284C7),
@@ -106,7 +117,9 @@ enum class AvatarAura(val wireName: String, val label: String) {
     HALO("halo", "Halo"),
     SPARKS("sparks", "Sparks"),
     ORBIT("orbit", "Orbit"),
-    GRID("grid", "Radar");
+    GRID("grid", "Radar"),
+    RIBBON("ribbon", "Ribbon"),
+    CONSTELLATION("constellation", "Stars");
 
     companion object {
         fun fromWireOrNull(raw: String): AvatarAura? =

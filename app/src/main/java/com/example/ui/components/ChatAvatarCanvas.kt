@@ -765,6 +765,54 @@ private fun DrawScope.drawHumanBackHair(
                 size = Size(headRx * 2.24f, headRy * 1.45f),
             )
         }
+        AvatarHairStyle.WAVES -> {
+            val path = Path().apply {
+                moveTo(headCenter.x - headRx * 1.22f, headCenter.y - headRy * 0.2f)
+                cubicTo(
+                    headCenter.x - headRx * 1.4f, headCenter.y - headRy * 1.4f,
+                    headCenter.x + headRx * 1.4f, headCenter.y - headRy * 1.4f,
+                    headCenter.x + headRx * 1.22f, headCenter.y - headRy * 0.2f,
+                )
+                cubicTo(
+                    headCenter.x + headRx * 1.7f + swayShift, headCenter.y + headRy * 0.7f,
+                    headCenter.x + headRx * 1.2f + swayShift, headCenter.y + headRy * 1.5f,
+                    headCenter.x + headRx * 1.45f, headCenter.y + headRy * 2.3f,
+                )
+                quadraticTo(
+                    headCenter.x + headRx * 0.4f, headCenter.y + headRy * 1.7f,
+                    headCenter.x, headCenter.y + headRy * 2.35f,
+                )
+                quadraticTo(
+                    headCenter.x - headRx * 0.4f, headCenter.y + headRy * 1.7f,
+                    headCenter.x - headRx * 1.45f, headCenter.y + headRy * 2.3f,
+                )
+                cubicTo(
+                    headCenter.x - headRx * 1.2f + swayShift, headCenter.y + headRy * 1.5f,
+                    headCenter.x - headRx * 1.7f + swayShift, headCenter.y + headRy * 0.7f,
+                    headCenter.x - headRx * 1.22f, headCenter.y - headRy * 0.2f,
+                )
+                close()
+            }
+            drawPath(path = path, brush = hairBrush)
+        }
+        AvatarHairStyle.BRAID -> {
+            drawOval(
+                brush = hairBrush,
+                topLeft = Offset(headCenter.x - headRx * 1.08f, headCenter.y - headRy * 1.05f),
+                size = Size(headRx * 2.1f, headRy * 1.55f),
+            )
+            var by = headCenter.y + headRy * 0.55f
+            var bx = headCenter.x + headRx * 1.05f
+            for (i in 0 until 4) {
+                drawCircle(
+                    color = if (i % 2 == 0) hairDark else hairHighlight,
+                    radius = headRx * (0.28f - i * 0.03f),
+                    center = Offset(bx, by),
+                )
+                by += headRy * 0.42f
+                bx += swayShift * 0.4f
+            }
+        }
     }
 }
 
@@ -1064,6 +1112,39 @@ private fun DrawScope.drawHumanUpperBody(
                 color = Color.White.copy(alpha = 0.92f),
                 radius = minDim * 0.018f,
                 center = coreCenter,
+            )
+        }
+        AvatarAttire.SCARF -> {
+            val scarf = Path().apply {
+                moveTo(cx - shoulderHalfW * 0.95f, shoulderTopY + minDim * 0.06f)
+                quadraticTo(cx, shoulderTopY + minDim * 0.22f, cx + shoulderHalfW * 0.95f, shoulderTopY + minDim * 0.06f)
+                quadraticTo(cx + shoulderHalfW * 0.55f, shoulderTopY + minDim * 0.2f, cx, shoulderTopY + minDim * 0.28f)
+                quadraticTo(cx - shoulderHalfW * 0.55f, shoulderTopY + minDim * 0.2f, cx - shoulderHalfW * 0.95f, shoulderTopY + minDim * 0.06f)
+                close()
+            }
+            drawPath(path = scarf, color = primary.copy(alpha = 0.42f + 0.15f * pulse))
+            drawPath(path = scarf, color = lerp(primary, Color.White, 0.3f).copy(alpha = 0.8f), style = Stroke(width = accentStroke * 0.7f))
+        }
+        AvatarAttire.GOWN -> {
+            val hem = Path().apply {
+                moveTo(cx - shoulderHalfW * 0.55f, shoulderTopY + minDim * 0.1f)
+                quadraticTo(cx, shoulderTopY + minDim * 0.02f, cx + shoulderHalfW * 0.55f, shoulderTopY + minDim * 0.1f)
+                lineTo(cx + shoulderHalfW * 0.85f, bottomY)
+                lineTo(cx - shoulderHalfW * 0.85f, bottomY)
+                close()
+            }
+            drawPath(path = hem, color = primary.copy(alpha = 0.22f))
+            drawPath(
+                path = hem,
+                color = lerp(primary, Color.White, 0.25f).copy(alpha = 0.7f),
+                style = Stroke(width = accentStroke * 0.65f),
+            )
+            drawLine(
+                color = primary.copy(alpha = 0.75f),
+                start = Offset(cx, shoulderTopY + minDim * 0.08f),
+                end = Offset(cx, bottomY - minDim * 0.02f),
+                strokeWidth = accentStroke * 0.45f,
+                cap = StrokeCap.Round,
             )
         }
     }
@@ -1487,6 +1568,31 @@ private fun DrawScope.drawAuraBack(
                 }
             }
         }
+        AvatarAura.RIBBON -> {
+            val ribbon = Path().apply {
+                moveTo(center.x - minDim * 0.46f, center.y + minDim * 0.08f)
+                quadraticTo(center.x - minDim * 0.1f, center.y - minDim * 0.22f, center.x + minDim * 0.16f, center.y)
+                quadraticTo(center.x + minDim * 0.38f, center.y + minDim * 0.18f, center.x + minDim * 0.48f, center.y - minDim * 0.04f)
+            }
+            drawPath(
+                path = ribbon,
+                color = primary.copy(alpha = 0.28f),
+                style = Stroke(width = strokeW * 2.4f, cap = StrokeCap.Round),
+            )
+        }
+        AvatarAura.CONSTELLATION -> {
+            val nodes = listOf(
+                Offset(center.x - minDim * 0.40f, center.y - minDim * 0.22f),
+                Offset(center.x - minDim * 0.28f, center.y + minDim * 0.05f),
+                Offset(center.x - minDim * 0.44f, center.y + minDim * 0.18f),
+            )
+            for (i in 0 until nodes.lastIndex) {
+                drawLine(color = primary.copy(alpha = 0.35f), start = nodes[i], end = nodes[i + 1], strokeWidth = strokeW * 0.35f)
+            }
+            nodes.forEach { node ->
+                drawCircle(color = primary.copy(alpha = 0.55f), radius = minDim * 0.012f, center = node)
+            }
+        }
     }
 }
 
@@ -1589,6 +1695,41 @@ private fun DrawScope.drawAuraFront(
                     size = Size(minDim * 0.88f, minDim * 0.88f),
                     style = Stroke(width = strokeW * 1.1f, cap = StrokeCap.Round),
                 )
+            }
+        }
+        AvatarAura.RIBBON -> {
+            val ribbon = Path().apply {
+                moveTo(center.x - minDim * 0.42f, center.y + minDim * 0.22f)
+                quadraticTo(center.x, center.y + minDim * 0.38f, center.x + minDim * 0.2f, center.y + minDim * 0.12f)
+                quadraticTo(center.x + minDim * 0.42f, center.y - minDim * 0.02f, center.x + minDim * 0.46f, center.y + minDim * 0.2f)
+            }
+            drawPath(
+                path = ribbon,
+                brush = Brush.linearGradient(
+                    colors = listOf(primary.copy(alpha = 0.15f), lerp(primary, Color.White, 0.35f).copy(alpha = 0.9f), secondary.copy(alpha = 0.2f)),
+                    start = Offset(center.x - minDim * 0.4f, center.y),
+                    end = Offset(center.x + minDim * 0.4f, center.y),
+                ),
+                style = Stroke(width = strokeW * 1.3f, cap = StrokeCap.Round),
+            )
+        }
+        AvatarAura.CONSTELLATION -> {
+            val nodes = listOf(
+                Offset(center.x + minDim * 0.36f, center.y - minDim * 0.28f),
+                Offset(center.x + minDim * 0.44f, center.y - minDim * 0.02f),
+                Offset(center.x + minDim * 0.30f, center.y + minDim * 0.22f),
+            )
+            for (i in 0 until nodes.lastIndex) {
+                drawLine(
+                    color = lerp(primary, Color.White, 0.3f).copy(alpha = 0.7f),
+                    start = nodes[i],
+                    end = nodes[i + 1],
+                    strokeWidth = strokeW * 0.4f,
+                    cap = StrokeCap.Round,
+                )
+            }
+            nodes.forEach { node ->
+                drawCircle(color = Color.White.copy(alpha = 0.9f), radius = minDim * 0.014f, center = node)
             }
         }
     }

@@ -33,11 +33,11 @@ object AvatarDirectiveParser {
                 "or when the user asks you to change how you look, include ONE tag at the end of your reply:"
         )
         appendLine(
-            "[[avatar: form=sage_halo|sage_lynx|sage_crown|human_femme|human_masc|human_andro|human_cyber|crystal|orb|star|hex|pulse_ring, " +
-                "hair=flowing|bob|spiked|bun|short, attire=cloak|jacket|tunic|armor, " +
+            "[[avatar: form=sage_halo|sage_lynx|sage_crown|sage_veil|sage_crest|human_femme|human_masc|human_andro|human_cyber|crystal|orb|star|hex|pulse_ring, " +
+                "hair=flowing|waves|braid|bob|spiked|bun|short, attire=cloak|jacket|tunic|armor|scarf|gown, " +
                 "mood=calm|curious|happy|focused|surprised|protective|thinking, " +
-                "palette=aurora|orchid|ember|jade|lunar|solar|cyan|indigo|amber|emerald|rose|violet, " +
-                "aura=none|halo|sparks|orbit|grid, energy=0.2..1.0]]"
+                "palette=aurora|orchid|ember|jade|lunar|solar|nova|abyss|pearl|cyan|indigo|amber|emerald|rose|violet, " +
+                "aura=none|halo|sparks|orbit|grid|ribbon|constellation, energy=0.2..1.0]]"
         )
         appendLine("Include only the fields you want to change. The app hides this tag from the visible chat message.")
     }.trim()

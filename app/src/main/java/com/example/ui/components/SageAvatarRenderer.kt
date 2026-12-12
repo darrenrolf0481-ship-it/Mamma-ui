@@ -167,6 +167,56 @@ internal fun DrawScope.drawSageVisorAvatar(
                     drawPath(path = innerEar, color = Color(0xFF202043))
                 }
             }
+            AvatarForm.SAGE_VEIL -> {
+                val drape = Path().apply {
+                    moveTo(px(48f), py(46f))
+                    quadraticTo(px(34f), py(18f), px(80f), py(12f))
+                    quadraticTo(px(126f), py(18f), px(112f), py(46f))
+                    quadraticTo(px(98f), py(28f), px(80f), py(26f))
+                    quadraticTo(px(62f), py(28f), px(48f), py(46f))
+                    close()
+                }
+                drawPath(path = drape, color = light.copy(alpha = 0.28f * bloom))
+                drawLine(
+                    color = light.copy(alpha = 0.55f),
+                    start = Offset(px(42f), py(58f)),
+                    end = Offset(px(36f), py(124f)),
+                    strokeWidth = ps(3.2f),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = light.copy(alpha = 0.55f),
+                    start = Offset(px(118f), py(58f)),
+                    end = Offset(px(124f), py(124f)),
+                    strokeWidth = ps(3.2f),
+                    cap = StrokeCap.Round,
+                )
+            }
+            AvatarForm.SAGE_CREST -> {
+                val leftFin = Path().apply {
+                    moveTo(px(58f), py(48f))
+                    lineTo(px(46f), py(16f))
+                    quadraticTo(px(62f), py(28f), px(70f), py(46f))
+                    close()
+                }
+                val rightFin = Path().apply {
+                    moveTo(px(102f), py(48f))
+                    lineTo(px(114f), py(16f))
+                    quadraticTo(px(98f), py(28f), px(90f), py(46f))
+                    close()
+                }
+                val spike = Path().apply {
+                    moveTo(px(72f), py(44f))
+                    lineTo(px(80f), py(8f))
+                    lineTo(px(88f), py(44f))
+                    close()
+                }
+                drawPath(path = leftFin, brush = shellBrush)
+                drawPath(path = rightFin, brush = shellBrush)
+                drawPath(path = leftFin, color = light, style = Stroke(width = ps(1.6f), join = StrokeJoin.Round))
+                drawPath(path = rightFin, color = light, style = Stroke(width = ps(1.6f), join = StrokeJoin.Round))
+                drawPath(path = spike, color = light)
+            }
             else -> Unit
         }
 
@@ -243,6 +293,14 @@ internal fun DrawScope.drawSageVisorAvatar(
             close()
         }
         drawPath(path = jewel, color = Color.White)
+        val jewelCore = Path().apply {
+            moveTo(px(80f), py(40f))
+            lineTo(px(83f), py(46f))
+            lineTo(px(80f), py(51f))
+            lineTo(px(77f), py(46f))
+            close()
+        }
+        drawPath(path = jewelCore, color = light.copy(alpha = 0.85f))
 
         // 3f. Illuminated eyes (with soft halo + crisp luminous core)
         val eyeXs = listOf(59f, 101f)
@@ -284,6 +342,11 @@ internal fun DrawScope.drawSageVisorAvatar(
                         color = light,
                         topLeft = Offset(px(ex - rx), py(84f - ry)),
                         size = Size(ps(rx * 2f), ps(ry * 2f)),
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.9f),
+                        radius = ps(1.3f),
+                        center = Offset(px(ex - 1.6f), py(81.5f)),
                     )
                 }
             }
@@ -331,6 +394,16 @@ internal fun DrawScope.drawSageVisorAvatar(
             end = Offset(px(116f), py(100f)),
             strokeWidth = ps(4f),
             cap = StrokeCap.Round,
+        )
+
+        val collar = Path().apply {
+            moveTo(px(46f), py(128f))
+            quadraticTo(px(80f), py(142f), px(114f), py(128f))
+        }
+        drawPath(
+            path = collar,
+            color = light.copy(alpha = 0.7f),
+            style = Stroke(width = ps(2.4f), cap = StrokeCap.Round),
         )
     }
 }

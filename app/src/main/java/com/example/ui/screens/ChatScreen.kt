@@ -306,9 +306,9 @@ fun ChatScreen(
                     )
                     Text(
                         text = if (avatarState.form.isHuman) {
-                            "${avatarState.form.label} • ${avatarState.mood.label} • Tap to customize"
+                            "${avatarState.form.label} • ${avatarState.hair.label} • ${avatarState.palette.label}"
                         } else {
-                            "${avatarState.form.label} • ${avatarState.aura.label} • Tap to customize"
+                            "${avatarState.form.label} • ${avatarState.palette.label} • ${avatarState.aura.label}"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -82,6 +82,23 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 
 ## Recent Changes
 
+### 2026-12-12 — Portrait atelier options (cosmetic only)
+- **Files changed (cosmetic only):**
+  - `app/src/main/java/com/example/avatar/AvatarState.kt`
+  - `app/src/main/java/com/example/avatar/AvatarDirectiveParser.kt`
+  - `app/src/main/java/com/example/ui/components/SageAvatarRenderer.kt`
+  - `app/src/main/java/com/example/ui/components/ChatAvatarCanvas.kt`
+  - `app/src/main/java/com/example/ui/screens/ChatScreen.kt`
+  - `app/src/test/java/com/example/AvatarDirectiveParserTest.kt`
+  - `README.md`
+- **What changed:**
+  - Added sage headpieces **Veil** and **Crest**, palettes **Nova**, **Abyss**, and **Pearl**, auras **Ribbon** and **Stars**, hair **Soft Waves** and **Side Braid**, and attire **Signal Scarf** and **Glass Gown**. Existing looks are unchanged.
+  - Sage visor gained a faceted forehead jewel, eye catchlights, and a collar arc. Live portrait caption now names palette alongside form.
+  - Avatar directive prompt and parser aliases (`veil`, `crest`) accept the new wire names. No new permissions, dependencies, storage keys, or network behavior.
+- **Permissions added/removed:** none.
+- **Dependencies added/removed:** none.
+- **Security, network, storage, or logging changes:** none (existing encrypted avatar string keys).
+
 ### 2026-12-12 — MAMA Sage Holographic Visor Avatar Port (`mama-ui-avatar`)
 - **Files changed (avatar visuals & studio):**
   - `app/src/main/java/com/example/avatar/AvatarState.kt`

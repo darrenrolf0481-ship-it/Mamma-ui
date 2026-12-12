@@ -139,5 +139,23 @@ class AvatarDirectiveParserTest {
         )
         assertEquals(AvatarForm.SAGE_CROWN, crownParsed.updatedAvatar.form)
         assertEquals(AvatarPalette.SOLAR, crownParsed.updatedAvatar.palette)
+
+        val veilParsed = AvatarDirectiveParser.parseAndStrip(
+            "Softer. [[avatar: form=veil, hair=waves, outfit=gown, palette=pearl, aura=ribbon, energy=0.5]]",
+            crownParsed.updatedAvatar,
+        )
+        assertEquals(AvatarForm.SAGE_VEIL, veilParsed.updatedAvatar.form)
+        assertEquals(AvatarHairStyle.WAVES, veilParsed.updatedAvatar.hair)
+        assertEquals(AvatarAttire.GOWN, veilParsed.updatedAvatar.attire)
+        assertEquals(AvatarPalette.PEARL, veilParsed.updatedAvatar.palette)
+        assertEquals(AvatarAura.RIBBON, veilParsed.updatedAvatar.aura)
+
+        val crestParsed = AvatarDirectiveParser.parseAndStrip(
+            "Night watch. [[avatar: form=sage_crest, palette=abyss, effect=constellation]]",
+            veilParsed.updatedAvatar,
+        )
+        assertEquals(AvatarForm.SAGE_CREST, crestParsed.updatedAvatar.form)
+        assertEquals(AvatarPalette.ABYSS, crestParsed.updatedAvatar.palette)
+        assertEquals(AvatarAura.CONSTELLATION, crestParsed.updatedAvatar.aura)
     }
 }
