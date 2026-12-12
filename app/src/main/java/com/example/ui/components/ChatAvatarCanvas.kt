@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -35,6 +37,7 @@ import com.example.avatar.AvatarAura
 import com.example.avatar.AvatarForm
 import com.example.avatar.AvatarHairStyle
 import com.example.avatar.AvatarMood
+import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarState
 import kotlin.math.PI
 import kotlin.math.cos
@@ -46,6 +49,7 @@ fun CompanionAvatar(
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
     isThinking: Boolean = false,
+    reaction: AvatarReactionEvent = AvatarReactionEvent(),
 ) {
     val activeMood = if (isThinking) AvatarMood.THINKING else state.mood
     val targetEnergy = if (isThinking) 0.95f else state.energy.coerceIn(0.2f, 1.0f)
@@ -124,6 +128,13 @@ fun CompanionAvatar(
         else -> 1f
     }.coerceIn(0.08f, 1f)
 
+    val motion = rememberAvatarMotionFrame(
+        reaction = reaction,
+        isThinking = isThinking,
+        pulse = pulse,
+        orbitAngle = orbitAngle,
+    )
+
     Canvas(modifier = modifier.size(size)) {
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
@@ -180,8 +191,11 @@ fun CompanionAvatar(
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    primaryColor.copy(alpha = 0.34f + 0.16f * pulse * effectiveEnergy),
-                    secondaryColor.copy(alpha = 0.14f + 0.06f * pulse),
+                    primaryColor.copy(
+                        alpha = (0.34f + 0.16f * pulse * effectiveEnergy + 0.22f * motion.glowBoost)
+                            .coerceAtMost(0.78f),
+                    ),
+                    secondaryColor.copy(alpha = (0.14f + 0.06f * pulse + 0.10f * motion.glowBoost).coerceAtMost(0.45f)),
                     Color.Transparent,
                 ),
                 center = Offset(cx, cy - minDim * 0.04f),
@@ -218,38 +232,50 @@ fun CompanionAvatar(
                 blinkOpenness = blinkOpenness,
                 isThinking = isThinking,
                 highDetail = highDetail,
+                motion = motion,
             )
         } else if (state.form.isHuman) {
             clipPath(clipCircle) {
-                drawHumanAvatar(
-                    state = state,
-                    activeMood = activeMood,
-                    center = center,
-                    minDim = minDim,
-                    primary = primaryColor,
-                    secondary = secondaryColor,
-                    pulse = pulse,
-                    sway = sway,
-                    baseHeadTilt = baseHeadTilt,
-                    energy = effectiveEnergy,
-                    orbitAngle = orbitAngle,
-                    blinkOpenness = blinkOpenness,
-                    highDetail = highDetail,
-                )
+                scale(scale = motion.bodyScale, pivot = center) {
+                    rotate(degrees = motion.bodyTiltDeg, pivot = Offset(cx, center.y + minDim * 0.30f)) {
+                        translate(left = motion.bodySwayX * minDim, top = motion.bodyBounceY * minDim) {
+                            drawHumanAvatar(
+                                state = state,
+                                activeMood = activeMood,
+                                center = center,
+                                minDim = minDim,
+                                primary = primaryColor,
+                                secondary = secondaryColor,
+                                pulse = pulse,
+                                sway = sway,
+                                baseHeadTilt = baseHeadTilt,
+                                energy = effectiveEnergy,
+                                orbitAngle = orbitAngle,
+                                blinkOpenness = blinkOpenness,
+                                highDetail = highDetail,
+                                motion = motion,
+                            )
+                        }
+                    }
+                }
             }
         } else {
             val baseRadius = minDim * 0.33f
-            val breathScale = 1f + (pulse - 0.5f) * (0.08f * effectiveEnergy)
+            val breathScale = (1f + (pulse - 0.5f) * (0.08f * effectiveEnergy)) * motion.bodyScale
             val radius = baseRadius * breathScale
+            val reactiveCenter = Offset(
+                cx + (motion.bodySwayX + motion.headShakeX) * minDim,
+                cy + (motion.bodyBounceY + motion.headNodY * 0.6f) * minDim,
+            )
             val tilt = when (activeMood) {
                 AvatarMood.CURIOUS -> -7f + (pulse * 3.5f)
                 AvatarMood.THINKING -> orbitAngle * 0.22f
                 else -> sway * 1.8f
-            }
-            rotate(degrees = tilt, pivot = center) {
+            } + motion.bodyTiltDeg + motion.headTiltDeg * 0.7f
+            rotate(degrees = tilt, pivot = reactiveCenter) {
                 drawGeometricForm(
                     form = state.form,
-                    center = center,
+                    center = reactiveCenter,
                     radius = radius,
                     primary = primaryColor,
                     secondary = secondaryColor,
@@ -258,8 +284,8 @@ fun CompanionAvatar(
                 )
             }
             drawGeometricMoodCore(
-                mood = activeMood,
-                center = center,
+                mood = if (motion.happyEyesOverride) AvatarMood.HAPPY else activeMood,
+                center = reactiveCenter,
                 radius = radius,
                 primary = primaryColor,
                 orbitAngle = orbitAngle,
@@ -279,6 +305,15 @@ fun CompanionAvatar(
             orbitAngle = orbitAngle,
             pulse = pulse,
             highDetail = highDetail,
+        )
+
+        // Celebratory star burst, delight glints, or alert ripple overlay
+        drawReactionBurstOverlay(
+            motion = motion,
+            center = center,
+            minDim = minDim,
+            primary = primaryColor,
+            secondary = secondaryColor,
         )
 
         // Subtle inner vignette shadow for glass-lens depth
@@ -338,10 +373,12 @@ private fun DrawScope.drawHumanAvatar(
     orbitAngle: Float,
     blinkOpenness: Float,
     highDetail: Boolean,
+    motion: AvatarMotionFrame,
 ) {
     val cx = center.x
     val breathY = (pulse - 0.5f) * minDim * 0.016f
-    val headTilt = baseHeadTilt + sway * 1.15f
+    val headTilt = baseHeadTilt + sway * 1.15f + motion.headTiltDeg
+    val hairSway = sway + motion.hairSwayX * 14f
 
     val isStructured = state.form == AvatarForm.HUMAN_MASC
     val isFemme = state.form == AvatarForm.HUMAN_FEMME
@@ -358,8 +395,11 @@ private fun DrawScope.drawHumanAvatar(
         else -> 0.17f
     }
     val headRadiusY = minDim * 0.205f
-    val headCenter = Offset(cx, center.y - minDim * 0.08f + breathY)
-    val shoulderTopY = center.y + minDim * 0.16f + breathY
+    val headCenter = Offset(
+        cx + motion.headShakeX * minDim,
+        center.y - minDim * 0.08f + breathY + motion.headNodY * minDim,
+    )
+    val shoulderTopY = center.y + minDim * 0.16f + breathY + motion.shoulderLift * minDim
 
     val skinHighlight = if (isCyber) {
         lerp(Color(0xFFE6F0FA), primary, 0.20f)
@@ -398,7 +438,7 @@ private fun DrawScope.drawHumanAvatar(
         hairDark = hairDark,
         hairHighlight = hairHighlight,
         primary = primary,
-        sway = sway,
+        sway = hairSway,
         highDetail = highDetail,
     )
 
@@ -542,8 +582,10 @@ private fun DrawScope.drawHumanAvatar(
                     size = Size(headRadiusX * 2.10f, headRadiusY * 0.52f),
                 )
             }
-            // Subtle cheek glow / blush (warmer when HAPPY)
+            // Subtle cheek glow / blush (warmer when HAPPY or reacting warmly)
             val blushAlphaBoost = if (activeMood == AvatarMood.HAPPY) 1.45f else 1.0f
+            val finalBlushAlpha = (blushColor.alpha * blushAlphaBoost + motion.cheekBlushAlpha * 0.45f)
+                .coerceAtMost(0.55f)
             val blushRadius = headRadiusX * 0.34f
             for (side in listOf(-1f, 1f)) {
                 val bx = headCenter.x + side * headRadiusX * 0.48f
@@ -551,7 +593,7 @@ private fun DrawScope.drawHumanAvatar(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            blushColor.copy(alpha = (blushColor.alpha * blushAlphaBoost).coerceAtMost(0.38f)),
+                            blushColor.copy(alpha = finalBlushAlpha),
                             Color.Transparent,
                         ),
                         center = Offset(bx, by),
@@ -568,7 +610,7 @@ private fun DrawScope.drawHumanAvatar(
             path = facePath,
             brush = Brush.linearGradient(
                 colors = listOf(
-                    lerp(primary, Color.White, 0.30f).copy(alpha = 0.52f + 0.18f * energy),
+                    lerp(primary, Color.White, 0.30f).copy(alpha = (0.52f + 0.18f * energy + 0.20f * motion.glowBoost).coerceAtMost(0.95f)),
                     primary.copy(alpha = 0.16f),
                     secondary.copy(alpha = 0.42f),
                 ),
@@ -620,6 +662,7 @@ private fun DrawScope.drawHumanAvatar(
             orbitAngle = orbitAngle,
             blinkOpenness = blinkOpenness,
             highDetail = highDetail,
+            motion = motion,
         )
 
         // Front hair bangs & luminous crown highlights
@@ -632,7 +675,7 @@ private fun DrawScope.drawHumanAvatar(
             hairDark = hairDark,
             hairHighlight = hairHighlight,
             primary = primary,
-            sway = sway,
+            sway = hairSway,
             highDetail = highDetail,
         )
     }
@@ -1165,49 +1208,53 @@ private fun DrawScope.drawHumanExpression(
     orbitAngle: Float,
     blinkOpenness: Float,
     highDetail: Boolean,
+    motion: AvatarMotionFrame,
 ) {
     val eyeDx = headRx * 0.36f
     val eyeY = headCenter.y + headRy * 0.06f
-    val browY = eyeY - headRy * 0.23f
+    val browBaseY = eyeY - headRy * 0.23f + motion.browOffsetY * headRy * 0.085f
     val mouthY = headCenter.y + headRy * 0.54f
     val strokeW = (headRx * 0.082f).coerceAtLeast(1.0f)
     val darkInk = Color(0xFF0A101E)
 
-    // Sculpted arched eyebrows
+    // Sculpted arched eyebrows with reactive elevation & asymmetry
+    val leftBrowY = browBaseY - motion.browAsymmetry * headRy * 0.065f
+    val rightBrowY = browBaseY + motion.browAsymmetry * headRy * 0.025f
+    val concernFurrow = if (motion.smileBoost < -0.3f) headRy * 0.055f else 0f
     val leftBrowTilt = when (mood) {
         AvatarMood.CURIOUS -> -headRy * 0.07f
         AvatarMood.FOCUSED, AvatarMood.PROTECTIVE -> headRy * 0.055f
         else -> 0f
-    }
+    } + concernFurrow
     val rightBrowTilt = when (mood) {
         AvatarMood.CURIOUS -> headRy * 0.02f
         AvatarMood.FOCUSED, AvatarMood.PROTECTIVE -> headRy * 0.055f
         else -> 0f
-    }
+    } + concernFurrow
     val leftBrow = Path().apply {
-        moveTo(headCenter.x - eyeDx - headRx * 0.16f, browY + leftBrowTilt + headRy * 0.02f)
+        moveTo(headCenter.x - eyeDx - headRx * 0.16f, leftBrowY + leftBrowTilt + headRy * 0.02f)
         quadraticTo(
             headCenter.x - eyeDx,
-            browY - headRy * 0.055f + leftBrowTilt * 0.2f,
+            leftBrowY - headRy * 0.055f + leftBrowTilt * 0.2f,
             headCenter.x - eyeDx + headRx * 0.15f,
-            browY - leftBrowTilt * 0.5f,
+            leftBrowY - leftBrowTilt * 0.5f,
         )
     }
     val rightBrow = Path().apply {
-        moveTo(headCenter.x + eyeDx - headRx * 0.15f, browY - rightBrowTilt * 0.5f)
+        moveTo(headCenter.x + eyeDx - headRx * 0.15f, rightBrowY - rightBrowTilt * 0.5f)
         quadraticTo(
             headCenter.x + eyeDx,
-            browY - headRy * 0.055f + rightBrowTilt * 0.2f,
+            rightBrowY - headRy * 0.055f + rightBrowTilt * 0.2f,
             headCenter.x + eyeDx + headRx * 0.16f,
-            browY + rightBrowTilt + headRy * 0.02f,
+            rightBrowY + rightBrowTilt + headRy * 0.02f,
         )
     }
     drawPath(leftBrow, color = darkInk.copy(alpha = 0.78f), style = Stroke(width = strokeW * 0.85f, cap = StrokeCap.Round))
     drawPath(rightBrow, color = darkInk.copy(alpha = 0.78f), style = Stroke(width = strokeW * 0.85f, cap = StrokeCap.Round))
 
     // Eyes
-    when (mood) {
-        AvatarMood.HAPPY -> {
+    when {
+        mood == AvatarMood.HAPPY || motion.happyEyesOverride -> {
             for (side in listOf(-1f, 1f)) {
                 val ex = headCenter.x + side * eyeDx
                 drawArc(
@@ -1221,7 +1268,7 @@ private fun DrawScope.drawHumanExpression(
                 )
             }
         }
-        AvatarMood.FOCUSED -> {
+        mood == AvatarMood.FOCUSED -> {
             val visorLeft = headCenter.x - headRx * 0.78f
             val visorTop = eyeY - headRy * 0.13f
             val visorW = headRx * 1.56f
@@ -1258,19 +1305,21 @@ private fun DrawScope.drawHumanExpression(
                 strokeWidth = strokeW * 1.05f,
                 cap = StrokeCap.Round,
             )
-            val scanX = headCenter.x + (pulse - 0.5f) * headRx * 0.62f
+            val scanX = headCenter.x + (pulse - 0.5f) * headRx * 0.62f + motion.gazeOffsetX * headRx * 0.15f
             drawCircle(color = primary.copy(alpha = 0.45f), radius = headRx * 0.12f, center = Offset(scanX, eyeY))
             drawCircle(color = Color.White, radius = headRx * 0.055f, center = Offset(scanX, eyeY))
         }
         else -> {
-            val eyeH = (headRy * 0.21f) * blinkOpenness
+            val eyeH = (headRy * 0.21f) * blinkOpenness * motion.eyeScaleY.coerceIn(0.65f, 1.38f)
             val eyeW = headRx * 0.27f
-            val gazeX = when (mood) {
+            val baseGazeX = when (mood) {
                 AvatarMood.THINKING -> cos(Math.toRadians(orbitAngle.toDouble())).toFloat() * headRx * 0.05f
                 AvatarMood.CURIOUS -> headRx * 0.045f
                 else -> sway * headRx * 0.018f
             }
-            val gazeY = if (mood == AvatarMood.THINKING) -headRy * 0.015f else 0f
+            val baseGazeY = if (mood == AvatarMood.THINKING) -headRy * 0.015f else 0f
+            val gazeX = (baseGazeX + motion.gazeOffsetX * headRx * 0.055f).coerceIn(-headRx * 0.075f, headRx * 0.075f)
+            val gazeY = (baseGazeY + motion.gazeOffsetY * headRy * 0.045f).coerceIn(-headRy * 0.055f, headRy * 0.055f)
 
             for (side in listOf(-1f, 1f)) {
                 val ex = headCenter.x + side * eyeDx
@@ -1325,11 +1374,16 @@ private fun DrawScope.drawHumanExpression(
                             radius = (irisR * 0.28f).coerceAtLeast(0.8f),
                             center = Offset(irisCenter.x - irisR * 0.34f, irisCenter.y - irisR * 0.34f),
                         )
-                        // Micro secondary catchlight in high detail
-                        if (highDetail) {
+                        // Micro secondary catchlight in high detail or during reactive delight
+                        if (highDetail || motion.eyeSparkleAlpha > 0.15f) {
                             drawCircle(
-                                color = Color.White.copy(alpha = 0.75f),
-                                radius = (irisR * 0.13f).coerceAtLeast(0.6f),
+                                color = Color.White.copy(
+                                    alpha = maxOf(
+                                        if (highDetail) 0.75f else 0f,
+                                        motion.eyeSparkleAlpha * 0.95f,
+                                    ),
+                                ),
+                                radius = (irisR * (0.13f + 0.12f * motion.eyeSparkleAlpha)).coerceAtLeast(0.6f),
                                 center = Offset(irisCenter.x + irisR * 0.32f, irisCenter.y + irisR * 0.28f),
                             )
                         }
@@ -1388,10 +1442,51 @@ private fun DrawScope.drawHumanExpression(
         style = Stroke(width = strokeW * 0.65f, cap = StrokeCap.Round),
     )
 
-    // Mouth expression with subtle lip tint in high detail
+    // Mouth expression with reactive overrides + subtle lip tint in high detail
     val lipTint = lerp(Color(0xFFD6888A), primary, 0.14f).copy(alpha = 0.45f)
-    when (mood) {
-        AvatarMood.HAPPY -> {
+    when {
+        motion.smileBoost < -0.35f -> {
+            // Concerned upturned frown during error / concern reaction
+            drawArc(
+                color = darkInk.copy(alpha = 0.85f),
+                startAngle = 200f,
+                sweepAngle = 140f,
+                useCenter = false,
+                topLeft = Offset(headCenter.x - headRx * 0.19f, mouthY - headRy * 0.02f),
+                size = Size(headRx * 0.38f, headRy * 0.18f),
+                style = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round),
+            )
+        }
+        motion.mouthOpenness > 0.32f && motion.smileBoost > 0.35f -> {
+            // Radiant open joyful smile during celebration / delight
+            val smileW = headRx * (0.44f + 0.08f * motion.smileBoost)
+            val smileH = headRy * (0.14f + 0.15f * motion.mouthOpenness)
+            val smilePath = Path().apply {
+                moveTo(headCenter.x - smileW / 2f, mouthY - smileH * 0.15f)
+                quadraticTo(headCenter.x, mouthY - smileH * 0.02f, headCenter.x + smileW / 2f, mouthY - smileH * 0.15f)
+                quadraticTo(headCenter.x, mouthY + smileH * 1.15f, headCenter.x - smileW / 2f, mouthY - smileH * 0.15f)
+                close()
+            }
+            drawPath(smilePath, color = lerp(darkInk, Color(0xFF4A1826), 0.45f))
+            drawPath(smilePath, color = darkInk.copy(alpha = 0.85f), style = Stroke(width = strokeW * 0.75f))
+        }
+        motion.mouthOpenness > 0.25f && mood != AvatarMood.HAPPY -> {
+            // Expressive open mouth for curious reaction / active thinking speech pulse
+            val openRx = headRx * (0.10f + 0.05f * motion.mouthOpenness)
+            val openRy = headRy * (0.06f + 0.06f * motion.mouthOpenness)
+            drawOval(
+                color = lipTint,
+                topLeft = Offset(headCenter.x - openRx * 1.15f, mouthY - openRy * 1.15f),
+                size = Size(openRx * 2.3f, openRy * 2.3f),
+            )
+            drawOval(
+                color = darkInk.copy(alpha = 0.78f),
+                topLeft = Offset(headCenter.x - openRx, mouthY - openRy),
+                size = Size(openRx * 2f, openRy * 2f),
+                style = Stroke(width = strokeW * 0.85f),
+            )
+        }
+        mood == AvatarMood.HAPPY || motion.smileBoost > 0.35f -> {
             if (highDetail) {
                 drawArc(
                     color = lipTint,
@@ -1413,21 +1508,22 @@ private fun DrawScope.drawHumanExpression(
                 style = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round),
             )
         }
-        AvatarMood.CURIOUS, AvatarMood.SURPRISED -> {
+        mood == AvatarMood.CURIOUS || mood == AvatarMood.SURPRISED -> {
             val mouthRadius = if (mood == AvatarMood.SURPRISED) headRx * 0.125f else headRx * 0.095f
+            val mouthX = headCenter.x + if (mood == AvatarMood.SURPRISED) 0f else headRx * 0.04f
             drawCircle(
                 color = lipTint,
                 radius = mouthRadius,
-                center = Offset(headCenter.x + if (mood == AvatarMood.SURPRISED) 0f else headRx * 0.04f, mouthY),
+                center = Offset(mouthX, mouthY),
             )
             drawCircle(
                 color = darkInk.copy(alpha = 0.78f),
                 radius = mouthRadius * 0.84f,
-                center = Offset(headCenter.x + if (mood == AvatarMood.SURPRISED) 0f else headRx * 0.04f, mouthY),
+                center = Offset(mouthX, mouthY),
                 style = Stroke(width = strokeW * 0.85f),
             )
         }
-        AvatarMood.PROTECTIVE, AvatarMood.FOCUSED -> {
+        mood == AvatarMood.PROTECTIVE || mood == AvatarMood.FOCUSED -> {
             drawLine(
                 color = darkInk.copy(alpha = 0.82f),
                 start = Offset(headCenter.x - headRx * 0.18f, mouthY),
@@ -1436,7 +1532,7 @@ private fun DrawScope.drawHumanExpression(
                 cap = StrokeCap.Round,
             )
         }
-        AvatarMood.THINKING -> {
+        mood == AvatarMood.THINKING -> {
             drawLine(
                 color = darkInk.copy(alpha = 0.74f),
                 start = Offset(headCenter.x - headRx * 0.14f, mouthY + headRy * 0.02f),
@@ -1445,7 +1541,7 @@ private fun DrawScope.drawHumanExpression(
                 cap = StrokeCap.Round,
             )
         }
-        AvatarMood.CALM -> {
+        else -> {
             if (highDetail) {
                 drawArc(
                     color = lipTint,

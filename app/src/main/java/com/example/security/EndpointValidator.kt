@@ -178,6 +178,39 @@ object EndpointValidator {
      */
     fun validateMcpEndpoint(rawUrl: String): UrlValidationResult = validateLlmEndpoint(rawUrl)
 
+    private val SUPERMEMORY_TAG_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
+
+    /**
+     * Validates Supermemory REST API URLs. Strictly requires https://api.supermemory.ai.
+     */
+    fun validateSupermemoryApiUrl(rawUrl: String): UrlValidationResult {
+        val base = validateLlmEndpoint(rawUrl)
+        if (base !is UrlValidationResult.Valid) return base
+        val uri = URI(base.normalizedUrl)
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()
+        if (scheme != "https" || host != "api.supermemory.ai") {
+            return UrlValidationResult.Invalid("Supermemory requests must target https://api.supermemory.ai only.")
+        }
+        return base
+    }
+
+    /**
+     * Validates an optional Supermemory container tag / namespace (1–64 safe characters).
+     */
+    fun validateSupermemoryTag(rawTag: String): UrlValidationResult {
+        val trimmed = rawTag.trim()
+        if (trimmed.isEmpty()) {
+            return UrlValidationResult.Invalid("Supermemory container tag cannot be empty.")
+        }
+        if (!SUPERMEMORY_TAG_REGEX.matches(trimmed)) {
+            return UrlValidationResult.Invalid(
+                "Supermemory tag must be 1–64 letters, digits, '.', '_', or '-'."
+            )
+        }
+        return UrlValidationResult.Valid(normalizedUrl = trimmed, isLoopback = false)
+    }
+
     private val DISCORD_SNOWFLAKE_REGEX = Regex("^[0-9]{15,22}$")
 
     /**

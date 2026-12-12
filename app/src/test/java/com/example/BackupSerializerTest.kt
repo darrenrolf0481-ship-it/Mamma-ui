@@ -83,80 +83,95 @@ class BackupSerializerTest {
     }
 
     @Test
-    fun obsidianMarkdownExportBuildsJournalMemoryAndIndexFiles() {
-        val memories = listOf(
-            MemoryEntity(
-                id = "abcd1234-5678",
-                title = "Porch Light / Notes",
-                body = "Local memory body.",
-                tags = "home, family",
-                pinned = true,
-                createdAt = 1_700_000_000_000L,
-                updatedAt = 1_700_000_100_000L,
-            )
+    fun readStreamBoundedDecodesUtf8WithinLimit() {
+        val text = "Local-first backup payload — café 🚀\n".repeat(400)
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val decoded = SafBackupManager.readStreamBounded(
+            stream = ByteArrayInputStream(bytes),
+            maxBytes = bytes.size, // Exact boundary must succeed
         )
-        val journals = listOf(
-            JournalEntryEntity(
-                date = "2026-12-11",
-                title = "Staged Go-Live",
-                body = "Checked counts before moving.",
-                updatedAt = 1_700_000_200_000L,
-            )
-        )
-
-        val mdFiles = BackupSerializer.buildObsidianMarkdownFiles(
-            memories = memories,
-            journalEntries = journals,
-            exportedAtIso = "2026-12-11T00:50:00Z",
-        )
-
-        // 1 journal file + 1 memory note + 1 Memories Index.md
-        assertEquals(3, mdFiles.size)
-        val journalMd = mdFiles.first { it.folder == "Journals" }
-        assertEquals("Mama 2026-12-11.md", journalMd.fileName)
-        assertTrue(journalMd.content.contains("date: \"2026-12-11\""))
-        assertTrue(journalMd.content.contains("Checked counts before moving."))
-
-        val indexMd = mdFiles.first { it.fileName == "Memories Index.md" }
-        assertEquals("Memories", indexMd.folder)
-        assertTrue(indexMd.content.contains("- Memories: 1 (1 pinned)"))
-        assertTrue(indexMd.content.contains("- Journal days: 1"))
-
-        val memMd = mdFiles.first { it.folder == "Memories" && it.fileName != "Memories Index.md" }
-        assertTrue(memMd.fileName.endsWith("-abcd1234.md"))
-        assertTrue(memMd.content.contains("pinned: true"))
-        assertTrue(memMd.content.contains("Local memory body."))
+        assertEquals(text, decoded)
     }
 
     @Test
-    fun boundedStreamReadDecodesWithinLimitAndFailsFastAboveLimit() {
-        val validText = """{"schemaVersion":1,"memories":[],"journalEntries":[]}"""
-        val decoded = SafBackupManager.readStreamBounded(
-            ByteArrayInputStream(validText.toByteArray(Charsets.UTF_8)),
-            maxBytes = 1024,
-        )
-        assertEquals(validText, decoded)
-
-        var bytesConsumed = 0
+    fun readStreamBoundedFailsImmediatelyWithoutReadingPastMaxBytesPlusOne() {
+        val maxBytes = 10_000
+        var totalBytesRead = 0
         val infiniteStream = object : InputStream() {
             override fun read(): Int {
-                bytesConsumed++
+                totalBytesRead++
                 return 'x'.code
             }
 
             override fun read(b: ByteArray, off: Int, len: Int): Int {
-                for (i in 0 until len) b[off + i] = 'x'.code.toByte()
-                bytesConsumed += len
+                b.fill('x'.code.toByte(), off, off + len)
+                totalBytesRead += len
                 return len
             }
         }
 
         try {
-            SafBackupManager.readStreamBounded(infiniteStream, maxBytes = 64)
-            fail("Expected BackupTooLargeException for oversized stream")
+            SafBackupManager.readStreamBounded(stream = infiniteStream, maxBytes = maxBytes)
+            fail("Expected BackupTooLargeException when stream exceeds maxBytes")
         } catch (e: BackupTooLargeException) {
             assertEquals(SafBackupManager.SIZE_LIMIT_ERROR_MESSAGE, e.message)
-            assertTrue("Expected fast stop at <= 65 bytes, read $bytesConsumed", bytesConsumed <= 65)
+            assertTrue(
+                "Read $totalBytesRead bytes, expected at most ${maxBytes + 1}",
+                totalBytesRead <= maxBytes + 1,
+            )
+            assertEquals(maxBytes + 1, totalBytesRead)
         }
     }
+
+    @Test
+    fun obsidianMarkdownExportBuildsJournalMemoryAndIndexFiles() {
+        val memories = listOf(
+            MemoryEntity(
+                id = "mem-abcd1234",
+                title = "Morning: Focus / Checklist",
+                body = "Drink water and review top 3 priorities.",
+                tags = "routine, adhd",
+                pinned = true,
+                createdAt = 1_700_000_000_000L,
+                updatedAt = 1_700_000_100_000L,
+            ),
+        )
+        val journals = listOf(
+            JournalEntryEntity(
+                date = "2026-12-11",
+                title = "Steady progress",
+                body = "Wrapped up Obsidian Markdown mirror.",
+                updatedAt = 1_700_000_400_000L,
+            ),
+        )
+
+        val files = BackupSerializer.buildObsidianMarkdownFiles(
+            memories = memories,
+            journalEntries = journals,
+            exportedAtIso = "2026-12-11T12:00:00Z",
+        )
+
+        assertEquals(3, files.size)
+
+        val journalFile = files.first { it.folder == "Journals" }
+        assertEquals("Mama 2026-12-11.md", journalFile.fileName)
+        assertTrue(journalFile.content.contains("date: \"2026-12-11\""))
+        assertTrue(journalFile.content.contains("# Steady progress"))
+        assertTrue(journalFile.content.contains("Wrapped up Obsidian Markdown mirror."))
+
+        val indexFile = files.first { it.folder == "Memories" && it.fileName == "Memories Index.md" }
+        assertTrue(indexFile.content.contains("# Memories Index"))
+        assertTrue(indexFile.content.contains("Memories: 1 (1 pinned)"))
+        assertTrue(indexFile.content.contains("Journal days: 1"))
+
+        val memoryFile = files.first { it.folder == "Memories" && it.fileName != "Memories Index.md" }
+        assertTrue(memoryFile.fileName.endsWith("-mem-abcd.md"))
+        assertTrue(memoryFile.content.startsWith("---"))
+        assertTrue(memoryFile.content.contains("id: \"mem-abcd1234\""))
+        assertTrue(memoryFile.content.contains("pinned: true"))
+        assertTrue(memoryFile.content.contains("  - \"routine\""))
+        assertTrue(memoryFile.content.contains("  - \"adhd\""))
+        assertTrue(memoryFile.content.contains("Drink water and review top 3 priorities."))
+    }
 }
+

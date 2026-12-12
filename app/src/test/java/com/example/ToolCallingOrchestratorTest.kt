@@ -30,6 +30,8 @@ class ToolCallingOrchestratorTest {
         var githubGetCalls = 0
         var mcpListCalls = 0
         var mcpCallCount = 0
+        var supermemorySearchCalls = 0
+        var supermemoryAddCalls = 0
         var discoveredMcpTools: List<McpDiscoveredTool> = emptyList()
 
         override suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean) {
@@ -103,6 +105,25 @@ class ToolCallingOrchestratorTest {
         ): Result<String> {
             mcpCallCount++
             return Result.success("MCP result for $toolName")
+        }
+
+        override suspend fun supermemorySearch(
+            query: String,
+            apiKey: String,
+            containerTag: String,
+            limit: Int,
+        ): Result<String> {
+            supermemorySearchCalls++
+            return Result.success("[1] Found in $containerTag")
+        }
+
+        override suspend fun supermemoryAdd(
+            content: String,
+            apiKey: String,
+            containerTag: String,
+        ): Result<String> {
+            supermemoryAddCalls++
+            return Result.success("Saved to Supermemory tag '$containerTag'.")
         }
     }
 
@@ -185,6 +206,8 @@ class ToolCallingOrchestratorTest {
             githubPat = "ghp_unused_token_123456",
             mcpEnabled = false,
             mcpServerUrl = "https://mcp.example.com/rpc",
+            supermemoryEnabled = false,
+            supermemoryApiKey = "sm_unused_key_123456",
             sensorStatusEnabled = false,
             sensorLocationEnabled = false,
             sensorSpeechEnabled = false,
@@ -225,7 +248,7 @@ class ToolCallingOrchestratorTest {
                                 OpenAiToolCall("c3", function = OpenAiToolCallFunction("device_status", "{}")),
                                 OpenAiToolCall("c4", function = OpenAiToolCallFunction("coarse_location", "{}")),
                                 OpenAiToolCall("c5", function = OpenAiToolCallFunction("camera_snapshot", "{}")),
-                                OpenAiToolCall("c6", function = OpenAiToolCallFunction("mcp_secret", "{}")),
+                                OpenAiToolCall("c6", function = OpenAiToolCallFunction("supermemory_search", """{"query":"notes"}""")),
                             ),
                         )
                     )
@@ -258,9 +281,11 @@ class ToolCallingOrchestratorTest {
         assertEquals(0, env.speakCalls)
         assertEquals(0, env.mcpListCalls)
         assertEquals(0, env.mcpCallCount)
+        assertEquals(0, env.supermemorySearchCalls)
+        assertEquals(0, env.supermemoryAddCalls)
         assertTrue(env.diagnostics.contains(DiagnosticAction.PERPLEXITY_SEARCH to false))
         assertTrue(env.diagnostics.contains(DiagnosticAction.GITHUB_READ to false))
-        assertTrue(env.diagnostics.contains(DiagnosticAction.MCP_CALL to false))
+        assertTrue(env.diagnostics.contains(DiagnosticAction.SUPERMEMORY_CALL to false))
         assertTrue(env.diagnostics.contains(DiagnosticAction.TOOL_CALL to false))
     }
 
@@ -288,6 +313,9 @@ class ToolCallingOrchestratorTest {
             githubDefaultRepo = "octocat/hello-world",
             mcpEnabled = true,
             mcpServerUrl = "http://127.0.0.1:8765/mcp",
+            supermemoryEnabled = true,
+            supermemoryApiKey = "sm_valid_key_123456",
+            supermemoryContainerTag = "adhd-cloud",
             sensorStatusEnabled = true,
             sensorLocationEnabled = true,
             sensorSpeechEnabled = true,
@@ -314,6 +342,8 @@ class ToolCallingOrchestratorTest {
                                 OpenAiToolCall("t1", function = OpenAiToolCallFunction("web_search", """{"query":"kotlin"}""")),
                                 OpenAiToolCall("t2", function = OpenAiToolCallFunction("github_get_file", """{"path":"README.md"}""")),
                                 OpenAiToolCall("t3", function = OpenAiToolCallFunction("mcp_weather_lookup", """{"city":"SF"}""")),
+                                OpenAiToolCall("t4", function = OpenAiToolCallFunction("supermemory_search", """{"query":"roadmap"}""")),
+                                OpenAiToolCall("t5", function = OpenAiToolCallFunction("supermemory_add", """{"content":"Remember sprint review"}""")),
                             ),
                         )
                     )
@@ -326,7 +356,7 @@ class ToolCallingOrchestratorTest {
         val orchestrator = ToolCallingOrchestrator(gateway = gateway, env = env)
         val result = orchestrator.runConversation(
             settings = enabledSettings,
-            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Check web, repo, and weather")),
+            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Check web, repo, weather, and supermemory")),
         )
 
         assertTrue(result.isSuccess)
@@ -337,6 +367,8 @@ class ToolCallingOrchestratorTest {
         assertTrue("coarse_location" in offeredToolNames)
         assertTrue("speak_text" in offeredToolNames)
         assertTrue("mcp_weather_lookup" in offeredToolNames)
+        assertTrue("supermemory_search" in offeredToolNames)
+        assertTrue("supermemory_add" in offeredToolNames)
         // Camera is strictly user-button-triggered only — never offered to model
         assertFalse(offeredToolNames.any { it.contains("camera", ignoreCase = true) })
 
@@ -344,16 +376,19 @@ class ToolCallingOrchestratorTest {
         assertEquals(1, env.githubGetCalls)
         assertEquals(1, env.mcpListCalls)
         assertEquals(1, env.mcpCallCount)
+        assertEquals(1, env.supermemorySearchCalls)
+        assertEquals(1, env.supermemoryAddCalls)
         assertTrue(env.diagnostics.contains(DiagnosticAction.PERPLEXITY_SEARCH to true))
         assertTrue(env.diagnostics.contains(DiagnosticAction.GITHUB_READ to true))
         assertTrue(env.diagnostics.contains(DiagnosticAction.MCP_CALL to true))
+        assertTrue(env.diagnostics.contains(DiagnosticAction.SUPERMEMORY_CALL to true))
         assertTrue(env.diagnostics.contains(DiagnosticAction.TOOL_CALL to true))
     }
 
     @Test
     fun memoryAndJournalTogglesOffExcludeAndRejectLocalTools() = runTest {
         val env = RecordingEnv()
-        val offSettings = AppSettings(
+        val settings = AppSettings(
             llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
             llmModelId = "test/model",
             llmApiKey = "sk-test-12345678",
@@ -362,7 +397,7 @@ class ToolCallingOrchestratorTest {
         )
 
         var offeredToolNames = emptySet<String>()
-        val toolReplies = mutableListOf<OpenAiChatMessage>()
+        val observedToolMessages = mutableListOf<OpenAiChatMessage>()
         val gateway = object : ChatCompletionGateway {
             private var turn = 0
             override suspend fun sendChatCompletionTurn(
@@ -373,36 +408,41 @@ class ToolCallingOrchestratorTest {
                 tools: List<OpenAiToolDefinition>,
                 attachedImageJpeg: ByteArray?,
             ): Result<LlmTurnResponse> {
-                return if (turn++ == 0) {
+                if (turn++ == 0) {
                     offeredToolNames = tools.map { it.function.name }.toSet()
-                    Result.success(
+                    return Result.success(
                         LlmTurnResponse(
                             content = null,
                             toolCalls = listOf(
-                                OpenAiToolCall("m1", function = OpenAiToolCallFunction("memory_search", """{"query":"test"}""")),
-                                OpenAiToolCall("j1", function = OpenAiToolCallFunction("journal_read", "{}")),
+                                OpenAiToolCall("m1", function = OpenAiToolCallFunction(ToolCallingOrchestrator.TOOL_MEMORY_SEARCH, """{"query":"routine"}""")),
+                                OpenAiToolCall("m2", function = OpenAiToolCallFunction(ToolCallingOrchestrator.TOOL_MEMORY_SAVE, """{"title":"t","body":"b"}""")),
+                                OpenAiToolCall("j1", function = OpenAiToolCallFunction(ToolCallingOrchestrator.TOOL_JOURNAL_READ, """{}""")),
+                                OpenAiToolCall("j2", function = OpenAiToolCallFunction(ToolCallingOrchestrator.TOOL_JOURNAL_WRITE, """{"title":"t","body":"b"}""")),
                             ),
                         )
                     )
-                } else {
-                    toolReplies += messages.filter { it.role == "tool" }
-                    Result.success(LlmTurnResponse(content = "Understood, memory and journal are off."))
                 }
+                observedToolMessages += messages.filter { it.role == "tool" }
+                return Result.success(LlmTurnResponse(content = "Local memory and journal tools are off."))
             }
         }
 
         val orchestrator = ToolCallingOrchestrator(gateway = gateway, env = env)
         val result = orchestrator.runConversation(
-            settings = offSettings,
-            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Check vault")),
+            settings = settings,
+            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Check notes")),
         )
 
         assertTrue(result.isSuccess)
         assertTrue(offeredToolNames.isEmpty())
-        assertEquals(0, env.memorySearchCalls)
-        assertEquals(2, toolReplies.size)
-        toolReplies.forEach { reply ->
-            assertTrue(reply.content.orEmpty().contains("disabled or unavailable", ignoreCase = true))
+        assertEquals(4, observedToolMessages.size)
+        observedToolMessages.forEach { toolMsg ->
+            assertTrue(
+                "Expected disabled error for ${toolMsg.name}, got ${toolMsg.content}",
+                toolMsg.content.orEmpty().contains("disabled", ignoreCase = true),
+            )
         }
+        assertEquals(0, env.memorySearchCalls)
     }
 }
+

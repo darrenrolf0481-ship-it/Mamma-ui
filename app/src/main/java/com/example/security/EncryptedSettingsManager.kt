@@ -42,6 +42,9 @@ data class AppSettings(
     val mcpEnabled: Boolean = false,
     val mcpServerUrl: String = "",
     val mcpBearerToken: String = "",
+    val supermemoryEnabled: Boolean = false,
+    val supermemoryApiKey: String = "",
+    val supermemoryContainerTag: String = DEFAULT_SUPERMEMORY_CONTAINER_TAG,
     val discordEnabled: Boolean = false,
     val discordBotToken: String = "",
     val discordOwnerUserId: String = "",
@@ -60,6 +63,7 @@ data class AppSettings(
             perplexityApiKey.isNotBlank() ||
             githubPat.isNotBlank() ||
             mcpBearerToken.isNotBlank() ||
+            supermemoryApiKey.isNotBlank() ||
             discordBotToken.isNotBlank()
 
     companion object {
@@ -70,6 +74,8 @@ data class AppSettings(
         const val DEFAULT_PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/chat/completions"
         const val DEFAULT_PERPLEXITY_MODEL = "sonar"
         const val GITHUB_API_BASE_URL = "https://api.github.com"
+        const val SUPERMEMORY_API_BASE_URL = "https://api.supermemory.ai"
+        const val DEFAULT_SUPERMEMORY_CONTAINER_TAG = "adhd"
         const val DISCORD_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
         const val DISCORD_API_BASE_URL = "https://discord.com/api/v10"
         const val DEFAULT_MAX_CONTEXT_MEMORIES = 8
@@ -189,6 +195,12 @@ class EncryptedSettingsManager(
             putBoolean(KEY_MCP_ENABLED, updated.mcpEnabled)
             putString(KEY_MCP_SERVER_URL, updated.mcpServerUrl.trim())
             putString(KEY_MCP_BEARER_TOKEN, updated.mcpBearerToken.trim())
+            putBoolean(KEY_SUPERMEMORY_ENABLED, updated.supermemoryEnabled)
+            putString(KEY_SUPERMEMORY_API_KEY, updated.supermemoryApiKey.trim())
+            putString(
+                KEY_SUPERMEMORY_CONTAINER_TAG,
+                updated.supermemoryContainerTag.trim().ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG },
+            )
             putBoolean(KEY_DISCORD_ENABLED, updated.discordEnabled)
             putString(KEY_DISCORD_BOT_TOKEN, updated.discordBotToken.trim())
             putString(KEY_DISCORD_OWNER_USER_ID, updated.discordOwnerUserId.trim())
@@ -212,8 +224,8 @@ class EncryptedSettingsManager(
 
     /**
      * Erases all stored secret tokens/keys (LLM API key, loopback token, Perplexity API key,
-     * GitHub PAT, MCP Bearer token, and Discord Bot Token) from encrypted storage while preserving
-     * non-secret preferences.
+     * GitHub PAT, MCP Bearer token, Supermemory API key, and Discord Bot Token) from encrypted
+     * storage while preserving non-secret preferences.
      */
     fun clearSecrets() {
         backend.editAll {
@@ -222,6 +234,7 @@ class EncryptedSettingsManager(
             remove(KEY_PERPLEXITY_API_KEY)
             remove(KEY_GITHUB_PAT)
             remove(KEY_MCP_BEARER_TOKEN)
+            remove(KEY_SUPERMEMORY_API_KEY)
             remove(KEY_DISCORD_BOT_TOKEN)
         }
         _settings.value = readSettings()
@@ -263,6 +276,12 @@ class EncryptedSettingsManager(
         mcpEnabled = backend.getBoolean(KEY_MCP_ENABLED, false),
         mcpServerUrl = backend.getString(KEY_MCP_SERVER_URL, ""),
         mcpBearerToken = backend.getString(KEY_MCP_BEARER_TOKEN, ""),
+        supermemoryEnabled = backend.getBoolean(KEY_SUPERMEMORY_ENABLED, false),
+        supermemoryApiKey = backend.getString(KEY_SUPERMEMORY_API_KEY, ""),
+        supermemoryContainerTag = backend.getString(
+            KEY_SUPERMEMORY_CONTAINER_TAG,
+            AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG,
+        ).ifBlank { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG },
         discordEnabled = backend.getBoolean(KEY_DISCORD_ENABLED, false),
         discordBotToken = backend.getString(KEY_DISCORD_BOT_TOKEN, ""),
         discordOwnerUserId = backend.getString(KEY_DISCORD_OWNER_USER_ID, ""),
@@ -321,6 +340,9 @@ class EncryptedSettingsManager(
         private const val KEY_MCP_ENABLED = "mcp_enabled"
         private const val KEY_MCP_SERVER_URL = "mcp_server_url"
         private const val KEY_MCP_BEARER_TOKEN = "mcp_bearer_token"
+        private const val KEY_SUPERMEMORY_ENABLED = "supermemory_enabled"
+        private const val KEY_SUPERMEMORY_API_KEY = "supermemory_api_key"
+        private const val KEY_SUPERMEMORY_CONTAINER_TAG = "supermemory_container_tag"
         private const val KEY_DISCORD_ENABLED = "discord_enabled"
         private const val KEY_DISCORD_BOT_TOKEN = "discord_bot_token"
         private const val KEY_DISCORD_OWNER_USER_ID = "discord_owner_user_id"

@@ -14,14 +14,20 @@ class ModelFallbackRouterTest {
     @Test
     fun buildsOrderedDeduplicatedChainWithPrimaryFirst() {
         val chain = ModelFallbackRouter.buildCandidateChain(
-            primaryModel = "meta/muse-ember-1.1:free",
-            fallbackModelsRaw = "meta/muse-ember\nmeta/muse-ember-1.1:free, particle-ai/particle-1:free\n\n",
+            primaryModel = "  meta/muse-ember-1.1:free ",
+            fallbackModelsRaw = """
+                meta/muse-ember-1.1:free
+                meta/muse-ember
+                particle-ai/particle-1:free, meta/muse-ember; nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+            """.trimIndent(),
         )
+
         assertEquals(
             listOf(
                 "meta/muse-ember-1.1:free",
                 "meta/muse-ember",
                 "particle-ai/particle-1:free",
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
             ),
             chain,
         )
@@ -29,44 +35,51 @@ class ModelFallbackRouterTest {
 
     @Test
     fun failsOverOn402And429And503AndTransientIoError() = runTest {
-        val tried = mutableListOf<String>()
-        val candidates = listOf("m1", "m2", "m3", "m4", "m5")
+        val candidates = listOf("model-a", "model-b", "model-c", "model-d", "model-e")
+        val attempted = mutableListOf<String>()
 
-        val result = ModelFallbackRouter.executeWithFallback(candidates) { model ->
-            tried += model
-            when (model) {
-                "m1" -> Result.failure(LlmHttpException(429, "Rate limited"))
-                "m2" -> Result.failure(LlmHttpException(402, "Out of credits"))
-                "m3" -> Result.failure(LlmHttpException(503, "Provider unavailable"))
-                "m4" -> Result.failure(IOException("Timeout"))
-                else -> Result.success("Reply from $model")
+        val result = ModelFallbackRouter.executeWithFallback(candidates) { modelId ->
+            attempted += modelId
+            when (modelId) {
+                "model-a" -> Result.failure(LlmHttpException(402, "Insufficient credits"))
+                "model-b" -> Result.failure(LlmHttpException(429, "Rate limited"))
+                "model-c" -> Result.failure(LlmHttpException(503, "Provider unavailable"))
+                "model-d" -> Result.failure(IOException("Socket timeout"))
+                else -> Result.success("Recovered on $modelId")
             }
         }
 
         assertTrue(result.isSuccess)
-        assertEquals("Reply from m5", result.getOrThrow())
-        assertEquals(candidates, tried)
+        assertEquals("Recovered on model-e", result.getOrThrow())
+        assertEquals(candidates, attempted)
     }
 
     @Test
     fun stopsImmediatelyOn401Or403AuthErrorWithoutRetryingFallbacks() = runTest {
-        val tried = mutableListOf<String>()
-        val result = ModelFallbackRouter.executeWithFallback(listOf("m1", "m2", "m3")) { model ->
-            tried += model
-            Result.failure<String>(LlmHttpException(401, "Invalid API key"))
+        val attempted401 = mutableListOf<String>()
+        val result401 = ModelFallbackRouter.executeWithFallback(listOf("m1", "m2", "m3")) { modelId ->
+            attempted401 += modelId
+            Result.failure<String>(LlmHttpException(401, "Unauthorized"))
         }
+        assertTrue(result401.isFailure)
+        assertEquals(listOf("m1"), attempted401)
 
-        assertTrue(result.isFailure)
-        assertEquals(listOf("m1"), tried)
-        assertFalse(ModelFallbackRouter.isRetryableFailure(LlmHttpException(403, "Forbidden")))
+        val attempted403 = mutableListOf<String>()
+        val result403 = ModelFallbackRouter.executeWithFallback(listOf("m1", "m2", "m3")) { modelId ->
+            attempted403 += modelId
+            Result.failure<String>(LlmHttpException(403, "Forbidden"))
+        }
+        assertTrue(result403.isFailure)
+        assertEquals(listOf("m1"), attempted403)
     }
 
     @Test
     fun mamaLineageChainStaysInMetaMuseFamilyAndSharesNoGemmaModels() {
         val chain = ModelFallbackRouter.buildCandidateChain(
-            ModelFallbackRouter.DEFAULT_PRIMARY_MODEL,
-            ModelFallbackRouter.DEFAULT_FALLBACK_MODELS_TEXT,
+            primaryModel = ModelFallbackRouter.DEFAULT_PRIMARY_MODEL,
+            fallbackModelsRaw = ModelFallbackRouter.DEFAULT_FALLBACK_MODELS_TEXT,
         )
+
         assertEquals("meta/muse-ember-1.1:free", chain.first())
         assertEquals(5, chain.size)
         assertFalse(chain.any { it.contains("gemma", ignoreCase = true) })

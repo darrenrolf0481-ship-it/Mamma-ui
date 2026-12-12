@@ -28,6 +28,7 @@ import com.example.tools.GitHubReadClient
 import com.example.tools.McpDiscoveredTool
 import com.example.tools.McpHttpClient
 import com.example.tools.PerplexityClient
+import com.example.tools.SupermemoryClient
 import com.example.tools.ToolCallingOrchestrator
 import com.example.tools.ToolExecutionEnvironment
 import kotlinx.coroutines.flow.Flow
@@ -43,6 +44,7 @@ class CompanionRepository(
     private val perplexityClient: PerplexityClient = PerplexityClient(),
     private val githubReadClient: GitHubReadClient = GitHubReadClient(),
     private val mcpHttpClient: McpHttpClient = McpHttpClient(),
+    private val supermemoryClient: SupermemoryClient = SupermemoryClient(),
 ) {
     val chatMessages: Flow<List<ChatMessageEntity>> = database.chatMessageDao().observeAll()
     val memories: Flow<List<MemoryEntity>> = database.memoryDao().observeAll()
@@ -356,6 +358,13 @@ class CompanionRepository(
                 return Result.failure(IllegalArgumentException("Enter an HTTPS or 127.0.0.1 MCP server URL before enabling MCP."))
             }
         }
+        if (updated.supermemoryContainerTag.isNotBlank()) {
+            val tagCheck = EndpointValidator.validateSupermemoryTag(updated.supermemoryContainerTag)
+            if (tagCheck !is UrlValidationResult.Valid) {
+                recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+                return Result.failure(IllegalArgumentException((tagCheck as UrlValidationResult.Invalid).reason))
+            }
+        }
         if (updated.discordOwnerUserId.isNotBlank() &&
             !EndpointValidator.isValidDiscordSnowflake(updated.discordOwnerUserId)
         ) {
@@ -545,6 +554,28 @@ class CompanionRepository(
             bearerToken = bearerToken,
             toolName = toolName,
             arguments = arguments,
+        )
+
+        override suspend fun supermemorySearch(
+            query: String,
+            apiKey: String,
+            containerTag: String,
+            limit: Int,
+        ): Result<String> = supermemoryClient.searchMemories(
+            query = query,
+            apiKey = apiKey,
+            containerTag = containerTag,
+            limit = limit,
+        )
+
+        override suspend fun supermemoryAdd(
+            content: String,
+            apiKey: String,
+            containerTag: String,
+        ): Result<String> = supermemoryClient.addMemory(
+            content = content,
+            apiKey = apiKey,
+            containerTag = containerTag,
         )
     }
 

@@ -77,13 +77,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.avatar.AvatarReactionEvent
+import com.example.avatar.AvatarReactionType
 import com.example.avatar.AvatarState
 import com.example.data.local.ChatMessageEntity
 import com.example.security.AppSettings
 import com.example.sensors.SensorPolicy
 import com.example.ui.SensorRuntimeState
 import com.example.ui.VaultCounts
-import com.example.ui.components.AvatarCustomizerDialog
+import com.example.ui.components.AvatarSettingsSheet
 import com.example.ui.components.CompanionAvatar
 import com.example.ui.components.GlowingStatusPill
 import com.example.ui.components.SignalWaveBackdrop
@@ -95,7 +97,6 @@ import com.example.ui.theme.ComposerFocusBorder
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldOk
 import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.IndigoSecondary
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.SystemAvatarBg
 import com.example.ui.theme.SystemAvatarTint
@@ -115,6 +116,8 @@ fun ChatScreen(
     counts: VaultCounts,
     sensorState: SensorRuntimeState,
     isSending: Boolean,
+    avatarReaction: AvatarReactionEvent = AvatarReactionEvent(),
+    onPromptDraftChanged: (String) -> Unit = {},
     onSend: (String) -> Unit,
     onClearChat: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -124,6 +127,7 @@ fun ChatScreen(
     onTriggerCamera: (LifecycleOwner, Boolean) -> Unit,
     onDiscardCameraSnapshot: () -> Unit,
     onUpdateAvatar: (AvatarState) -> Unit,
+    onAskAiToCustomizeAvatar: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -180,6 +184,7 @@ fun ChatScreen(
                             state = avatarState,
                             size = 44.dp,
                             isThinking = isSending,
+                            reaction = avatarReaction,
                         )
                     }
 
@@ -193,21 +198,22 @@ fun ChatScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            val isReactionAlert = avatarReaction.type == AvatarReactionType.CONCERN_SHAKE
+                            val isReactionLive = avatarReaction.type != AvatarReactionType.IDLE
+                            val pillAccent = when {
+                                isReactionAlert -> MaterialTheme.colorScheme.error
+                                isSending || isReactionLive -> CyanPrimary
+                                settings.isLlmReady -> EmeraldOk
+                                else -> MaterialTheme.colorScheme.tertiary
+                            }
                             GlowingStatusPill(
-                                label = if (isSending) {
-                                    "THINKING"
-                                } else if (settings.isLlmReady) {
-                                    "${avatarState.mood.label.uppercase()}${if (avatarState.aiControlEnabled) " • AI" else ""}"
-                                } else {
-                                    "SETUP NEEDED"
+                                label = when {
+                                    isSending -> "THINKING"
+                                    isReactionLive -> (avatarReaction.badgeText ?: avatarReaction.type.label).uppercase()
+                                    settings.isLlmReady -> "${avatarState.mood.label.uppercase()}${if (avatarState.aiControlEnabled) " • AI" else ""}"
+                                    else -> "SETUP NEEDED"
                                 },
-                                accentColor = if (isSending) {
-                                    CyanPrimary
-                                } else if (settings.isLlmReady) {
-                                    EmeraldOk
-                                } else {
-                                    MaterialTheme.colorScheme.tertiary
-                                },
+                                accentColor = pillAccent,
                             )
                         }
                         Text(
@@ -300,6 +306,7 @@ fun ChatScreen(
                         state = avatarState,
                         size = 148.dp,
                         isThinking = isSending,
+                        reaction = avatarReaction,
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable(role = Role.Button) { showAvatarStudio = true },
@@ -341,6 +348,7 @@ fun ChatScreen(
                             state = avatarState,
                             size = 112.dp,
                             isThinking = isSending,
+                            reaction = avatarReaction,
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button) { showAvatarStudio = true }
@@ -567,7 +575,10 @@ fun ChatScreen(
         ) {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = {
+                    draft = it
+                    onPromptDraftChanged(it)
+                },
                 placeholder = {
                     Text(
                         text = stringResource(R.string.chat_input_placeholder),
@@ -592,6 +603,7 @@ fun ChatScreen(
                     val textToSend = draft.trim()
                     if (textToSend.isNotEmpty() || sensorState.pendingCameraSnapshot != null) {
                         draft = ""
+                        onPromptDraftChanged("")
                         onSend(textToSend)
                     }
                 },
@@ -639,12 +651,17 @@ fun ChatScreen(
         )
     }
     if (showAvatarStudio) {
-        AvatarCustomizerDialog(
+        AvatarSettingsSheet(
             initialState = avatarState,
+            isLlmReady = settings.isLlmReady,
             onDismiss = { showAvatarStudio = false },
             onSave = { updated ->
                 onUpdateAvatar(updated)
                 showAvatarStudio = false
+            },
+            onAskAiToCustomize = {
+                showAvatarStudio = false
+                onAskAiToCustomizeAvatar()
             },
         )
     }

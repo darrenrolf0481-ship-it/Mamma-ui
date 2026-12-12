@@ -68,7 +68,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import com.example.R
+import com.example.avatar.AvatarReactionEvent
+import com.example.avatar.AvatarState
 import com.example.data.local.DiagnosticLogEntity
 import com.example.discord.DiscordConnectionState
 import com.example.security.AppSettings
@@ -78,6 +85,8 @@ import com.example.security.UrlValidationResult
 import com.example.sensors.SensorPolicy
 import com.example.ui.SensorRuntimeState
 import com.example.ui.VaultCounts
+import com.example.ui.components.AvatarSettingsSheet
+import com.example.ui.components.CompanionAvatar
 import com.example.ui.components.DiscordSettingsCard
 import com.example.ui.components.StabilityAccentBar
 import com.example.ui.components.ToolsSettingsCard
@@ -107,6 +116,9 @@ fun SettingsStatusScreen(
     onTriggerCamera: (LifecycleOwner, Boolean) -> Unit,
     onDiscardCameraSnapshot: () -> Unit,
     onPermissionDenied: (String) -> Unit,
+    avatarReaction: AvatarReactionEvent = AvatarReactionEvent(),
+    onUpdateAvatar: (AvatarState) -> Unit = {},
+    onAskAiToCustomizeAvatar: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -120,6 +132,7 @@ fun SettingsStatusScreen(
     var includeMemoryContext by rememberSaveable { mutableStateOf(settings.includeMemoryContext) }
     var includeJournalContext by rememberSaveable { mutableStateOf(settings.includeJournalContext) }
     var showClearSecretsDialog by rememberSaveable { mutableStateOf(false) }
+    var showAvatarSheet by rememberSaveable { mutableStateOf(false) }
 
     var speechDraft by rememberSaveable { mutableStateOf("") }
     var useFrontCamera by rememberSaveable { mutableStateOf(false) }
@@ -258,6 +271,124 @@ fun SettingsStatusScreen(
                             value = counts.totalJournals.toString(),
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                }
+            }
+        }
+
+        // Interactive ADHD Avatar & AI Style Card
+        item(key = "avatar_settings_card") {
+            val avatar = settings.avatar
+            val avatarAccent = Color(avatar.palette.primaryHex)
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, avatarAccent.copy(alpha = 0.42f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.72f))
+                                .clickable(role = Role.Button) { showAvatarSheet = true }
+                                .testTag("settings_avatar_preview_button"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CompanionAvatar(
+                                state = avatar,
+                                size = 56.dp,
+                                reaction = avatarReaction,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = avatarAccent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_avatar_section),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = avatarAccent,
+                                )
+                            }
+                            Text(
+                                text = "${avatar.form.label} • ${avatar.palette.label} • ${avatar.mood.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_avatar_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = stringResource(R.string.avatar_ai_control_label),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (avatar.aiControlEnabled) {
+                                    "AI can dynamically shift body style, colors & mood"
+                                } else {
+                                    "Manual lock — only you can change avatar style"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = avatar.aiControlEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateAvatar(avatar.copy(aiControlEnabled = enabled))
+                            },
+                            modifier = Modifier.testTag("settings_avatar_ai_control_switch"),
+                        )
+                    }
+
+                    Button(
+                        onClick = { showAvatarSheet = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_open_avatar_sheet_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.settings_avatar_open_sheet))
                     }
                 }
             }
@@ -895,6 +1026,22 @@ fun SettingsStatusScreen(
                 TextButton(onClick = { showClearSecretsDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
+            },
+        )
+    }
+
+    if (showAvatarSheet) {
+        AvatarSettingsSheet(
+            initialState = settings.avatar,
+            isLlmReady = settings.isLlmReady,
+            onDismiss = { showAvatarSheet = false },
+            onSave = { updated ->
+                onUpdateAvatar(updated)
+                showAvatarSheet = false
+            },
+            onAskAiToCustomize = {
+                showAvatarSheet = false
+                onAskAiToCustomizeAvatar()
             },
         )
     }

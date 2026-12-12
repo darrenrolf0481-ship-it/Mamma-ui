@@ -13,7 +13,11 @@ import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
+import com.example.avatar.AvatarReactionAnalyzer
+import com.example.avatar.AvatarReactionEvent
+import com.example.avatar.AvatarReactionType
 import com.example.avatar.AvatarState
+import com.example.avatar.TaskCompletionKind
 import com.example.discord.DiscordBridgeService
 import com.example.discord.DiscordBridgeStateHolder
 import com.example.discord.DiscordConnectionState
@@ -23,6 +27,8 @@ import com.example.sensors.CameraSnapshotResult
 import com.example.sensors.CoarseLocationSnapshot
 import com.example.sensors.DeviceStatusSnapshot
 import com.example.sensors.PhoneSensorsManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -115,6 +121,13 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     private val _lastSafSummary = MutableStateFlow<SafTransferSummary?>(null)
     val lastSafSummary: StateFlow<SafTransferSummary?> = _lastSafSummary.asStateFlow()
 
+    private val _avatarReaction = MutableStateFlow(AvatarReactionEvent())
+    val avatarReaction: StateFlow<AvatarReactionEvent> = _avatarReaction.asStateFlow()
+
+    private var reactionSequence: Long = 0L
+    private var reactionResetJob: Job? = null
+    private var isUserDrafting: Boolean = false
+
     fun selectTab(tab: CompanionTab) {
         _selectedTab.value = tab
     }
@@ -127,9 +140,64 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         _notice.value = BannerNotice(title = title, message = message, isError = isError)
     }
 
+    fun onChatDraftChanged(draft: String) {
+        val hasText = draft.isNotBlank()
+        isUserDrafting = hasText
+        if (_isSendingChat.value || _avatarReaction.value.isActiveBurst) return
+        if (hasText && _avatarReaction.value.type != AvatarReactionType.LISTENING) {
+            _avatarReaction.value = AvatarReactionEvent(
+                type = AvatarReactionType.LISTENING,
+                triggerId = ++reactionSequence,
+                badgeText = AvatarReactionType.LISTENING.label,
+            )
+        } else if (!hasText && _avatarReaction.value.type == AvatarReactionType.LISTENING) {
+            _avatarReaction.value = AvatarReactionEvent(type = AvatarReactionType.IDLE, triggerId = ++reactionSequence)
+        }
+    }
+
+    fun triggerAvatarReaction(
+        type: AvatarReactionType,
+        badgeText: String? = null,
+    ) {
+        reactionResetJob?.cancel()
+        val seq = ++reactionSequence
+        _avatarReaction.value = AvatarReactionEvent(
+            type = type,
+            triggerId = seq,
+            badgeText = badgeText ?: type.label,
+        )
+        if (type.durationMs > 0L) {
+            reactionResetJob = viewModelScope.launch {
+                delay(type.durationMs + 80L)
+                if (_avatarReaction.value.triggerId == seq) {
+                    val restType = if (isUserDrafting && !_isSendingChat.value) {
+                        AvatarReactionType.LISTENING
+                    } else {
+                        AvatarReactionType.IDLE
+                    }
+                    _avatarReaction.value = AvatarReactionEvent(
+                        type = restType,
+                        triggerId = ++reactionSequence,
+                        badgeText = if (restType == AvatarReactionType.LISTENING) restType.label else null,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun triggerTaskCompletionReaction(success: Boolean, kind: TaskCompletionKind) {
+        val event = AvatarReactionAnalyzer.reactToTaskCompletion(success = success, kind = kind)
+        triggerAvatarReaction(type = event.type, badgeText = event.badgeText)
+    }
+
     fun sendChatMessage(text: String) {
         val attachedSnapshot = _sensorState.value.pendingCameraSnapshot
         if (_isSendingChat.value || (text.isBlank() && attachedSnapshot == null)) return
+        isUserDrafting = false
+        val promptReaction = AvatarReactionAnalyzer.reactToUserPrompt(text)
+        if (promptReaction != AvatarReactionType.IDLE) {
+            triggerAvatarReaction(promptReaction)
+        }
         viewModelScope.launch {
             _isSendingChat.value = true
             val result = repository.sendUserMessage(
@@ -141,13 +209,19 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 _sensorState.value = _sensorState.value.copy(pendingCameraSnapshot = null)
             }
             _isSendingChat.value = false
-            result.onFailure { err ->
-                _notice.value = BannerNotice(
-                    title = "Chat Request",
-                    message = err.message ?: "Unable to complete request.",
-                    isError = true,
-                )
-            }
+            result.fold(
+                onSuccess = {
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.CHAT_REPLY)
+                },
+                onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.CHAT_REPLY)
+                    _notice.value = BannerNotice(
+                        title = "Chat Request",
+                        message = err.message ?: "Unable to complete request.",
+                        isError = true,
+                    )
+                },
+            )
         }
     }
 
@@ -178,12 +252,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 pinned = pinned,
                 existingCreatedAt = existing?.createdAt,
             )
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
         }
     }
 
     fun togglePin(memory: MemoryEntity) {
         viewModelScope.launch {
             repository.toggleMemoryPin(memory)
+            triggerAvatarReaction(AvatarReactionType.NOD_ACKNOWLEDGE, "Pinned")
         }
     }
 
@@ -201,6 +277,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 title = title.ifBlank { "Entry $date" },
                 body = body,
             )
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.JOURNAL_SAVED)
         }
     }
 
@@ -219,12 +296,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             result.fold(
                 onSuccess = { summary ->
                     _lastSafSummary.value = summary
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.BACKUP_TRANSFERRED)
                     _notice.value = BannerNotice(
                         title = "Export Complete",
                         message = "Saved ${summary.fileName} — Memories: ${summary.bundleMemories} (before: ${summary.memoriesBefore}, after: ${summary.memoriesAfter}), Journal days: ${summary.bundleJournals}.",
                     )
                 },
                 onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.BACKUP_TRANSFERRED)
                     _notice.value = BannerNotice(
                         title = "Export Failed",
                         message = err.message ?: "Could not write backup file.",
@@ -244,12 +323,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             result.fold(
                 onSuccess = { summary ->
                     _lastSafSummary.value = summary
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.BACKUP_TRANSFERRED)
                     _notice.value = BannerNotice(
                         title = "Import Complete",
                         message = "Restored ${summary.fileName} — Memories: ${summary.memoriesBefore} → ${summary.memoriesAfter} (${summary.bundleMemories} in bundle), Journal days: ${summary.journalsBefore} → ${summary.journalsAfter} (${summary.bundleJournals} in bundle).",
                     )
                 },
                 onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.BACKUP_TRANSFERRED)
                     _notice.value = BannerNotice(
                         title = "Import Failed",
                         message = err.message ?: "Could not import backup file.",
@@ -272,12 +353,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                         lastCoarseLocation = if (updated.sensorLocationEnabled) current.lastCoarseLocation else null,
                         pendingCameraSnapshot = if (updated.sensorCameraEnabled) current.pendingCameraSnapshot else null,
                     )
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.SETTINGS_SAVED)
                     _notice.value = BannerNotice(
                         title = "Settings Saved",
                         message = "Preferences and secrets encrypted in Android Keystore.",
                     )
                 },
                 onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.SETTINGS_SAVED)
                     _notice.value = BannerNotice(
                         title = "Invalid Configuration",
                         message = err.message ?: "Settings could not be saved.",
@@ -309,7 +392,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             repository.clearStoredSecrets()
             _notice.value = BannerNotice(
                 title = "Secrets Cleared",
-                message = "All stored API keys, PATs, Bearer tokens, and Discord Bot Token were erased from Android Keystore.",
+                message = "All stored API keys (LLM, Perplexity, Supermemory), PATs, Bearer tokens, and Discord Bot Token were erased from Android Keystore.",
             )
         }
     }
@@ -344,12 +427,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             saved.fold(
                 onSuccess = {
                     DiscordBridgeService.start(getApplication())
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.DISCORD_EVENT)
                     _notice.value = BannerNotice(
                         title = "Discord Bridge Starting",
                         message = "Foreground service started. Tap Stop in Settings or the notification at any time.",
                     )
                 },
                 onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.DISCORD_EVENT)
                     _notice.value = BannerNotice(
                         title = "Invalid Discord Settings",
                         message = err.message ?: "Discord settings could not be saved.",
@@ -371,6 +456,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateAvatar(avatar: AvatarState) {
         viewModelScope.launch {
             repository.updateAvatar(avatar)
+            triggerAvatarReaction(AvatarReactionType.CELEBRATE_TASK, "Style Saved!")
             _notice.value = BannerNotice(
                 title = "Avatar Updated",
                 message = if (avatar.aiControlEnabled) {
@@ -378,6 +464,20 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 } else {
                     "${avatar.form.label} (${avatar.mood.label}) locked manually."
                 },
+            )
+        }
+    }
+
+    fun askAiToCustomizeAvatar() {
+        val current = settings.value
+        if (!current.isLlmReady || _isSendingChat.value) return
+        viewModelScope.launch {
+            if (!current.avatar.aiControlEnabled) {
+                repository.updateAvatar(current.avatar.copy(aiControlEnabled = true))
+            }
+            _selectedTab.value = CompanionTab.CHAT
+            sendChatMessage(
+                "Customize your ADHD avatar right now: pick a human body style, hair, attire, color palette, and default mood expression that fits our vibe, and apply it with an [[avatar: ...]] tag."
             )
         }
     }
@@ -392,8 +492,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 onSuccess = { snap ->
                     _sensorState.value = _sensorState.value.copy(lastStatus = snap)
                     onResultText?.invoke(snap.toDisplaySummary())
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.SENSOR_COMPLETED)
                 },
                 onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.SENSOR_COMPLETED)
                     _notice.value = BannerNotice(
                         title = "Device Status",
                         message = err.message ?: "Unable to read device status.",
@@ -414,8 +516,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 onSuccess = { snap ->
                     _sensorState.value = _sensorState.value.copy(lastCoarseLocation = snap)
                     onResultText?.invoke(snap.toDisplaySummary())
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.SENSOR_COMPLETED)
                 },
                 onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.SENSOR_COMPLETED)
                     _notice.value = BannerNotice(
                         title = "Coarse Location",
                         message = err.message ?: "Unable to obtain coarse location fix.",
@@ -434,12 +538,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             _sensorState.value = _sensorState.value.copy(busySensor = null)
             result.fold(
                 onSuccess = {
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.SENSOR_COMPLETED)
                     _notice.value = BannerNotice(
                         title = "Speech Complete",
                         message = "Text-to-Speech finished and released engine.",
                     )
                 },
                 onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.SENSOR_COMPLETED)
                     _notice.value = BannerNotice(
                         title = "Speech (TTS)",
                         message = err.message ?: "Text-to-Speech failed.",
@@ -465,12 +571,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             result.fold(
                 onSuccess = { snap ->
                     _sensorState.value = _sensorState.value.copy(pendingCameraSnapshot = snap)
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.SENSOR_COMPLETED)
                     _notice.value = BannerNotice(
                         title = "Snapshot Ready (In Memory)",
                         message = "${snap.lensLabel}: ${snap.width}x${snap.height} px kept in RAM only.",
                     )
                 },
                 onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.SENSOR_COMPLETED)
                     _notice.value = BannerNotice(
                         title = "Camera Snapshot",
                         message = err.message ?: "Camera snapshot failed.",

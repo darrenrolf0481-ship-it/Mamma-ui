@@ -84,7 +84,7 @@
     <string name="settings_include_journal_context">Include recent Journal context</string>
     <string name="settings_clear_secrets_button">Clear Stored Secrets</string>
     <string name="settings_clear_secrets_dialog_title">Erase stored secrets?</string>
-    <string name="settings_clear_secrets_dialog_body">This removes your LLM API key, Perplexity API key, GitHub PAT, MCP/loopback tokens, and Discord Bot Token from encrypted Keystore storage while keeping URLs and preferences.</string>
+    <string name="settings_clear_secrets_dialog_body">This removes your LLM API key, Perplexity API key, Supermemory API key, GitHub PAT, MCP/loopback tokens, and Discord Bot Token from encrypted Keystore storage while keeping URLs and preferences.</string>
 
     <!-- Tools & Integrations (v4, all OFF by default) -->
     <string name="tools_section_title">Tools &amp; Integrations</string>
@@ -101,6 +101,10 @@
     <string name="tool_mcp_desc">HTTP JSON-RPC tools/list &amp; tools/call over HTTPS or 127.0.0.1 only (no stdio).</string>
     <string name="tool_mcp_url_label">MCP Server URL (HTTPS or 127.0.0.1)</string>
     <string name="tool_mcp_token_label">MCP Bearer Token (Optional, Encrypted Keystore)</string>
+    <string name="tool_supermemory_title">Supermemory API</string>
+    <string name="tool_supermemory_desc">Optional cloud memory tools (supermemory_search &amp; supermemory_add) via https://api.supermemory.ai. Local Room vault is never auto-synced.</string>
+    <string name="tool_supermemory_key_label">Supermemory API Key (Encrypted Keystore)</string>
+    <string name="tool_supermemory_tag_label">Supermemory Container Tag / Namespace</string>
     <string name="tools_save_button">Save Tool Settings</string>
 
     <!-- Discord Bot Bridge (v5, OFF by default) -->
@@ -148,6 +152,26 @@
     <string name="avatar_customize_cd">Customize ADHD avatar</string>
     <string name="avatar_customize_button">Customize Avatar</string>
     <string name="avatar_reset_default">Reset Default</string>
+    <string name="avatar_sheet_close_cd">Close avatar settings sheet</string>
+    <string name="avatar_sheet_tab_body">Body</string>
+    <string name="avatar_sheet_tab_colors">Colors</string>
+    <string name="avatar_sheet_tab_mood_ai">Mood &amp; AI</string>
+    <string name="avatar_sheet_presets_label">QUICK STYLE PRESETS</string>
+    <string name="avatar_sheet_human_styles_label">HUMAN BODY STYLES</string>
+    <string name="avatar_sheet_hair_label">HAIR STYLE</string>
+    <string name="avatar_sheet_attire_label">ATTIRE</string>
+    <string name="avatar_sheet_geometric_label">GEOMETRIC FORMS</string>
+    <string name="avatar_sheet_palettes_label">COLOR PALETTE</string>
+    <string name="avatar_sheet_aura_label">AURA EFFECT</string>
+    <string name="avatar_sheet_moods_label">DEFAULT MOOD EXPRESSION</string>
+    <string name="avatar_sheet_ai_directive_title">AI LIVE DIRECTIVE</string>
+    <string name="avatar_sheet_ai_directive_hint">e.g. form=human_cyber, palette=violet, mood=focused</string>
+    <string name="avatar_sheet_apply_directive">Apply</string>
+    <string name="avatar_sheet_ask_ai_button">Ask AI to Style Avatar</string>
+    <string name="avatar_sheet_save_cta">Save Avatar</string>
+    <string name="settings_avatar_section">ADHD Avatar &amp; AI Style</string>
+    <string name="settings_avatar_subtitle">Customize human body styles, color palette, default mood expression, and AI live control.</string>
+    <string name="settings_avatar_open_sheet">Open Avatar Sheet</string>
 
     <!-- Common -->
     <string name="action_save">Save</string>

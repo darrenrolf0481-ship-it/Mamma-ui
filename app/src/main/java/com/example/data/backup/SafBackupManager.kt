@@ -11,6 +11,10 @@ import java.io.InputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
+class BackupTooLargeException(
+    message: String = SafBackupManager.SIZE_LIMIT_ERROR_MESSAGE,
+) : IOException(message)
+
 data class SafTransferSummary(
     val fileName: String,
     val memoriesBefore: Int,
@@ -20,8 +24,6 @@ data class SafTransferSummary(
     val bundleMemories: Int,
     val bundleJournals: Int,
 )
-
-class BackupTooLargeException(message: String) : IOException(message)
 
 /**
  * Handles SAF folder export (ACTION_OPEN_DOCUMENT_TREE) and document import (ACTION_OPEN_DOCUMENT)
@@ -95,11 +97,9 @@ class SafBackupManager(private val context: Context) {
             try {
                 val docFile = DocumentFile.fromSingleUri(context, documentUri)
                 val displayName = docFile?.name ?: "backup.json"
-                val reportedLength = docFile?.length() ?: -1L
-                if (reportedLength > MAX_IMPORT_BYTES) {
-                    return@withContext Result.failure(
-                        BackupTooLargeException(SIZE_LIMIT_ERROR_MESSAGE)
-                    )
+                val declaredLength = docFile?.length() ?: 0L
+                if (declaredLength > MAX_IMPORT_BYTES) {
+                    return@withContext Result.failure(BackupTooLargeException())
                 }
 
                 val content = context.contentResolver.openInputStream(documentUri)?.use { stream ->
@@ -136,35 +136,39 @@ class SafBackupManager(private val context: Context) {
     }
 
     companion object {
-        const val MAX_IMPORT_BYTES: Int = 10 * 1024 * 1024 // 10 MB
-        private const val CHUNK_SIZE_BYTES: Int = 8 * 1024
-        const val SIZE_LIMIT_ERROR_MESSAGE: String =
-            "Backup file exceeds maximum allowed size (10 MB)."
+        const val MAX_IMPORT_BYTES = 10 * 1024 * 1024 // 10 MB hard cap
+        const val CHUNK_SIZE_BYTES = 8 * 1024 // 8 KB streaming buffer
+        const val SIZE_LIMIT_ERROR_MESSAGE = "Backup file exceeds maximum allowed size (10 MB)."
 
         private val FILE_TIMESTAMP_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
 
         /**
-         * Reads a UTF-8 stream with a strict upper bound so oversized files fail fast
-         * without reading past `maxBytes + 1` bytes or exhausting memory.
+         * Reads UTF-8 text from [stream] in 8 KB chunks up to [maxBytes].
+         * Stops immediately if byte count exceeds [maxBytes] (never reading past `maxBytes + 1`)
+         * and throws [BackupTooLargeException].
          */
-        fun readStreamBounded(stream: InputStream, maxBytes: Int = MAX_IMPORT_BYTES): String {
-            require(maxBytes > 0) { "maxBytes must be positive." }
-            val out = ByteArrayOutputStream()
+        fun readStreamBounded(
+            stream: InputStream,
+            maxBytes: Int = MAX_IMPORT_BYTES,
+        ): String {
+            require(maxBytes >= 0) { "maxBytes must be non-negative." }
+            val output = ByteArrayOutputStream()
             val buffer = ByteArray(CHUNK_SIZE_BYTES)
-            var totalRead = 0
+            var totalRead = 0L
+
             while (true) {
-                val remainingAllowed = (maxBytes + 1) - totalRead
-                val toRead = minOf(buffer.size, remainingAllowed)
+                val remainingPlusOne = (maxBytes.toLong() - totalRead) + 1L
+                val toRead = minOf(buffer.size.toLong(), remainingPlusOne).toInt()
                 val read = stream.read(buffer, 0, toRead)
-                if (read <= 0) break
+                if (read == -1) break
                 totalRead += read
-                if (totalRead > maxBytes) {
-                    throw BackupTooLargeException(SIZE_LIMIT_ERROR_MESSAGE)
+                if (totalRead > maxBytes.toLong()) {
+                    throw BackupTooLargeException()
                 }
-                out.write(buffer, 0, read)
+                output.write(buffer, 0, read)
             }
-            return out.toString(Charsets.UTF_8.name())
+            return output.toString(Charsets.UTF_8.name())
         }
     }
 }

@@ -145,6 +145,7 @@ fun MamaCompanionApp(
     val discordConnectionState by viewModel.discordConnectionState.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lastSafSummary by viewModel.lastSafSummary.collectAsStateWithLifecycle()
+    val avatarReaction by viewModel.avatarReaction.collectAsStateWithLifecycle()
 
     // SAF folder picker for Export (zero storage permissions required)
     val exportFolderLauncher = rememberLauncherForActivityResult(
@@ -223,6 +224,8 @@ fun MamaCompanionApp(
                                 counts = counts,
                                 sensorState = sensorState,
                                 isSending = isSendingChat,
+                                avatarReaction = avatarReaction,
+                                onPromptDraftChanged = viewModel::onChatDraftChanged,
                                 onSend = viewModel::sendChatMessage,
                                 onClearChat = viewModel::clearChat,
                                 onOpenSettings = { viewModel.selectTab(CompanionTab.SETTINGS) },
@@ -232,6 +235,7 @@ fun MamaCompanionApp(
                                 onTriggerCamera = viewModel::triggerCameraSnapshot,
                                 onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
                                 onUpdateAvatar = viewModel::updateAvatar,
+                                onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,
                             )
                             CompanionTab.VAULT -> MemoryVaultScreen(
                                 memories = memories,
@@ -270,6 +274,9 @@ fun MamaCompanionApp(
                                 onPermissionDenied = { msg ->
                                     viewModel.showNotice("Permission Required", msg, isError = true)
                                 },
+                                avatarReaction = avatarReaction,
+                                onUpdateAvatar = viewModel::updateAvatar,
+                                onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,
                             )
                         }
                     }

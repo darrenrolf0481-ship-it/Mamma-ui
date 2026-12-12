@@ -8,6 +8,7 @@ import com.example.avatar.AvatarHairStyle
 import com.example.avatar.AvatarMood
 import com.example.avatar.AvatarPalette
 import com.example.avatar.AvatarState
+import com.example.avatar.AvatarStylePresets
 import com.example.security.DiagnosticAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,6 +116,54 @@ class AvatarDirectiveParserTest {
     }
 
     @Test
+    fun formatAndInteractiveDirectiveRoundTripPreservesManualLock() {
+        val locked = AvatarState(
+            form = AvatarForm.HUMAN_ANDRO,
+            hair = AvatarHairStyle.FLOWING,
+            attire = AvatarAttire.CLOAK,
+            mood = AvatarMood.CALM,
+            palette = AvatarPalette.CYAN,
+            aura = AvatarAura.HALO,
+            energy = 0.6f,
+            aiControlEnabled = false,
+        )
+
+        val bareApplied = AvatarDirectiveParser.applyInteractiveDirective(
+            rawDirective = "form=human_cyber, palette=violet, mood=focused, attire=jacket",
+            current = locked,
+        )
+        assertTrue(bareApplied.avatarChanged)
+        assertEquals(AvatarForm.HUMAN_CYBER, bareApplied.updatedAvatar.form)
+        assertEquals(AvatarPalette.VIOLET, bareApplied.updatedAvatar.palette)
+        assertEquals(AvatarMood.FOCUSED, bareApplied.updatedAvatar.mood)
+        assertEquals(AvatarAttire.JACKET, bareApplied.updatedAvatar.attire)
+        assertFalse(bareApplied.updatedAvatar.aiControlEnabled)
+
+        val formatted = AvatarDirectiveParser.formatDirective(bareApplied.updatedAvatar)
+        assertTrue(formatted.startsWith("[[avatar:"))
+        assertTrue(formatted.contains("form=human_cyber"))
+        assertTrue(formatted.contains("palette=violet"))
+        assertTrue(formatted.contains("mood=focused"))
+
+        val roundTripped = AvatarDirectiveParser.parseAndStrip(formatted, AvatarState())
+        assertEquals(bareApplied.updatedAvatar.copy(aiControlEnabled = true), roundTripped.updatedAvatar)
+    }
+
+    @Test
+    fun stylePresetsApplyAllHumanFormsAndPreserveAiFlag() {
+        assertTrue(AvatarStylePresets.ALL.size >= 4)
+        assertTrue(AvatarStylePresets.ALL.all { it.form.isHuman })
+        val baseLocked = AvatarState(aiControlEnabled = false)
+        AvatarStylePresets.ALL.forEach { preset ->
+            val applied = preset.applyTo(baseLocked)
+            assertEquals(preset.form, applied.form)
+            assertEquals(preset.palette, applied.palette)
+            assertEquals(preset.mood, applied.mood)
+            assertFalse(applied.aiControlEnabled)
+        }
+    }
+
+    @Test
     fun parsesSageVisorFormsPalettesAndSurprisedExpression() {
         val def = AvatarState()
         assertEquals(AvatarForm.SAGE_HALO, def.form)
@@ -159,3 +208,4 @@ class AvatarDirectiveParserTest {
         assertEquals(AvatarAura.CONSTELLATION, crestParsed.updatedAvatar.aura)
     }
 }
+

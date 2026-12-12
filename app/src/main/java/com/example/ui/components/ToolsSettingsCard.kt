@@ -67,6 +67,11 @@ fun ToolsSettingsCard(
     var mcpBearerToken by rememberSaveable { mutableStateOf(settings.mcpBearerToken) }
     var showMcpToken by rememberSaveable { mutableStateOf(false) }
 
+    var supermemoryEnabled by rememberSaveable { mutableStateOf(settings.supermemoryEnabled) }
+    var supermemoryApiKey by rememberSaveable { mutableStateOf(settings.supermemoryApiKey) }
+    var supermemoryContainerTag by rememberSaveable { mutableStateOf(settings.supermemoryContainerTag) }
+    var showSupermemoryKey by rememberSaveable { mutableStateOf(false) }
+
     LaunchedEffect(settings) {
         perplexityEnabled = settings.perplexityEnabled
         perplexityApiKey = settings.perplexityApiKey
@@ -77,6 +82,9 @@ fun ToolsSettingsCard(
         mcpEnabled = settings.mcpEnabled
         mcpServerUrl = settings.mcpServerUrl
         mcpBearerToken = settings.mcpBearerToken
+        supermemoryEnabled = settings.supermemoryEnabled
+        supermemoryApiKey = settings.supermemoryApiKey
+        supermemoryContainerTag = settings.supermemoryContainerTag
     }
 
     val githubRepoValidation = remember(githubDefaultRepo) {
@@ -89,9 +97,13 @@ fun ToolsSettingsCard(
             EndpointValidator.validateMcpEndpoint(mcpServerUrl)
         }
     }
+    val supermemoryTagValidation = remember(supermemoryContainerTag) {
+        if (supermemoryContainerTag.isBlank()) null else EndpointValidator.validateSupermemoryTag(supermemoryContainerTag)
+    }
 
     val canSaveTools = (githubRepoValidation == null || githubRepoValidation is UrlValidationResult.Valid) &&
-        (mcpUrlValidation == null || mcpUrlValidation is UrlValidationResult.Valid)
+        (mcpUrlValidation == null || mcpUrlValidation is UrlValidationResult.Valid) &&
+        (supermemoryTagValidation == null || supermemoryTagValidation is UrlValidationResult.Valid)
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -300,6 +312,67 @@ fun ToolsSettingsCard(
                     .testTag("tool_mcp_token_input"),
             )
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 4. Supermemory API (OFF by default, https://api.supermemory.ai only)
+            ToolToggleRow(
+                title = stringResource(R.string.tool_supermemory_title),
+                subtitle = stringResource(R.string.tool_supermemory_desc),
+                checked = supermemoryEnabled,
+                switchTag = "tool_supermemory_switch",
+                onCheckedChange = { supermemoryEnabled = it },
+            )
+            OutlinedTextField(
+                value = supermemoryApiKey,
+                onValueChange = { supermemoryApiKey = it },
+                label = { Text(stringResource(R.string.tool_supermemory_key_label)) },
+                placeholder = { Text("sm_… (Encrypted Keystore)") },
+                singleLine = true,
+                visualTransformation = if (showSupermemoryKey) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                supportingText = {
+                    Text("Keystore: ${DiagnosticRedactor.maskSecret(settings.supermemoryApiKey)} • ${AppSettings.SUPERMEMORY_API_BASE_URL}")
+                },
+                trailingIcon = {
+                    IconButton(onClick = { showSupermemoryKey = !showSupermemoryKey }) {
+                        Icon(
+                            imageVector = if (showSupermemoryKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = stringResource(R.string.settings_toggle_secret_cd),
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tool_supermemory_key_input"),
+            )
+            OutlinedTextField(
+                value = supermemoryContainerTag,
+                onValueChange = { supermemoryContainerTag = it },
+                label = { Text(stringResource(R.string.tool_supermemory_tag_label)) },
+                placeholder = { Text(AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG) },
+                singleLine = true,
+                isError = supermemoryTagValidation is UrlValidationResult.Invalid,
+                supportingText = {
+                    when (supermemoryTagValidation) {
+                        is UrlValidationResult.Valid -> Text(
+                            text = "Container tag: ${supermemoryTagValidation.normalizedUrl}",
+                            color = EmeraldOk,
+                        )
+                        is UrlValidationResult.Invalid -> Text(
+                            text = supermemoryTagValidation.reason,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        null -> Text("Optional namespace tag (defaults to '${AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG}').")
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tool_supermemory_tag_input"),
+            )
+
             Button(
                 onClick = {
                     onSaveSettings(
@@ -313,6 +386,10 @@ fun ToolsSettingsCard(
                             mcpEnabled = mcpEnabled,
                             mcpServerUrl = mcpServerUrl.trim(),
                             mcpBearerToken = mcpBearerToken.trim(),
+                            supermemoryEnabled = supermemoryEnabled,
+                            supermemoryApiKey = supermemoryApiKey.trim(),
+                            supermemoryContainerTag = supermemoryContainerTag.trim()
+                                .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG },
                         )
                     )
                 },

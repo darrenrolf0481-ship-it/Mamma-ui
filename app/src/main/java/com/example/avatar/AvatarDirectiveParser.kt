@@ -105,4 +105,51 @@ object AvatarDirectiveParser {
             avatarChanged = normalizedNext != current,
         )
     }
+
+    /**
+     * Formats an [AvatarState] into the canonical AI directive tag used in chat replies
+     * and the interactive Avatar Settings Sheet.
+     */
+    fun formatDirective(state: AvatarState): String {
+        val clamped = state.clamped()
+        return "[[avatar: form=${clamped.form.wireName}, hair=${clamped.hair.wireName}, " +
+            "attire=${clamped.attire.wireName}, palette=${clamped.palette.wireName}, " +
+            "mood=${clamped.mood.wireName}, aura=${clamped.aura.wireName}, " +
+            "energy=${"%.2f".format(java.util.Locale.US, clamped.energy)}]]"
+    }
+
+    /**
+     * Applies a user- or AI-authored directive snippet inside the interactive Avatar Settings Sheet.
+     * Accepts either a full `[[avatar: ...]]` tag or bare `key=value` pairs (e.g.
+     * `form=human_cyber, palette=violet, mood=focused`). Temporarily parses against an enabled
+     * copy so users can test directives live while preserving their actual `aiControlEnabled` flag.
+     */
+    fun applyInteractiveDirective(
+        rawDirective: String,
+        current: AvatarState,
+    ): ParsedAvatarReply {
+        val trimmed = rawDirective.trim()
+        if (trimmed.isEmpty()) {
+            return ParsedAvatarReply(
+                cleanReply = "",
+                updatedAvatar = current,
+                avatarChanged = false,
+            )
+        }
+        val wrapped = if (directiveRegex.containsMatchIn(trimmed)) {
+            trimmed
+        } else {
+            "[[avatar: $trimmed]]"
+        }
+        val parsed = parseAndStrip(
+            rawReply = wrapped,
+            current = current.copy(aiControlEnabled = true),
+        )
+        val restored = parsed.updatedAvatar.copy(aiControlEnabled = current.aiControlEnabled)
+        return parsed.copy(
+            updatedAvatar = restored,
+            avatarChanged = restored != current,
+        )
+    }
 }
+

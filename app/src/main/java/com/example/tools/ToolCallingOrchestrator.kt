@@ -44,6 +44,17 @@ interface ToolExecutionEnvironment {
         toolName: String,
         arguments: Map<String, Any?>,
     ): Result<String>
+    suspend fun supermemorySearch(
+        query: String,
+        apiKey: String,
+        containerTag: String,
+        limit: Int,
+    ): Result<String>
+    suspend fun supermemoryAdd(
+        content: String,
+        apiKey: String,
+        containerTag: String,
+    ): Result<String>
 }
 
 /**
@@ -76,7 +87,7 @@ class ToolCallingOrchestrator(
         val definitions = mutableListOf<OpenAiToolDefinition>()
         val mcpWireToRemoteName = mutableMapOf<String, String>()
 
-        // 1. Local Room tools — gated by includeMemoryContext / includeJournalContext so OFF truly means OFF
+        // 1. Local Room tools — strictly gated on Settings memory/journal context switches
         if (settings.includeMemoryContext) {
             definitions += functionTool(
                 name = TOOL_MEMORY_SEARCH,
@@ -186,6 +197,29 @@ class ToolCallingOrchestrator(
                     "ref" to prop("string", "Optional branch, tag, or commit SHA."),
                 ),
                 required = listOf("path"),
+            )
+        }
+
+        if (settings.supermemoryEnabled && settings.supermemoryApiKey.isNotBlank()) {
+            val tagHint = settings.supermemoryContainerTag.ifBlank { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
+            definitions += functionTool(
+                name = TOOL_SUPERMEMORY_SEARCH,
+                description = "Search optional cloud memories stored in Supermemory (default tag: '$tagHint').",
+                properties = mapOf(
+                    "query" to prop("string", "Search query for Supermemory."),
+                    "container_tag" to prop("string", "Optional container tag / namespace (defaults to '$tagHint')."),
+                    "limit" to prop("integer", "Maximum number of results to return (1-10, default 5)."),
+                ),
+                required = listOf("query"),
+            )
+            definitions += functionTool(
+                name = TOOL_SUPERMEMORY_ADD,
+                description = "Save a specific note or fact to Supermemory when explicitly requested (default tag: '$tagHint').",
+                properties = mapOf(
+                    "content" to prop("string", "Text content to store in Supermemory."),
+                    "container_tag" to prop("string", "Optional container tag / namespace (defaults to '$tagHint')."),
+                ),
+                required = listOf("content"),
             )
         }
 
@@ -493,6 +527,46 @@ class ToolCallingOrchestrator(
                 res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "GitHub file read failed."}" })
             }
 
+            TOOL_SUPERMEMORY_SEARCH -> {
+                if (!settings.supermemoryEnabled || settings.supermemoryApiKey.isBlank()) {
+                    env.recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val query = args.stringArg("query").orEmpty()
+                val tag = args.stringArg("container_tag")?.trim().orEmpty()
+                    .ifEmpty { settings.supermemoryContainerTag.ifBlank { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG } }
+                val limit = args.intArg("limit", defaultValue = 5).coerceIn(1, 10)
+                val res = env.supermemorySearch(
+                    query = query,
+                    apiKey = settings.supermemoryApiKey,
+                    containerTag = tag,
+                    limit = limit,
+                )
+                env.recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = res.isSuccess)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Supermemory search failed."}" })
+            }
+
+            TOOL_SUPERMEMORY_ADD -> {
+                if (!settings.supermemoryEnabled || settings.supermemoryApiKey.isBlank()) {
+                    env.recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val content = args.stringArg("content").orEmpty()
+                val tag = args.stringArg("container_tag")?.trim().orEmpty()
+                    .ifEmpty { settings.supermemoryContainerTag.ifBlank { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG } }
+                val res = env.supermemoryAdd(
+                    content = content,
+                    apiKey = settings.supermemoryApiKey,
+                    containerTag = tag,
+                )
+                env.recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = res.isSuccess)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Supermemory save failed."}" })
+            }
+
             else -> {
                 val remoteMcpName = mcpWireToRemoteName[name]
                 if (remoteMcpName != null && settings.mcpEnabled &&
@@ -599,5 +673,7 @@ class ToolCallingOrchestrator(
         const val TOOL_WEB_SEARCH = "web_search"
         const val TOOL_GITHUB_LIST_FILES = "github_list_files"
         const val TOOL_GITHUB_GET_FILE = "github_get_file"
+        const val TOOL_SUPERMEMORY_SEARCH = "supermemory_search"
+        const val TOOL_SUPERMEMORY_ADD = "supermemory_add"
     }
 }

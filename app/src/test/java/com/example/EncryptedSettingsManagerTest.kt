@@ -71,11 +71,14 @@ class EncryptedSettingsManagerTest {
 
         assertFalse(manager.current().isLlmReady)
         assertEquals(AppSettings.DEFAULT_LLM_ENDPOINT, manager.current().llmEndpointUrl)
+        assertEquals(AppSettings.DEFAULT_LLM_MODEL, manager.current().llmModelId)
+        assertEquals(AppSettings.DEFAULT_LLM_FALLBACK_MODELS, manager.current().llmFallbackModels)
 
         manager.save(
             AppSettings(
                 llmEndpointUrl = "  https://openrouter.ai/api/v1/chat/completions  ",
                 llmModelId = "  test/model-1  ",
+                llmFallbackModels = "  fallback/one\nfallback/two  ",
                 llmApiKey = "  sk-test-12345678  ",
                 loopbackEnabled = true,
                 loopbackBaseUrl = "  http://127.0.0.1:8765  ",
@@ -90,6 +93,7 @@ class EncryptedSettingsManagerTest {
         assertTrue(reloaded.isLlmReady)
         assertEquals("https://openrouter.ai/api/v1/chat/completions", reloaded.llmEndpointUrl)
         assertEquals("test/model-1", reloaded.llmModelId)
+        assertEquals("fallback/one\nfallback/two", reloaded.llmFallbackModels)
         assertEquals("sk-test-12345678", reloaded.llmApiKey)
         assertTrue(reloaded.loopbackEnabled)
         assertEquals("http://127.0.0.1:8765", reloaded.loopbackBaseUrl)
@@ -108,6 +112,7 @@ class EncryptedSettingsManagerTest {
             AppSettings(
                 llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
                 llmModelId = "test/model-2",
+                llmFallbackModels = "meta/muse-ember\nparticle-ai/particle-1:free",
                 llmApiKey = "sk-secret-key",
                 loopbackEnabled = true,
                 loopbackBaseUrl = "http://127.0.0.1:8765",
@@ -121,6 +126,9 @@ class EncryptedSettingsManagerTest {
                 mcpEnabled = true,
                 mcpServerUrl = "https://mcp.example.com/rpc",
                 mcpBearerToken = "mcp-secret-token",
+                supermemoryEnabled = true,
+                supermemoryApiKey = "sm_secret_supermemory_key_99",
+                supermemoryContainerTag = "work-notes",
                 discordEnabled = true,
                 discordBotToken = "discord-secret-bot-token",
                 discordOwnerUserId = "100000000000000001",
@@ -140,13 +148,16 @@ class EncryptedSettingsManagerTest {
         assertEquals("", afterClear.perplexityApiKey)
         assertEquals("", afterClear.githubPat)
         assertEquals("", afterClear.mcpBearerToken)
+        assertEquals("", afterClear.supermemoryApiKey)
         assertEquals("", afterClear.discordBotToken)
         assertFalse(afterClear.hasAnyStoredSecret)
         assertFalse(afterClear.isLlmReady)
         assertEquals("test/model-2", afterClear.llmModelId)
+        assertEquals("meta/muse-ember\nparticle-ai/particle-1:free", afterClear.llmFallbackModels)
         assertEquals("sonar-pro", afterClear.perplexityModel)
         assertEquals("octocat/hello-world", afterClear.githubDefaultRepo)
         assertEquals("https://mcp.example.com/rpc", afterClear.mcpServerUrl)
+        assertEquals("work-notes", afterClear.supermemoryContainerTag)
         assertEquals("100000000000000001", afterClear.discordOwnerUserId)
         assertEquals("500000000000000005", afterClear.discordChannelId)
         assertFalse(afterClear.includeMemoryContext)
@@ -166,8 +177,10 @@ class EncryptedSettingsManagerTest {
         assertFalse(manager.current().perplexityEnabled)
         assertFalse(manager.current().githubEnabled)
         assertFalse(manager.current().mcpEnabled)
+        assertFalse(manager.current().supermemoryEnabled)
         assertFalse(manager.current().discordEnabled)
         assertEquals(AppSettings.DEFAULT_PERPLEXITY_MODEL, manager.current().perplexityModel)
+        assertEquals(AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG, manager.current().supermemoryContainerTag)
 
         manager.update {
             it.copy(

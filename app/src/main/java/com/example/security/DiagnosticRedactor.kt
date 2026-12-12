@@ -31,6 +31,7 @@ enum class DiagnosticAction(val code: String) {
     PERPLEXITY_SEARCH("perplexity_search"),
     GITHUB_READ("github_read"),
     MCP_CALL("mcp_call"),
+    SUPERMEMORY_CALL("supermemory_call"),
     DISCORD_CONNECT("discord_connect"),
     DISCORD_DISCONNECT("discord_disconnect"),
     DISCORD_REPLY("discord_reply");
@@ -67,6 +68,7 @@ object DiagnosticRedactor {
         Regex("\\bsk-[A-Za-z0-9_\\-]{8,}\\b"),
         Regex("\\bsk-or-v1-[A-Za-z0-9_\\-]{8,}\\b"),
         Regex("\\bpplx-[A-Za-z0-9_\\-]{8,}\\b"),
+        Regex("\\bsm_[A-Za-z0-9_\\-]{8,}\\b"),
         Regex("\\bgh[pousr]_[A-Za-z0-9_]{12,}\\b"),
         Regex("\\bgithub_pat_[A-Za-z0-9_]{12,}\\b"),
         Regex("(?i)(api[_-]?key|token|secret|authorization)\\s*[:=]\\s*\\S+"),

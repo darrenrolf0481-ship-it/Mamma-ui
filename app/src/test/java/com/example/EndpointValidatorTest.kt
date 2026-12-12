@@ -159,4 +159,37 @@ class EndpointValidatorTest {
             assertTrue("Expected invalid snowflake $id", !EndpointValidator.isValidDiscordSnowflake(id))
         }
     }
+
+    @Test
+    fun supermemoryValidationStrictlyRequiresApiSupermemoryAiAndSafeTags() {
+        assertTrue(
+            EndpointValidator.validateSupermemoryApiUrl("https://api.supermemory.ai/v3/search")
+                is UrlValidationResult.Valid
+        )
+        assertTrue(
+            EndpointValidator.validateSupermemoryApiUrl("https://api.supermemory.ai/v3/documents")
+                is UrlValidationResult.Valid
+        )
+        listOf(
+            "http://api.supermemory.ai/v3/search",
+            "https://evil.example.com/v3/search",
+            "https://api.supermemory.ai.evil.com/v3/search",
+            "http://127.0.0.1:8765/v3/search",
+            "https://user:pass@api.supermemory.ai/v3/search",
+        ).forEach { url ->
+            assertTrue(
+                "Expected Supermemory URL invalid for $url",
+                EndpointValidator.validateSupermemoryApiUrl(url) is UrlValidationResult.Invalid,
+            )
+        }
+
+        assertTrue(EndpointValidator.validateSupermemoryTag("adhd") is UrlValidationResult.Valid)
+        assertTrue(EndpointValidator.validateSupermemoryTag("work_notes-2026.1") is UrlValidationResult.Valid)
+        listOf("", "   ", "bad tag", "../escape", "tag?q=1", "a".repeat(65)).forEach { tag ->
+            assertTrue(
+                "Expected Supermemory tag invalid for $tag",
+                EndpointValidator.validateSupermemoryTag(tag) is UrlValidationResult.Invalid,
+            )
+        }
+    }
 }
