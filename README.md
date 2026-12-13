@@ -94,6 +94,32 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 
 ## Recent Changes
 
+### 2026-12-13 — Persistent SAF Document Uploads (Text, PDF, Image, Audio, Video) + External SAF Backup
+- **Files changed:**
+  - `app/src/main/java/com/example/security/DiagnosticRedactor.kt`
+  - `app/src/main/java/com/example/data/local/Entities.kt`
+  - `app/src/main/java/com/example/data/local/Daos.kt`
+  - `app/src/main/java/com/example/data/local/AppDatabase.kt` (`version = 2`, explicit `MIGRATION_1_2`)
+  - `app/src/main/java/com/example/data/DocumentStorageManager.kt` *(new)*
+  - `app/src/main/java/com/example/data/backup/BackupSerializer.kt`
+  - `app/src/main/java/com/example/data/backup/RestorePlan.kt`
+  - `app/src/main/java/com/example/data/backup/SafBackupManager.kt`
+  - `app/src/main/java/com/example/tools/ToolCallingOrchestrator.kt`
+  - `app/src/main/java/com/example/data/CompanionRepository.kt`
+  - `app/src/main/java/com/example/ui/CompanionViewModel.kt`
+  - `app/src/main/java/com/example/MainActivity.kt`
+  - `app/src/main/java/com/example/ui/screens/MemoryVaultScreen.kt`
+  - `app/src/test/java/com/example/ToolCallingOrchestratorTest.kt`
+  - `app/src/test/java/com/example/DocumentBackupTest.kt` *(new)*
+  - `README.md`
+- **What changed:**
+  - Implemented Mama's clean split: **Camera** stays strictly RAM-only and **Location/sensors** stay transient read-once, while user-picked **Documents** (text, Markdown, PDF, images, audio, video, general files — up to 5 MB each via Android SAF `ACTION_OPEN_DOCUMENT`) persist locally in Room (`documents` table) + app-private `filesDir/documents/`.
+  - Included uploaded documents automatically in **SAF Export/Import** (lossless JSON parts with Base64 payload + real external files mirrored under `Obsidian/Documents/` and `Documents Index.md`) so an uninstall can never eat them.
+  - Added a **Memories | Documents** switcher in Vault with upload, notes/tags editing, **Send to Chat** (attaches downscaled `<= 1024 px` JPEG for images or text excerpt for text/PDF/audio), and delete, plus `document_list` / `document_read` tools gated on `includeMemoryContext`.
+- **Permissions added/removed:** none (uses Android SAF `ACTION_OPEN_DOCUMENT`).
+- **Dependencies added/removed:** none (uses Android SDK `BitmapFactory`, `PdfRenderer`, `MediaMetadataRetriever`, `DocumentFile`).
+- **Security, network, storage, or logging changes:** Explicit non-destructive Room `MIGRATION_1_2`; 5 MB bounded streaming copy; path-validated storage names; closed diagnostic codes (`document_save`, `document_delete`, `document_read`) with zero filenames or file content logged.
+
 ### 2026-12-13 — Upgrade Supermemory Integration to v5 API & Isolated `darren-sage` Namespace
 - **Files changed:**
   - `app/src/main/java/com/example/security/EncryptedSettingsManager.kt`

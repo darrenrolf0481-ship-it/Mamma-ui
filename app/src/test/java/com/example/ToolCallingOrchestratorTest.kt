@@ -214,7 +214,7 @@ class ToolCallingOrchestratorTest {
         assertTrue(result.isSuccess)
         assertEquals("Here is your final synthesized answer after 4 tool rounds.", result.getOrThrow())
         assertEquals(5, observedToolCounts.size)
-        assertTrue(observedToolCounts.take(4).all { it == 4 })
+        assertTrue(observedToolCounts.take(4).all { it == 6 })
         assertEquals(0, observedToolCounts[4])
         assertEquals(4, env.memorySearchCalls)
         assertEquals(4, env.diagnostics.count { it == (DiagnosticAction.TOOL_CALL to true) })
@@ -256,11 +256,13 @@ class ToolCallingOrchestratorTest {
                 if (turn == 0) {
                     turn++
                     val names = tools.map { it.function.name }.toSet()
-                    // Only the 4 local Room tools may be offered
+                    // Only the 6 local Room tools (memories, documents, journals) may be offered
                     assertEquals(
                         setOf(
                             ToolCallingOrchestrator.TOOL_MEMORY_SEARCH,
                             ToolCallingOrchestrator.TOOL_MEMORY_SAVE,
+                            ToolCallingOrchestrator.TOOL_DOCUMENT_LIST,
+                            ToolCallingOrchestrator.TOOL_DOCUMENT_READ,
                             ToolCallingOrchestrator.TOOL_JOURNAL_READ,
                             ToolCallingOrchestrator.TOOL_JOURNAL_WRITE,
                         ),

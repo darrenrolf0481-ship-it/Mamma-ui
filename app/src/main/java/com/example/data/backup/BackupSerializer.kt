@@ -1,10 +1,13 @@
 package com.example.data.backup
 
+import com.example.data.DocumentStorageManager
+import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import java.time.Instant
+import java.util.Base64
 import java.util.UUID
 
 @JsonClass(generateAdapter = true)
@@ -27,12 +30,53 @@ data class BackupJournalItem(
 )
 
 @JsonClass(generateAdapter = true)
+data class BackupDocumentItem(
+    val id: String,
+    val fileName: String,
+    val mimeType: String,
+    val category: String,
+    val byteSize: Long,
+    val notes: String = "",
+    val tags: List<String> = emptyList(),
+    val extractedText: String = "",
+    val storageFileName: String = "",
+    val contentBase64: String? = null,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+data class BackupDocumentPayload(
+    val entity: DocumentEntity,
+    val bytes: ByteArray? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is BackupDocumentPayload) return false
+        return entity == other.entity &&
+            (bytes?.contentEquals(other.bytes ?: return false) ?: (other.bytes == null))
+    }
+
+    override fun hashCode(): Int {
+        var result = entity.hashCode()
+        result = 31 * result + (bytes?.contentHashCode() ?: 0)
+        return result
+    }
+}
+
+data class ExternalDocumentFile(
+    val fileName: String,
+    val mimeType: String,
+    val bytes: ByteArray,
+)
+
+@JsonClass(generateAdapter = true)
 data class CompanionBackupBundle(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAt: String = Instant.now().toString(),
     val counts: BackupCounts,
     val memories: List<BackupMemoryItem>,
     val journalEntries: List<BackupJournalItem>,
+    val documents: List<BackupDocumentItem> = emptyList(),
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -44,12 +88,14 @@ data class BackupCounts(
     val memories: Int,
     val pinnedMemories: Int,
     val journalEntries: Int,
+    val documents: Int = 0,
 )
 
 data class ParsedBackup(
     val memories: List<MemoryEntity>,
     val journalEntries: List<JournalEntryEntity>,
     val exportedAt: String,
+    val documents: List<BackupDocumentPayload> = emptyList(),
 )
 
 data class ObsidianMarkdownFile(
@@ -66,6 +112,7 @@ object BackupSerializer {
         memories: List<MemoryEntity>,
         journalEntries: List<JournalEntryEntity>,
         exportedAtIso: String = Instant.now().toString(),
+        documents: List<BackupDocumentPayload> = emptyList(),
     ): String {
         val memoryItems = memories.map { entity ->
             BackupMemoryItem(
@@ -86,6 +133,23 @@ object BackupSerializer {
                 updatedAt = entity.updatedAt,
             )
         }
+        val documentItems = documents.map { payload ->
+            val entity = payload.entity
+            BackupDocumentItem(
+                id = entity.id,
+                fileName = entity.fileName,
+                mimeType = entity.mimeType,
+                category = entity.category,
+                byteSize = entity.byteSize,
+                notes = entity.notes,
+                tags = entity.tagList(),
+                extractedText = entity.extractedText,
+                storageFileName = entity.storageFileName,
+                contentBase64 = payload.bytes?.let { Base64.getEncoder().encodeToString(it) },
+                createdAt = entity.createdAt,
+                updatedAt = entity.updatedAt,
+            )
+        }
         val bundle = CompanionBackupBundle(
             schemaVersion = CompanionBackupBundle.CURRENT_SCHEMA_VERSION,
             exportedAt = exportedAtIso,
@@ -93,9 +157,11 @@ object BackupSerializer {
                 memories = memoryItems.size,
                 pinnedMemories = memoryItems.count { it.pinned },
                 journalEntries = journalItems.size,
+                documents = documentItems.size,
             ),
             memories = memoryItems,
             journalEntries = journalItems,
+            documents = documentItems,
         )
         return adapter.toJson(bundle)
     }
@@ -105,25 +171,32 @@ object BackupSerializer {
         memories: List<MemoryEntity>,
         journals: List<JournalEntryEntity>,
         limit: Int = SafBackupManager.MAX_IMPORT_BYTES,
+        documents: List<BackupDocumentPayload> = emptyList(),
     ): List<String> {
         val time = Instant.now().toString()
         val parts = mutableListOf<String>()
-        fun encode(notes: List<MemoryEntity>, days: List<JournalEntryEntity>) {
-            val json = exportToJson(notes, days, time)
+        fun encode(
+            notes: List<MemoryEntity>,
+            days: List<JournalEntryEntity>,
+            docs: List<BackupDocumentPayload>,
+        ) {
+            val json = exportToJson(notes, days, time, docs)
             if (json.toByteArray(Charsets.UTF_8).size <= limit) {
                 parts += json
                 return
             }
-            if (notes.size + days.size <= 1) {
+            val total = notes.size + days.size + docs.size
+            if (total <= 1) {
                 throw BackupTooLargeException("One record exceeds the backup size limit. Shorten it before exporting.")
             }
-            val middle = (notes.size + days.size) / 2
+            val middle = total / 2
             val notesCut = minOf(notes.size, middle)
-            val daysCut = middle - notesCut
-            encode(notes.take(notesCut), days.take(daysCut))
-            encode(notes.drop(notesCut), days.drop(daysCut))
+            val daysCut = minOf(days.size, middle - notesCut)
+            val docsCut = middle - notesCut - daysCut
+            encode(notes.take(notesCut), days.take(daysCut), docs.take(docsCut))
+            encode(notes.drop(notesCut), days.drop(daysCut), docs.drop(docsCut))
         }
-        encode(memories, journals)
+        encode(memories, journals, documents)
         return parts
     }
 
@@ -139,7 +212,11 @@ object BackupSerializer {
                     IllegalArgumentException("Unsupported backup schema version: ${bundle.schemaVersion}")
                 )
             }
-        require(bundle.memories.all { it.updatedAt > 0 } && bundle.journalEntries.all { it.updatedAt > 0 }) {
+        require(
+            bundle.memories.all { it.updatedAt > 0 } &&
+                bundle.journalEntries.all { it.updatedAt > 0 } &&
+                bundle.documents.all { it.updatedAt > 0 }
+        ) {
             "Missing update timestamp."
         }
         val now = System.currentTimeMillis()
@@ -164,11 +241,45 @@ object BackupSerializer {
                         updatedAt = if (item.updatedAt > 0) item.updatedAt else now,
                     )
                 }
+            val documentPayloads = bundle.documents.map { item ->
+                val resolvedId = item.id.ifBlank { UUID.randomUUID().toString() }
+                val decodedBytes = item.contentBase64
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { encoded ->
+                        val bytes = Base64.getDecoder().decode(encoded)
+                        require(bytes.size <= DocumentStorageManager.MAX_DOCUMENT_BYTES) {
+                            "Document in backup exceeds size cap."
+                        }
+                        bytes
+                    }
+                val safeStorageName = DocumentStorageManager.safeStorageFileName(resolvedId)
+                BackupDocumentPayload(
+                    entity = DocumentEntity(
+                        id = resolvedId,
+                        fileName = DocumentStorageManager.sanitizeDisplayName(item.fileName),
+                        mimeType = item.mimeType.ifBlank {
+                            DocumentStorageManager.inferMimeFromFileName(item.fileName)
+                        },
+                        category = item.category.ifBlank {
+                            DocumentStorageManager.classifyCategory(item.mimeType, item.fileName)
+                        },
+                        byteSize = decodedBytes?.size?.toLong() ?: item.byteSize.coerceAtLeast(0L),
+                        notes = item.notes,
+                        tags = item.tags.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", "),
+                        extractedText = item.extractedText,
+                        storageFileName = safeStorageName,
+                        createdAt = if (item.createdAt > 0) item.createdAt else now,
+                        updatedAt = if (item.updatedAt > 0) item.updatedAt else now,
+                    ),
+                    bytes = decodedBytes,
+                )
+            }
             Result.success(
                 ParsedBackup(
                     memories = memoryEntities,
                     journalEntries = journalEntities,
                     exportedAt = bundle.exportedAt,
+                    documents = documentPayloads,
                 )
             )
         } catch (e: Exception) {
@@ -184,6 +295,7 @@ object BackupSerializer {
         memories: List<MemoryEntity>,
         journalEntries: List<JournalEntryEntity>,
         exportedAtIso: String = Instant.now().toString(),
+        documents: List<DocumentEntity> = emptyList(),
     ): List<ObsidianMarkdownFile> {
         val files = mutableListOf<ObsidianMarkdownFile>()
 
@@ -266,7 +378,42 @@ object BackupSerializer {
             content = indexMd,
         )
 
+        if (documents.isNotEmpty()) {
+            val docsIndex = buildString {
+                appendLine("# Uploaded Documents Index")
+                appendLine()
+                appendLine("- Exported: $exportedAtIso")
+                appendLine("- Documents: ${documents.size}")
+                appendLine()
+                documents.sortedByDescending { it.updatedAt }.forEach { doc ->
+                    val mirrorName = externalDocumentFileName(doc)
+                    val sizeLabel = DocumentStorageManager.formatByteSize(doc.byteSize)
+                    val noteSuffix = if (doc.notes.isNotBlank()) " — ${doc.notes}" else ""
+                    appendLine("- [[$mirrorName|${doc.fileName}]] (`${doc.category}`, $sizeLabel)$noteSuffix")
+                }
+            }
+            files += ObsidianMarkdownFile(
+                folder = "Documents",
+                fileName = "Documents Index.md",
+                content = docsIndex,
+            )
+        }
+
         return files
+    }
+
+    fun externalDocumentFileName(doc: DocumentEntity): String {
+        val shortId = sanitizeFileSegment(doc.id).take(8).ifEmpty { "doc" }
+        val rawName = doc.fileName.trim()
+        val dotIdx = rawName.lastIndexOf('.')
+        val (stem, ext) = if (dotIdx in 1 until rawName.lastIndex) {
+            sanitizeFileSegment(rawName.substring(0, dotIdx)).take(48) to
+                sanitizeFileSegment(rawName.substring(dotIdx + 1)).take(12)
+        } else {
+            sanitizeFileSegment(rawName).take(48) to ""
+        }
+        val cleanStem = stem.ifEmpty { "document" }
+        return if (ext.isNotEmpty()) "$cleanStem-$shortId.$ext" else "$cleanStem-$shortId"
     }
 
     private fun sanitizeFileSegment(raw: String): String =

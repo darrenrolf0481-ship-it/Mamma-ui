@@ -25,6 +25,8 @@ interface ToolExecutionEnvironment {
     // Always-available local Room tools
     suspend fun memorySearch(query: String, limit: Int): String
     suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String
+    suspend fun documentList(query: String, limit: Int): String = "No uploaded documents stored yet."
+    suspend fun documentRead(idOrName: String): String = "Document not found."
     suspend fun journalRead(date: String?, limit: Int): String
     suspend fun journalWrite(date: String, title: String, body: String): String
 
@@ -108,6 +110,23 @@ class ToolCallingOrchestrator(
                     "pinned" to prop("boolean", "Optional flag to pin this memory to priority context."),
                 ),
                 required = listOf("title", "body"),
+            )
+            definitions += functionTool(
+                name = TOOL_DOCUMENT_LIST,
+                description = "List persistent user-uploaded documents (text, PDF, image, audio, video, files) stored in the Vault.",
+                properties = mapOf(
+                    "query" to prop("string", "Optional keyword to filter by filename, category, tags, or notes."),
+                    "limit" to prop("integer", "Maximum number of documents to list (1-20, default 10)."),
+                ),
+                required = emptyList(),
+            )
+            definitions += functionTool(
+                name = TOOL_DOCUMENT_READ,
+                description = "Read extracted text, notes, and metadata for a specific uploaded document by ID or filename.",
+                properties = mapOf(
+                    "id_or_name" to prop("string", "Document ID (or prefix) or filename."),
+                ),
+                required = listOf("id_or_name"),
             )
         }
         if (settings.includeJournalContext) {
@@ -404,6 +423,41 @@ class ToolCallingOrchestrator(
                 }
             }
 
+            TOOL_DOCUMENT_LIST -> {
+                if (!settings.includeMemoryContext) {
+                    env.recordDiagnostic(DiagnosticAction.DOCUMENT_READ, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    "Error: Tool '$name' is disabled or unavailable in Settings."
+                } else {
+                    val query = args.stringArg("query").orEmpty()
+                    val limit = args.intArg("limit", defaultValue = 10).coerceIn(1, 20)
+                    val result = env.documentList(query = query, limit = limit)
+                    env.recordDiagnostic(DiagnosticAction.DOCUMENT_READ, ok = true)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                    result
+                }
+            }
+
+            TOOL_DOCUMENT_READ -> {
+                if (!settings.includeMemoryContext) {
+                    env.recordDiagnostic(DiagnosticAction.DOCUMENT_READ, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    "Error: Tool '$name' is disabled or unavailable in Settings."
+                } else {
+                    val key = args.stringArg("id_or_name").orEmpty().trim()
+                    if (key.isEmpty()) {
+                        env.recordDiagnostic(DiagnosticAction.DOCUMENT_READ, ok = false)
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                        "Error: document_read requires 'id_or_name'."
+                    } else {
+                        val result = env.documentRead(idOrName = key)
+                        env.recordDiagnostic(DiagnosticAction.DOCUMENT_READ, ok = true)
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                        result
+                    }
+                }
+            }
+
             TOOL_JOURNAL_READ -> {
                 if (!settings.includeJournalContext) {
                     env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
@@ -682,6 +736,8 @@ class ToolCallingOrchestrator(
 
         const val TOOL_MEMORY_SEARCH = "memory_search"
         const val TOOL_MEMORY_SAVE = "memory_save"
+        const val TOOL_DOCUMENT_LIST = "document_list"
+        const val TOOL_DOCUMENT_READ = "document_read"
         const val TOOL_JOURNAL_READ = "journal_read"
         const val TOOL_JOURNAL_WRITE = "journal_write"
         const val TOOL_DEVICE_STATUS = "device_status"

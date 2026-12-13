@@ -1,0 +1,85 @@
+package com.example
+
+import com.example.data.DocumentStorageManager
+import com.example.data.backup.BackupDocumentPayload
+import com.example.data.backup.BackupSerializer
+import com.example.data.backup.planRestore
+import com.example.data.local.DocumentEntity
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.IOException
+
+class DocumentBackupTest {
+
+    @Test
+    fun classifiesTextPdfImageAudioVideoAndGeneralFiles() {
+        assertEquals(DocumentStorageManager.CATEGORY_TEXT, DocumentStorageManager.classifyCategory("text/markdown", "notes.md"))
+        assertEquals(DocumentStorageManager.CATEGORY_PDF, DocumentStorageManager.classifyCategory("application/pdf", "manual.pdf"))
+        assertEquals(DocumentStorageManager.CATEGORY_IMAGE, DocumentStorageManager.classifyCategory("image/png", "sketch.png"))
+        assertEquals(DocumentStorageManager.CATEGORY_AUDIO, DocumentStorageManager.classifyCategory("audio/mpeg", "voice.mp3"))
+        assertEquals(DocumentStorageManager.CATEGORY_VIDEO, DocumentStorageManager.classifyCategory("video/mp4", "clip.mp4"))
+        assertEquals(DocumentStorageManager.CATEGORY_FILE, DocumentStorageManager.classifyCategory("application/octet-stream", "archive.bin"))
+    }
+
+    @Test
+    fun boundedReaderRejectsFilesAboveLimit() {
+        val data = ByteArray(1024) { 0x2A }
+        val ok = DocumentStorageManager.readBytesBounded(ByteArrayInputStream(data), maxBytes = 1024)
+        assertEquals(1024, ok.size)
+
+        try {
+            DocumentStorageManager.readBytesBounded(ByteArrayInputStream(data), maxBytes = 512)
+            fail("Expected IOException when document exceeds limit")
+        } catch (e: IOException) {
+            assertEquals(DocumentStorageManager.OVERSIZE_MESSAGE, e.message)
+        }
+    }
+
+    @Test
+    fun backupRoundTripPreservesDocumentMetadataAndBinaryBytes() {
+        val rawBytes = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x37)
+        val doc = DocumentEntity(
+            id = "doc-12345678",
+            fileName = "Blueprint.pdf",
+            mimeType = "application/pdf",
+            category = DocumentStorageManager.CATEGORY_PDF,
+            byteSize = rawBytes.size.toLong(),
+            notes = "Reference PDF for Mama",
+            tags = "reference, pdf",
+            extractedText = "PDF document (2 pages, 8 B)",
+            storageFileName = DocumentStorageManager.safeStorageFileName("doc-12345678"),
+            createdAt = 1_700_000_000_000L,
+            updatedAt = 1_700_000_100_000L,
+        )
+        val payload = BackupDocumentPayload(entity = doc, bytes = rawBytes)
+
+        val json = BackupSerializer.exportToJson(
+            memories = emptyList(),
+            journalEntries = emptyList(),
+            exportedAtIso = "2026-12-13T17:30:00Z",
+            documents = listOf(payload),
+        )
+        assertTrue(json.contains("\"documents\": 1"))
+
+        val parsed = BackupSerializer.importFromJson(json).getOrThrow()
+        assertEquals(1, parsed.documents.size)
+        assertEquals(doc, parsed.documents.single().entity)
+        assertArrayEquals(rawBytes, parsed.documents.single().bytes)
+
+        val plan = parsed.planRestore(emptyList(), emptyList(), emptyList())
+        assertEquals(1, plan.documents.size)
+        assertEquals(0, plan.replacements)
+
+        val obsidian = BackupSerializer.buildObsidianMarkdownFiles(
+            memories = emptyList(),
+            journalEntries = emptyList(),
+            documents = listOf(doc),
+        )
+        assertTrue(obsidian.any { it.folder == "Documents" && it.fileName == "Documents Index.md" })
+        assertEquals("Blueprint-doc-1234.pdf", BackupSerializer.externalDocumentFileName(doc))
+    }
+}

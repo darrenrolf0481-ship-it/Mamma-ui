@@ -36,6 +36,31 @@ data class JournalEntryEntity(
 )
 
 /**
+ * Persistent user-uploaded documents (text, Markdown, PDF, images, audio, video, general files)
+ * chosen explicitly via Android SAF. Raw file bytes live in app-private `filesDir/documents/`
+ * and are exported outside the APK in SAF backups alongside Memories and Journals.
+ */
+@Entity(tableName = "documents")
+data class DocumentEntity(
+    @PrimaryKey val id: String,
+    val fileName: String,
+    val mimeType: String,
+    val category: String, // "TEXT", "PDF", "IMAGE", "AUDIO", "VIDEO", "FILE"
+    val byteSize: Long,
+    val notes: String = "",
+    val tags: String = "",
+    val extractedText: String = "",
+    val storageFileName: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+) {
+    fun tagList(): List<String> = tags
+        .split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+}
+
+/**
  * Strictly stores timestamp, allowlisted action code, and ok/fail status only.
  * No content fields exist in this table by design.
  */

@@ -27,9 +27,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
@@ -65,7 +69,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.DocumentStorageManager
 import com.example.data.backup.SafTransferSummary
+import com.example.data.local.DocumentEntity
 import com.example.data.local.MemoryEntity
 import com.example.ui.VaultCounts
 import com.example.ui.components.StabilityAccentBar
@@ -89,7 +95,13 @@ fun MemoryVaultScreen(
     onRequestExportFolder: () -> Unit,
     onRequestImportFile: () -> Unit,
     modifier: Modifier = Modifier,
+    documents: List<DocumentEntity> = emptyList(),
+    onUploadDocument: () -> Unit = {},
+    onUpdateDocumentMetadata: (DocumentEntity, String, String) -> Unit = { _, _, _ -> },
+    onDeleteDocument: (DocumentEntity) -> Unit = {},
+    onAttachDocumentToChat: (DocumentEntity) -> Unit = {},
 ) {
+    var vaultMode by rememberSaveable { mutableStateOf("MEMORIES") } // "MEMORIES" or "DOCUMENTS"
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var pinnedOnly by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -99,6 +111,24 @@ fun MemoryVaultScreen(
     var sortMenu by remember { mutableStateOf(false) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var deletingMemory by remember { mutableStateOf<MemoryEntity?>(null) }
+    var editingDocument by remember { mutableStateOf<DocumentEntity?>(null) }
+    var deletingDocument by remember { mutableStateOf<DocumentEntity?>(null) }
+
+    val filteredDocuments = remember(documents, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            documents
+        } else {
+            documents.filter { doc ->
+                doc.fileName.lowercase().contains(q) ||
+                    doc.category.lowercase().contains(q) ||
+                    doc.mimeType.lowercase().contains(q) ||
+                    doc.notes.lowercase().contains(q) ||
+                    doc.tags.lowercase().contains(q) ||
+                    doc.extractedText.lowercase().contains(q)
+            }
+        }
+    }
 
     val filtered = remember(memories, searchQuery, pinnedOnly, sort, tagFilter) {
         val q = searchQuery.trim().lowercase()
@@ -163,7 +193,7 @@ fun MemoryVaultScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "${counts.totalMemories} memories (${counts.pinnedMemories} pinned) • ${counts.totalJournals} journal days",
+                                text = "${counts.totalMemories} memories (${counts.pinnedMemories} pinned) • ${counts.totalJournals} journal days • ${counts.totalDocuments} docs",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f),
                             )
@@ -228,12 +258,39 @@ fun MemoryVaultScreen(
 
                     if (lastSafSummary != null) {
                         Text(
-                            text = "Last SAF sync (${lastSafSummary.fileName}): Memories ${lastSafSummary.memoriesBefore}→${lastSafSummary.memoriesAfter}, Journal ${lastSafSummary.journalsBefore}→${lastSafSummary.journalsAfter}",
+                            text = "Last SAF sync (${lastSafSummary.fileName}): Memories ${lastSafSummary.memoriesBefore}→${lastSafSummary.memoriesAfter}, Journal ${lastSafSummary.journalsBefore}→${lastSafSummary.journalsAfter}, Docs ${lastSafSummary.documentsBefore}→${lastSafSummary.documentsAfter}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
+            }
+
+            // Vault section switcher: Memories vs Persistent Documents
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = vaultMode == "MEMORIES",
+                    onClick = { vaultMode = "MEMORIES" },
+                    label = { Text("Memories (${counts.totalMemories})") },
+                    modifier = Modifier.testTag("vault_mode_memories_chip"),
+                )
+                FilterChip(
+                    selected = vaultMode == "DOCUMENTS",
+                    onClick = { vaultMode = "DOCUMENTS" },
+                    label = { Text("Documents (${counts.totalDocuments})") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.AttachFile,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("vault_mode_documents_chip"),
+                )
             }
 
             // Search + Pinned filter
@@ -271,36 +328,122 @@ fun MemoryVaultScreen(
                         .testTag("vault_search_input"),
                 )
             }
-            Row(Modifier.horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = pinnedOnly,
-                    onClick = { pinnedOnly = !pinnedOnly },
-                    label = { Text(stringResource(R.string.vault_filter_pinned)) },
-                    leadingIcon = {
+            if (vaultMode == "MEMORIES") {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = pinnedOnly,
+                        onClick = { pinnedOnly = !pinnedOnly },
+                        label = { Text(stringResource(R.string.vault_filter_pinned)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (pinnedOnly) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        modifier = Modifier.testTag("vault_pinned_filter_chip"),
+                    )
+                    Box {
+                        TextButton(onClick = { sortMenu = true }) { Text(sort) }
+                        DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                            listOf("Newest", "Oldest", "Title", "Updated").forEach { option ->
+                                DropdownMenuItem(text = { Text(option) }, onClick = { sort = option; sortMenu = false })
+                            }
+                        }
+                    }
+                    tagFilter?.let { tag ->
+                        FilterChip(selected = true, onClick = { tagFilter = null }, label = { Text("#$tag ×") })
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = onUploadDocument,
+                        enabled = !isTransferringSaf,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_upload_document_button"),
+                    ) {
                         Icon(
-                            imageVector = if (pinnedOnly) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            imageVector = Icons.Filled.AttachFile,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(18.dp),
                         )
-                    },
-                    modifier = Modifier.testTag("vault_pinned_filter_chip"),
-                )
-                Box {
-                    TextButton(onClick = { sortMenu = true }) { Text(sort) }
-                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                        listOf("Newest", "Oldest", "Title", "Updated").forEach { option ->
-                            DropdownMenuItem(text = { Text(option) }, onClick = { sort = option; sortMenu = false })
+                        Spacer(Modifier.width(8.dp))
+                        Text("Upload Document (Text, PDF, Image, Audio…)")
+                    }
+                    Text(
+                        text = "Documents stay locally (up to 5 MB each) and export outside the APK in SAF backups. Camera snapshots remain RAM-only.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // List of memories OR uploaded documents
+            if (vaultMode == "DOCUMENTS") {
+                if (filteredDocuments.isEmpty()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(28.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Description,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (documents.isEmpty()) "No documents uploaded yet" else "No matching documents",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = if (documents.isEmpty()) {
+                                    "Upload text, Markdown, PDF, images, audio, or other files. They stay on-device and back up outside the APK via SAF Export."
+                                } else {
+                                    "Try a different search keyword."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 84.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        itemsIndexed(filteredDocuments, key = { _, doc -> doc.id }) { _, doc ->
+                            DocumentCard(
+                                document = doc,
+                                onAttachToChat = { onAttachDocumentToChat(doc) },
+                                onEdit = { editingDocument = doc },
+                                onDelete = { deletingDocument = doc },
+                            )
                         }
                     }
                 }
-                tagFilter?.let { tag ->
-                    FilterChip(selected = true, onClick = { tagFilter = null }, label = { Text("#$tag ×") })
-                }
-            }
-            // List of memories
-            if (filtered.isEmpty()) {
+            } else if (filtered.isEmpty()) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
@@ -360,8 +503,12 @@ fun MemoryVaultScreen(
 
         FloatingActionButton(
             onClick = {
-                editingId = null
-                showEditor = true
+                if (vaultMode == "DOCUMENTS") {
+                    onUploadDocument()
+                } else {
+                    editingId = null
+                    showEditor = true
+                }
             },
             containerColor = MaterialTheme.colorScheme.tertiary,
             contentColor = MaterialTheme.colorScheme.onTertiary,
@@ -371,10 +518,53 @@ fun MemoryVaultScreen(
                 .testTag("vault_add_fab"),
         ) {
             Icon(
-                imageVector = Icons.Filled.Add,
-                contentDescription = stringResource(R.string.vault_add_cd),
+                imageVector = if (vaultMode == "DOCUMENTS") Icons.Filled.AttachFile else Icons.Filled.Add,
+                contentDescription = if (vaultMode == "DOCUMENTS") "Upload document" else stringResource(R.string.vault_add_cd),
             )
         }
+    }
+
+    val docToEdit = editingDocument
+    if (docToEdit != null) {
+        DocumentMetadataDialog(
+            document = docToEdit,
+            onDismiss = { editingDocument = null },
+            onSave = { notes, tags ->
+                onUpdateDocumentMetadata(docToEdit, notes, tags)
+                editingDocument = null
+            },
+        )
+    }
+
+    val docToDelete = deletingDocument
+    if (docToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { deletingDocument = null },
+            title = { Text("Delete document?") },
+            text = {
+                Text("This permanently removes \"${docToDelete.fileName}\" from local storage. Consider exporting a SAF backup first.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteDocument(docToDelete)
+                        deletingDocument = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("vault_doc_delete_confirm_button"),
+                ) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingDocument = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
     }
 
     if (showEditor && (editingId == null || editingMemory != null)) {
@@ -608,6 +798,172 @@ private fun MemoryEditorDialog(
                 enabled = title.isNotBlank() || body.isNotBlank(),
                 modifier = Modifier.testTag("memory_save_button"),
             ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun DocumentCard(
+    document: DocumentEntity,
+    onAttachToChat: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(
+                            text = document.category,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    Text(
+                        text = document.fileName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = DocumentStorageManager.formatByteSize(document.byteSize),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (document.notes.isNotBlank()) {
+                Text(
+                    text = document.notes,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (document.extractedText.isNotBlank()) {
+                Text(
+                    text = document.extractedText.take(260),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "${document.mimeType} • ${VAULT_DATE_FORMATTER.format(Instant.ofEpochMilli(document.updatedAt))}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = onAttachToChat) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Attach document to chat",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(onClick = onEdit) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Edit document notes",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = "Delete document",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DocumentMetadataDialog(
+    document: DocumentEntity,
+    onDismiss: () -> Unit,
+    onSave: (notes: String, tags: String) -> Unit,
+) {
+    var notes by rememberSaveable(document.id) { mutableStateOf(document.notes) }
+    var tags by rememberSaveable(document.id) { mutableStateOf(document.tags) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Document Notes") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${document.fileName} (${document.category}, ${DocumentStorageManager.formatByteSize(document.byteSize)})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notes / Context for Mama") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = tags,
+                    onValueChange = { tags = it },
+                    label = { Text("Tags (comma separated)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(notes, tags) }) {
                 Text(stringResource(R.string.action_save))
             }
         },

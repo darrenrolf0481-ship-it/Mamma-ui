@@ -24,6 +24,9 @@ data class SafTransferSummary(
     val bundleMemories: Int,
     val bundleJournals: Int,
     val failedMirrors: Int = 0,
+    val documentsBefore: Int = 0,
+    val documentsAfter: Int = 0,
+    val bundleDocuments: Int = 0,
 )
 
 data class ExportReport(val fileName: String, val failedMirrors: Int)
@@ -46,6 +49,7 @@ class SafBackupManager(private val context: Context) {
         treeUri: Uri,
         jsonParts: List<String>,
         obsidianFiles: List<ObsidianMarkdownFile> = emptyList(),
+        externalDocuments: List<ExternalDocumentFile> = emptyList(),
     ): Result<ExportReport> =
         withContext(Dispatchers.IO) {
             try {
@@ -68,7 +72,7 @@ class SafBackupManager(private val context: Context) {
             }
 
             var failed = 0
-            val root = if (obsidianFiles.isEmpty()) null else runCatching {
+            val root = if (obsidianFiles.isEmpty() && externalDocuments.isEmpty()) null else runCatching {
                 getOrCreateSubdir(directory, "Obsidian")
             }.getOrNull()
             val folders = mutableMapOf<String, DocumentFile?>()
@@ -78,6 +82,15 @@ class SafBackupManager(private val context: Context) {
                         root?.let { getOrCreateSubdir(it, file.folder) }
                     } ?: return@runCatching false
                     writeOrReplaceTextFile(folder, "text/markdown", file.fileName, file.content)
+                }.getOrDefault(false)
+                if (!written) failed++
+            }
+            for (doc in externalDocuments) {
+                val written = runCatching {
+                    val folder = folders.getOrPut("Documents") {
+                        root?.let { getOrCreateSubdir(it, "Documents") }
+                    } ?: return@runCatching false
+                    writeOrReplaceBinaryFile(folder, doc.mimeType, doc.fileName, doc.bytes)
                 }.getOrDefault(false)
                 if (!written) failed++
             }
@@ -122,13 +135,20 @@ class SafBackupManager(private val context: Context) {
         mimeType: String,
         fileName: String,
         content: String,
+    ): Boolean = writeOrReplaceBinaryFile(dir, mimeType, fileName, content.toByteArray(Charsets.UTF_8))
+
+    private fun writeOrReplaceBinaryFile(
+        dir: DocumentFile,
+        mimeType: String,
+        fileName: String,
+        bytes: ByteArray,
     ): Boolean {
         val target = dir.findFile(fileName)?.takeIf { it.isFile }
-            ?: dir.createFile(mimeType, fileName)
+            ?: dir.createFile(mimeType.ifBlank { "application/octet-stream" }, fileName)
             ?: return false
         val output = context.contentResolver.openOutputStream(target.uri, "wt") ?: return false
         output.use { stream ->
-            stream.write(content.toByteArray(Charsets.UTF_8))
+            stream.write(bytes)
             stream.flush()
         }
         return true

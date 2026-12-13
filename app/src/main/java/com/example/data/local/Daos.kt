@@ -69,6 +69,30 @@ interface JournalDao {
 }
 
 @Dao
+interface DocumentDao {
+    @Query("SELECT * FROM documents ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<DocumentEntity>>
+
+    @Query("SELECT * FROM documents ORDER BY updatedAt DESC")
+    suspend fun getAllOnce(): List<DocumentEntity>
+
+    @Query("SELECT * FROM documents WHERE id = :id LIMIT 1")
+    suspend fun findById(id: String): DocumentEntity?
+
+    @Query("SELECT COUNT(*) FROM documents")
+    fun observeTotalCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(document: DocumentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(documents: List<DocumentEntity>)
+
+    @Query("DELETE FROM documents WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
 interface DiagnosticLogDao {
     @Query("SELECT * FROM diagnostic_logs ORDER BY timestamp DESC, id DESC LIMIT 100")
     fun observeLatest100(): Flow<List<DiagnosticLogEntity>>

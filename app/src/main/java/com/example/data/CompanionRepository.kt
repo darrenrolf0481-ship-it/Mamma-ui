@@ -8,12 +8,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.net.Uri
+import com.example.data.backup.BackupDocumentPayload
 import com.example.data.backup.BackupSerializer
+import com.example.data.backup.ExternalDocumentFile
 import com.example.data.backup.SafBackupManager
 import com.example.data.backup.SafTransferSummary
 import com.example.data.local.AppDatabase
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DiagnosticLogEntity
+import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
 import com.example.data.network.LlmClient
@@ -62,14 +65,17 @@ class CompanionRepository(
     private val githubReadClient: GitHubReadClient = GitHubReadClient(),
     private val mcpHttpClient: McpHttpClient = McpHttpClient(),
     private val supermemoryClient: SupermemoryClient = SupermemoryClient(),
+    private val documentStorageManager: DocumentStorageManager? = null,
 ) {
     fun chatMessages(limit: Int) = database.chatMessageDao().observeRecent(limit)
     val memories: Flow<List<MemoryEntity>> = database.memoryDao().observeAll()
     val journalEntries: Flow<List<JournalEntryEntity>> = database.journalDao().observeAll()
+    val documents: Flow<List<DocumentEntity>> = database.documentDao().observeAll()
     val diagnosticLogs: Flow<List<DiagnosticLogEntity>> = database.diagnosticLogDao().observeLatest100()
     val totalMemoryCount: Flow<Int> = database.memoryDao().observeTotalCount()
     val pinnedMemoryCount: Flow<Int> = database.memoryDao().observePinnedCount()
     val totalJournalCount: Flow<Int> = database.journalDao().observeTotalCount()
+    val totalDocumentCount: Flow<Int> = database.documentDao().observeTotalCount()
     val settings: StateFlow<AppSettings> = settingsManager.settings
     val isHardwareKeystoreBacked: Boolean = settingsManager.isHardwareKeystoreBacked
 
@@ -284,18 +290,97 @@ class CompanionRepository(
         recordDiagnostic(DiagnosticAction.JOURNAL_DELETE, ok = true)
     }
 
+    suspend fun importDocumentFromSaf(
+        uri: Uri,
+        notes: String = "",
+        tags: String = "",
+    ): Result<DocumentEntity> {
+        val storage = documentStorageManager
+            ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
+        return storage.importFromSafUri(uri = uri, notes = notes, tags = tags).fold(
+            onSuccess = { entity ->
+                database.documentDao().upsert(entity)
+                recordDiagnostic(DiagnosticAction.DOCUMENT_SAVE, ok = true)
+                Result.success(entity)
+            },
+            onFailure = { err ->
+                recordDiagnostic(DiagnosticAction.DOCUMENT_SAVE, ok = false)
+                Result.failure(err)
+            },
+        )
+    }
+
+    suspend fun updateDocumentMetadata(
+        document: DocumentEntity,
+        notes: String,
+        tags: String,
+    ) {
+        val normalizedTags = tags
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(", ")
+        database.documentDao().upsert(
+            document.copy(
+                notes = notes.trim(),
+                tags = normalizedTags,
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
+        recordDiagnostic(DiagnosticAction.DOCUMENT_SAVE, ok = true)
+    }
+
+    suspend fun deleteDocument(document: DocumentEntity) {
+        database.documentDao().deleteById(document.id)
+        documentStorageManager?.deleteFile(document.storageFileName)
+        recordDiagnostic(DiagnosticAction.DOCUMENT_DELETE, ok = true)
+    }
+
+    suspend fun decodeDocumentImageForChat(document: DocumentEntity): Result<CameraSnapshotResult> {
+        val storage = documentStorageManager
+            ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
+        return storage.decodeImageForChat(document)
+    }
+
     suspend fun exportToSafFolder(treeUri: Uri): Result<SafTransferSummary> {
-        val (memoriesSnapshot, journalsSnapshot) = database.withTransaction {
-            database.memoryDao().getAllOnce() to database.journalDao().getAllOnce()
+        val (memoriesSnapshot, journalsSnapshot, documentsSnapshot) = database.withTransaction {
+            Triple(
+                database.memoryDao().getAllOnce(),
+                database.journalDao().getAllOnce(),
+                database.documentDao().getAllOnce(),
+            )
+        }
+        val docPayloads = documentsSnapshot.map { doc ->
+            BackupDocumentPayload(
+                entity = doc,
+                bytes = documentStorageManager?.readBytes(doc.storageFileName),
+            )
         }
         val parts = withContext(Dispatchers.Default) {
-            BackupSerializer.exportParts(memoriesSnapshot, journalsSnapshot)
+            BackupSerializer.exportParts(
+                memories = memoriesSnapshot,
+                journals = journalsSnapshot,
+                documents = docPayloads,
+            )
         }
         val obsidianFiles = withContext(Dispatchers.Default) {
-            BackupSerializer.buildObsidianMarkdownFiles(memoriesSnapshot, journalsSnapshot)
+            BackupSerializer.buildObsidianMarkdownFiles(
+                memories = memoriesSnapshot,
+                journalEntries = journalsSnapshot,
+                documents = documentsSnapshot,
+            )
+        }
+        val externalDocs = docPayloads.mapNotNull { payload ->
+            val rawBytes = payload.bytes ?: return@mapNotNull null
+            ExternalDocumentFile(
+                fileName = BackupSerializer.externalDocumentFileName(payload.entity),
+                mimeType = payload.entity.mimeType,
+                bytes = rawBytes,
+            )
         }
 
-        return safBackupManager.writeBundleToFolder(treeUri, parts, obsidianFiles).fold(
+        return safBackupManager.writeBundleToFolder(treeUri, parts, obsidianFiles, externalDocs).fold(
             onSuccess = { report ->
                 recordDiagnostic(DiagnosticAction.SAF_EXPORT, ok = report.failedMirrors == 0)
                 Result.success(
@@ -308,6 +393,9 @@ class CompanionRepository(
                         journalsAfter = journalsSnapshot.size,
                         bundleMemories = memoriesSnapshot.size,
                         bundleJournals = journalsSnapshot.size,
+                        documentsBefore = documentsSnapshot.size,
+                        documentsAfter = documentsSnapshot.size,
+                        bundleDocuments = documentsSnapshot.size,
                     )
                 )
             },
@@ -322,24 +410,50 @@ class CompanionRepository(
         val (name, json) = safBackupManager.readBundleFromDocument(documentUri).getOrThrow()
         val bundle = withContext(Dispatchers.Default) { BackupSerializer.importFromJson(json).getOrThrow() }
         return database.withTransaction {
-            RestorePreview(name, bundle, bundle.planRestore(
-                database.memoryDao().getAllOnce(), database.journalDao().getAllOnce()
-            ))
+            RestorePreview(
+                name,
+                bundle,
+                bundle.planRestore(
+                    database.memoryDao().getAllOnce(),
+                    database.journalDao().getAllOnce(),
+                    database.documentDao().getAllOnce(),
+                ),
+            )
         }
     }
 
-    suspend fun restore(preview: RestorePreview): SafTransferSummary = database.withTransaction {
-        val memories = database.memoryDao().getAllOnce()
-        val journals = database.journalDao().getAllOnce()
-        val plan = preview.bundle.planRestore(memories, journals)
-        check(plan == preview.plan) { "Local data changed. Review the backup again." }
-        database.memoryDao().upsertAll(plan.memories)
-        database.journalDao().upsertAll(plan.journals)
-        recordDiagnostic(DiagnosticAction.SAF_IMPORT, ok = true)
-        SafTransferSummary(
-            preview.fileName, memories.size, database.memoryDao().getAllOnce().size,
-            journals.size, database.journalDao().getAllOnce().size, plan.memories.size, plan.journals.size,
-        )
+    suspend fun restore(preview: RestorePreview): SafTransferSummary {
+        val summary = database.withTransaction {
+            val memories = database.memoryDao().getAllOnce()
+            val journals = database.journalDao().getAllOnce()
+            val docs = database.documentDao().getAllOnce()
+            val plan = preview.bundle.planRestore(memories, journals, docs)
+            check(plan == preview.plan) { "Local data changed. Review the backup again." }
+            database.memoryDao().upsertAll(plan.memories)
+            database.journalDao().upsertAll(plan.journals)
+            if (plan.documents.isNotEmpty()) {
+                database.documentDao().upsertAll(plan.documents.map { it.entity })
+            }
+            recordDiagnostic(DiagnosticAction.SAF_IMPORT, ok = true)
+            SafTransferSummary(
+                fileName = preview.fileName,
+                memoriesBefore = memories.size,
+                memoriesAfter = database.memoryDao().getAllOnce().size,
+                journalsBefore = journals.size,
+                journalsAfter = database.journalDao().getAllOnce().size,
+                bundleMemories = plan.memories.size,
+                bundleJournals = plan.journals.size,
+                documentsBefore = docs.size,
+                documentsAfter = database.documentDao().getAllOnce().size,
+                bundleDocuments = plan.documents.size,
+            )
+        }
+        // Write restored document binary payloads back to app-private filesDir/documents/
+        for (docPayload in preview.plan.documents) {
+            val bytes = docPayload.bytes ?: continue
+            documentStorageManager?.writeBytes(docPayload.entity.storageFileName, bytes)
+        }
+        return summary
     }
 
     suspend fun saveSettings(updated: AppSettings): Result<Unit> {
@@ -495,6 +609,51 @@ class CompanionRepository(
                 existingCreatedAt = null,
             )
             return "Saved local memory '$title'."
+        }
+
+        override suspend fun documentList(query: String, limit: Int): String {
+            val all = database.documentDao().getAllOnce()
+            if (all.isEmpty()) return "No uploaded documents stored yet."
+            val q = query.trim().lowercase()
+            val matches = if (q.isEmpty()) {
+                all.take(limit)
+            } else {
+                all.filter { doc ->
+                    doc.fileName.lowercase().contains(q) ||
+                        doc.category.lowercase().contains(q) ||
+                        doc.mimeType.lowercase().contains(q) ||
+                        doc.notes.lowercase().contains(q) ||
+                        doc.tags.lowercase().contains(q)
+                }.take(limit)
+            }
+            if (matches.isEmpty()) return "No uploaded documents matched '$query'."
+            return matches.joinToString("\n") { doc ->
+                val sizeLabel = DocumentStorageManager.formatByteSize(doc.byteSize)
+                val notePart = if (doc.notes.isNotBlank()) " — ${doc.notes.take(120)}" else ""
+                "- [${doc.category}] ${doc.fileName} (id=${doc.id.take(8)}, $sizeLabel, ${doc.mimeType})$notePart"
+            }
+        }
+
+        override suspend fun documentRead(idOrName: String): String {
+            val needle = idOrName.trim().lowercase()
+            val all = database.documentDao().getAllOnce()
+            val match = all.firstOrNull {
+                it.id.equals(needle, ignoreCase = true) ||
+                    it.id.lowercase().startsWith(needle) ||
+                    it.fileName.equals(needle, ignoreCase = true) ||
+                    it.fileName.lowercase().contains(needle)
+            } ?: return "No uploaded document found matching '$idOrName'."
+            val sizeLabel = DocumentStorageManager.formatByteSize(match.byteSize)
+            return buildString {
+                appendLine("Document: ${match.fileName}")
+                appendLine("Category: ${match.category} | MIME: ${match.mimeType} | Size: $sizeLabel")
+                if (match.tags.isNotBlank()) appendLine("Tags: ${match.tags}")
+                if (match.notes.isNotBlank()) appendLine("Notes: ${match.notes}")
+                if (match.extractedText.isNotBlank()) {
+                    appendLine()
+                    appendLine(match.extractedText.take(6000))
+                }
+            }.trim()
         }
 
         override suspend fun journalRead(date: String?, limit: Int): String {

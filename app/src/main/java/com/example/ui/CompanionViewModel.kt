@@ -9,11 +9,13 @@ import com.example.data.RestorePreview
 import com.example.data.attempt
 import kotlinx.coroutines.flow.flatMapLatest
 import com.example.data.CompanionRepository
+import com.example.data.DocumentStorageManager
 import com.example.data.backup.SafBackupManager
 import com.example.data.backup.SafTransferSummary
 import com.example.data.local.AppDatabase
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DiagnosticLogEntity
+import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
 import com.example.avatar.AvatarReactionAnalyzer
@@ -51,6 +53,7 @@ data class VaultCounts(
     val totalMemories: Int = 0,
     val pinnedMemories: Int = 0,
     val totalJournals: Int = 0,
+    val totalDocuments: Int = 0,
 )
 
 data class BannerNotice(
@@ -82,6 +85,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         settingsManager = EncryptedSettingsManager.create(application),
         safBackupManager = SafBackupManager(application),
         sensorsManager = PhoneSensorsManager(application),
+        documentStorageManager = DocumentStorageManager(application),
     )
 
     private val _selectedTab = MutableStateFlow(CompanionTab.CHAT)
@@ -108,6 +112,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     val journalEntries: StateFlow<List<JournalEntryEntity>> = repository.journalEntries
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val documents: StateFlow<List<DocumentEntity>> = repository.documents
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val diagnosticLogs: StateFlow<List<DiagnosticLogEntity>> = repository.diagnosticLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -115,11 +122,13 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         repository.totalMemoryCount,
         repository.pinnedMemoryCount,
         repository.totalJournalCount,
-    ) { totalM, pinnedM, totalJ ->
+        repository.totalDocumentCount,
+    ) { totalM, pinnedM, totalJ, totalD ->
         VaultCounts(
             totalMemories = totalM,
             pinnedMemories = pinnedM,
             totalJournals = totalJ,
+            totalDocuments = totalD,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultCounts())
 
@@ -301,6 +310,80 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun uploadDocument(uri: Uri) {
+        if (_isTransferringSaf.value) return
+        viewModelScope.launch {
+            _isTransferringSaf.value = true
+            val result = repository.importDocumentFromSaf(uri)
+            _isTransferringSaf.value = false
+            result.fold(
+                onSuccess = { doc ->
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+                    _notice.value = BannerNotice(
+                        title = "Document Saved",
+                        message = "${doc.fileName} (${doc.category}, ${DocumentStorageManager.formatByteSize(doc.byteSize)}) saved locally. Included automatically in SAF backups.",
+                    )
+                },
+                onFailure = { err ->
+                    _notice.value = BannerNotice(
+                        title = "Upload Failed",
+                        message = err.message ?: "Could not save selected document.",
+                        isError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    fun updateDocumentMetadata(document: DocumentEntity, notes: String, tags: String) {
+        viewModelScope.launch {
+            repository.updateDocumentMetadata(document, notes, tags)
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+        }
+    }
+
+    fun deleteDocument(document: DocumentEntity) {
+        viewModelScope.launch {
+            repository.deleteDocument(document)
+            _notice.value = BannerNotice(
+                title = "Document Removed",
+                message = "Removed ${document.fileName} from local storage.",
+            )
+        }
+    }
+
+    fun attachDocumentToChat(document: DocumentEntity) {
+        viewModelScope.launch {
+            if (document.category == DocumentStorageManager.CATEGORY_IMAGE) {
+                repository.decodeDocumentImageForChat(document).fold(
+                    onSuccess = { snap ->
+                        _sensorState.value = _sensorState.value.copy(pendingCameraSnapshot = snap)
+                        if (_draft.value.isBlank()) {
+                            onChatDraftChanged("Here is my saved image document: ${document.fileName}")
+                        }
+                        selectTab(CompanionTab.CHAT)
+                    },
+                    onFailure = { err ->
+                        showNotice("Attachment Failed", err.message ?: "Could not load image.", true)
+                    },
+                )
+            } else {
+                val excerpt = buildString {
+                    append("[Document: ${document.fileName} (${document.category}, ${DocumentStorageManager.formatByteSize(document.byteSize)})]")
+                    if (document.notes.isNotBlank()) {
+                        append("\nNotes: ${document.notes}")
+                    }
+                    if (document.extractedText.isNotBlank()) {
+                        append("\n\n${document.extractedText.take(2500)}")
+                    }
+                }
+                val combined = if (_draft.value.isBlank()) excerpt else "${_draft.value}\n\n$excerpt"
+                onChatDraftChanged(combined)
+                selectTab(CompanionTab.CHAT)
+            }
+        }
+    }
+
     fun saveJournalEntry(original: JournalEntryEntity?, date: String, title: String, body: String,
                          onResult: (String?) -> Unit) {
         viewModelScope.launch {
@@ -336,8 +419,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     _notice.value = BannerNotice(
                         title = if (partial) "Markdown export incomplete" else "Export complete",
                         message = "Saved ${summary.fileName}. " + if (partial) {
-                            "${summary.failedMirrors} Markdown files could not be written."
-                        } else "${summary.bundleMemories} memories and ${summary.bundleJournals} journal days.",
+                            "${summary.failedMirrors} external mirror files could not be written."
+                        } else "${summary.bundleMemories} memories, ${summary.bundleJournals} journal days, and ${summary.bundleDocuments} documents.",
                         isError = partial,
                     )
                 },
@@ -379,7 +462,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.BACKUP_TRANSFERRED)
                     _notice.value = BannerNotice(
                         title = "Import Complete",
-                        message = "Restored ${summary.fileName} — Memories: ${summary.memoriesBefore} → ${summary.memoriesAfter} (${summary.bundleMemories} in bundle), Journal days: ${summary.journalsBefore} → ${summary.journalsAfter} (${summary.bundleJournals} in bundle).",
+                        message = "Restored ${summary.fileName} — Memories: ${summary.memoriesBefore} → ${summary.memoriesAfter}, Journal days: ${summary.journalsBefore} → ${summary.journalsAfter}, Documents: ${summary.documentsBefore} → ${summary.documentsAfter}.",
                     )
                 },
                 onFailure = { err ->

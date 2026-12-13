@@ -143,6 +143,7 @@ fun MamaCompanionApp(
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val memories by viewModel.memories.collectAsStateWithLifecycle()
     val journalEntries by viewModel.journalEntries.collectAsStateWithLifecycle()
+    val documents by viewModel.documents.collectAsStateWithLifecycle()
     val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
     val counts by viewModel.vaultCounts.collectAsStateWithLifecycle()
     val isSendingChat by viewModel.isSendingChat.collectAsStateWithLifecycle()
@@ -168,12 +169,15 @@ fun MamaCompanionApp(
             onDismissRequest = viewModel::dismissRestore,
             title = { Text("Review backup") },
             text = {
-                Text("${restore.fileName}\n\nImport ${plan.memories.size} memories and ${plan.journals.size} journal days. " +
+                Text("${restore.fileName}\n\nImport ${plan.memories.size} memories, ${plan.journals.size} journal days, and ${plan.documents.size} documents. " +
                     "${plan.replacements} existing records will be replaced with newer versions. " +
                     "${plan.skipped} older or duplicate records will be skipped.")
             },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmRestore, enabled = plan.memories.isNotEmpty() || plan.journals.isNotEmpty()) {
+                TextButton(
+                    onClick = viewModel::confirmRestore,
+                    enabled = plan.memories.isNotEmpty() || plan.journals.isNotEmpty() || plan.documents.isNotEmpty(),
+                ) {
                     Text("Import")
                 }
             },
@@ -197,6 +201,15 @@ fun MamaCompanionApp(
     ) { documentUri ->
         if (documentUri != null) {
             viewModel.importBackupFromDocument(documentUri)
+        }
+    }
+
+    // SAF file picker for persistent Document Uploads (text, PDF, image, audio, video, etc.)
+    val uploadDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { documentUri ->
+        if (documentUri != null) {
+            viewModel.uploadDocument(documentUri)
         }
     }
 
@@ -286,12 +299,17 @@ fun MamaCompanionApp(
                                     )
                                     CompanionTab.VAULT -> MemoryVaultScreen(
                                         memories = memories,
+                                        documents = documents,
                                         counts = counts,
                                         isTransferringSaf = isTransferringSaf,
                                         lastSafSummary = lastSafSummary,
                                         onSaveMemory = viewModel::saveMemory,
                                         onTogglePin = viewModel::togglePin,
                                         onDeleteMemory = viewModel::deleteMemory,
+                                        onUploadDocument = { uploadDocumentLauncher.launch(arrayOf("*/*")) },
+                                        onUpdateDocumentMetadata = viewModel::updateDocumentMetadata,
+                                        onDeleteDocument = viewModel::deleteDocument,
+                                        onAttachDocumentToChat = viewModel::attachDocumentToChat,
                                         onRequestExportFolder = { exportFolderLauncher.launch(null) },
                                         onRequestImportFile = {
                                             importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
