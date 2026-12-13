@@ -75,8 +75,8 @@ data class AppSettings(
         const val DEFAULT_LLM_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
         const val DEFAULT_LLM_MODEL = ModelFallbackRouter.DEFAULT_PRIMARY_MODEL
         val DEFAULT_LLM_FALLBACK_MODELS: String = ModelFallbackRouter.DEFAULT_FALLBACK_MODELS_TEXT
-        const val DEFAULT_PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/chat/completions"
-        const val DEFAULT_PERPLEXITY_MODEL = "sonar"
+        const val DEFAULT_PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/v1/responses"
+        const val DEFAULT_PERPLEXITY_MODEL = "fast"
         const val GITHUB_API_BASE_URL = "https://api.github.com"
         const val SUPERMEMORY_API_BASE_URL = "https://api.supermemory.ai"
         const val DEFAULT_SUPERMEMORY_CONTAINER_TAG = "darren-sage"
