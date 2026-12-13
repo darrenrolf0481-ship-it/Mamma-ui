@@ -31,7 +31,12 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "mama_companion.db",
-                ).build().also { instance = it }
+                )
+                    // Downgrade only: reopening an older build against a newer schema would otherwise
+                    // crash on open. Upgrades intentionally get NO destructive fallback — bumping
+                    // `version` requires an explicit Migration so local-first data is never wiped.
+                    .fallbackToDestructiveMigrationOnDowngrade(true)
+                    .build().also { instance = it }
             }
         }
     }

@@ -23,6 +23,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -136,16 +139,25 @@ private val SIGNAL_STARS: List<StarPoint> = listOf(
 fun SignalWaveBackdrop(
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "mama_signal_wave")
-    val breath by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "signal_breath",
-    )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val isResumed = lifecycleState == Lifecycle.State.RESUMED
+    // Static when backgrounded/not resumed: avoids spending frames (and battery) off-screen.
+    val breathValue = if (isResumed) {
+        val transition = rememberInfiniteTransition(label = "mama_signal_wave")
+        val breath by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 12000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "signal_breath",
+        )
+        breath
+    } else {
+        0f
+    }
 
     Canvas(modifier = modifier) {
         val w = size.width
@@ -188,7 +200,7 @@ fun SignalWaveBackdrop(
         val topY = h - bandHeight
         val sx = w / 900f
         val sy = bandHeight / 360f
-        val waveDrift = sin(breath.toDouble()).toFloat() * 4.5f
+        val waveDrift = sin(breathValue.toDouble()).toFloat() * 4.5f
 
         fun mapX(vx: Float): Float = vx * sx
         fun mapY(vy: Float): Float = topY + vy * sy
@@ -273,7 +285,7 @@ fun SignalWaveBackdrop(
 
         // 6. Soft starlight dust motes from signal.svg
         SIGNAL_STARS.forEachIndexed { idx, star ->
-            val twinkle = 0.75f + 0.25f * sin((breath + idx * 0.7f).toDouble()).toFloat()
+            val twinkle = 0.75f + 0.25f * sin((breathValue + idx * 0.7f).toDouble()).toFloat()
             drawCircle(
                 color = SignalStarlight.copy(alpha = (star.alpha * twinkle * 0.85f).coerceIn(0.08f, 0.75f)),
                 radius = (star.radius * 0.95f).dp.toPx(),

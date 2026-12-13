@@ -44,29 +44,6 @@ class EndpointValidatorTest {
     }
 
     @Test
-    fun loopbackEndpointRejectsAnyNonLoopbackHost() {
-        val valid = EndpointValidator.validateLoopbackEndpoint("http://127.0.0.1:8765")
-        assertTrue(valid is UrlValidationResult.Valid)
-
-        val validHttps = EndpointValidator.validateLoopbackEndpoint("https://127.0.0.1:8765")
-        assertTrue(validHttps is UrlValidationResult.Valid)
-
-        val rejected = listOf(
-            "http://192.168.0.5:8765",
-            "http://10.0.0.2:8765",
-            "https://example.com",
-            "http://localhost:8765",
-            "http://0.0.0.0:8765",
-            "http://user:secret@127.0.0.1:8765",
-        )
-
-        rejected.forEach { url ->
-            val result = EndpointValidator.validateLoopbackEndpoint(url)
-            assertTrue("Expected loopback invalid for $url", result is UrlValidationResult.Invalid)
-        }
-    }
-
-    @Test
     fun perplexityEndpointStrictlyRequiresApiPerplexityAiHttps() {
         val valid = EndpointValidator.validatePerplexityEndpoint("https://api.perplexity.ai/chat/completions")
         assertTrue(valid is UrlValidationResult.Valid)

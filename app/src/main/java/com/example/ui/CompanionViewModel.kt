@@ -374,12 +374,24 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateSensorToggle(transform: (AppSettings) -> AppSettings) {
         val next = transform(settings.value)
         viewModelScope.launch {
-            repository.saveSettings(next)
-            val current = _sensorState.value
-            _sensorState.value = current.copy(
-                lastStatus = if (next.sensorStatusEnabled) current.lastStatus else null,
-                lastCoarseLocation = if (next.sensorLocationEnabled) current.lastCoarseLocation else null,
-                pendingCameraSnapshot = if (next.sensorCameraEnabled) current.pendingCameraSnapshot else null,
+            val result = repository.saveSettings(next)
+            result.fold(
+                onSuccess = {
+                    val current = _sensorState.value
+                    _sensorState.value = current.copy(
+                        lastStatus = if (next.sensorStatusEnabled) current.lastStatus else null,
+                        lastCoarseLocation = if (next.sensorLocationEnabled) current.lastCoarseLocation else null,
+                        pendingCameraSnapshot = if (next.sensorCameraEnabled) current.pendingCameraSnapshot else null,
+                    )
+                },
+                onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.SETTINGS_SAVED)
+                    _notice.value = BannerNotice(
+                        title = "Sensor Setting Not Saved",
+                        message = err.message ?: "Sensor setting could not be saved.",
+                        isError = true,
+                    )
+                },
             )
         }
     }

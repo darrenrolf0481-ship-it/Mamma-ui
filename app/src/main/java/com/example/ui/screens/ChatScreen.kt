@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
@@ -45,6 +47,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -57,8 +60,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +82,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.launch
 import com.example.R
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarReactionType
@@ -136,6 +143,12 @@ fun ChatScreen(
     var showAvatarStudio by rememberSaveable { mutableStateOf(false) }
     var showPortraitStage by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val listScope = rememberCoroutineScope()
+    val showJumpToBottom by remember(messages) {
+        derivedStateOf {
+            messages.isNotEmpty() && listState.canScrollForward
+        }
+    }
     val avatarState = settings.avatar
     val anySensorEnabled = settings.sensorStatusEnabled ||
         settings.sensorLocationEnabled ||
@@ -422,6 +435,31 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showJumpToBottom,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp),
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (messages.isNotEmpty()) {
+                                    listScope.launch {
+                                        listState.animateScrollToItem(messages.lastIndex)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("chat_jump_to_bottom"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Jump to latest message",
+                            )
                         }
                     }
                 }
@@ -729,19 +767,21 @@ private fun ChatBubble(
             modifier = Modifier.widthIn(max = 310.dp),
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(
-                    text = message.content,
-                    style = if (isSystem) {
-                        MaterialTheme.typography.bodySmall
-                    } else {
-                        MaterialTheme.typography.bodyMedium
-                    },
-                    color = when {
-                        isUser -> Color.White
-                        isSystem -> SystemBubbleInk
-                        else -> MaterialTheme.colorScheme.onSurface
-                    },
-                )
+                SelectionContainer {
+                    Text(
+                        text = message.content,
+                        style = if (isSystem) {
+                            MaterialTheme.typography.bodySmall
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
+                        color = when {
+                            isUser -> Color.White
+                            isSystem -> SystemBubbleInk
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = timeLabel,

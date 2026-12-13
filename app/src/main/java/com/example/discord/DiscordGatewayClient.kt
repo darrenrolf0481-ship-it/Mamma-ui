@@ -59,6 +59,7 @@ class DiscordGatewayClient(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val isStopped = AtomicBoolean(false)
+    private val hasReportedConnectOutcome = AtomicBoolean(false)
     private val activeSocket = AtomicReference<WebSocket?>(null)
     private val lastSequence = AtomicReference<Long?>(null)
     @Volatile
@@ -71,13 +72,20 @@ class DiscordGatewayClient(
     fun connect(botToken: String) {
         val trimmed = botToken.trim()
         if (trimmed.isEmpty()) {
+            reportConnectOutcome(false)
             onStateChanged(DiscordConnectionState.DISCONNECTED)
-            onConnectAttemptResult(false)
             return
         }
+        hasReportedConnectOutcome.set(false)
         currentToken = trimmed
         isStopped.set(false)
         openSocket()
+    }
+
+    private fun reportConnectOutcome(ok: Boolean) {
+        if (hasReportedConnectOutcome.compareAndSet(false, true)) {
+            onConnectAttemptResult(ok)
+        }
     }
 
     fun disconnect(finalState: DiscordConnectionState = DiscordConnectionState.STOPPED) {
@@ -95,8 +103,8 @@ class DiscordGatewayClient(
         if (isStopped.get()) return
         val gatewayCheck = EndpointValidator.validateDiscordGatewayUrl(AppSettings.DISCORD_GATEWAY_URL)
         if (gatewayCheck !is UrlValidationResult.Valid) {
+            reportConnectOutcome(false)
             onStateChanged(DiscordConnectionState.DISCONNECTED)
-            onConnectAttemptResult(false)
             return
         }
 
@@ -261,7 +269,7 @@ class DiscordGatewayClient(
                             val selfId = (userObj?.get("id") as? String).orEmpty()
                             onReady(selfId)
                             onStateChanged(DiscordConnectionState.CONNECTED)
-                            onConnectAttemptResult(true)
+                            reportConnectOutcome(true)
                         }
 
                         "MESSAGE_CREATE" -> {
@@ -292,8 +300,8 @@ class DiscordGatewayClient(
             // Fatal Discord close codes (4004 Authentication failed, 4013/4014 Invalid/Disallowed intents)
             if (code == 4004 || code == 4013 || code == 4014) {
                 isStopped.set(true)
+                reportConnectOutcome(false)
                 onStateChanged(DiscordConnectionState.DISCONNECTED)
-                onConnectAttemptResult(false)
             } else {
                 onStateChanged(DiscordConnectionState.DISCONNECTED)
                 scheduleReconnect()
@@ -303,8 +311,8 @@ class DiscordGatewayClient(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             heartbeatJob?.cancel()
             if (isStopped.get()) return
+            reportConnectOutcome(false)
             onStateChanged(DiscordConnectionState.DISCONNECTED)
-            onConnectAttemptResult(false)
             scheduleReconnect()
         }
     }

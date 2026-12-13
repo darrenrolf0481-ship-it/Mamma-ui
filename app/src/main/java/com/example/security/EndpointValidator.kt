@@ -63,47 +63,6 @@ object EndpointValidator {
     }
 
     /**
-     * Validates the optional local Phone Tools loopback base URL.
-     * Strictly restricts host to 127.0.0.1 over http:// or https://.
-     */
-    fun validateLoopbackEndpoint(rawUrl: String): UrlValidationResult {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isEmpty()) {
-            return UrlValidationResult.Invalid("Loopback URL cannot be empty.")
-        }
-        if (trimmed.any { it.isWhitespace() }) {
-            return UrlValidationResult.Invalid("Loopback URL must not contain whitespace.")
-        }
-
-        val uri = try {
-            URI(trimmed)
-        } catch (_: Exception) {
-            return UrlValidationResult.Invalid("Malformed loopback URL.")
-        }
-
-        val scheme = uri.scheme?.lowercase()
-        val host = uri.host?.lowercase()
-
-        if (uri.rawUserInfo != null) {
-            return UrlValidationResult.Invalid("Credentials inside URL are not permitted.")
-        }
-        if (scheme != "http" && scheme != "https") {
-            return UrlValidationResult.Invalid("Loopback URL must use http://127.0.0.1 or https://127.0.0.1.")
-        }
-        if (host != "127.0.0.1") {
-            return UrlValidationResult.Invalid("Phone Tools loopback must target 127.0.0.1 only.")
-        }
-        if (uri.port != -1 && (uri.port < 1 || uri.port > 65535)) {
-            return UrlValidationResult.Invalid("Port number is out of range.")
-        }
-
-        return UrlValidationResult.Valid(
-            normalizedUrl = trimmed.trimEnd('/'),
-            isLoopback = true,
-        )
-    }
-
-    /**
      * Validates Perplexity web search URL. Strictly requires https://api.perplexity.ai.
      */
     fun validatePerplexityEndpoint(rawUrl: String): UrlValidationResult {

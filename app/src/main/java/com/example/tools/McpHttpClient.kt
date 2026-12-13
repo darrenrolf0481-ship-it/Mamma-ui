@@ -23,8 +23,9 @@ data class McpDiscoveredTool(
 
 /**
  * Minimal HTTP JSON-RPC 2.0 MCP client supporting ONLY `tools/list` and `tools/call`.
- * Strictly validates server URLs via [EndpointValidator.validateMcpEndpoint] (HTTPS or 127.0.0.1 only).
- * Zero stdio, zero process spawning, zero logging interceptors, and no redirects.
+ * Performs the required MCP `initialize` handshake (and best-effort `notifications/initialized`)
+ * before tool operations. Strictly validates server URLs via [EndpointValidator.validateMcpEndpoint]
+ * (HTTPS or 127.0.0.1 only). Zero stdio, zero process spawning, zero logging interceptors, and no redirects.
  */
 class McpHttpClient {
 
@@ -43,10 +44,20 @@ class McpHttpClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val requestCounter = AtomicInteger(1)
 
+    @Volatile
+    private var initializedKey: String? = null
+    private val initLock = Any()
+
     suspend fun listTools(
         serverUrl: String,
         bearerToken: String = "",
     ): Result<List<McpDiscoveredTool>> = withContext(Dispatchers.IO) {
+        val initResult = ensureInitialized(serverUrl = serverUrl, bearerToken = bearerToken)
+        if (initResult.isFailure) {
+            return@withContext Result.failure(
+                initResult.exceptionOrNull() ?: IOException("MCP initialize failed.")
+            )
+        }
         val rpcResult = postJsonRpc(
             serverUrl = serverUrl,
             bearerToken = bearerToken,
@@ -83,6 +94,12 @@ class McpHttpClient {
         if (trimmedName.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("MCP tool name cannot be empty."))
         }
+        val initResult = ensureInitialized(serverUrl = serverUrl, bearerToken = bearerToken)
+        if (initResult.isFailure) {
+            return@withContext Result.failure(
+                initResult.exceptionOrNull() ?: IOException("MCP initialize failed.")
+            )
+        }
         val rpcResult = postJsonRpc(
             serverUrl = serverUrl,
             bearerToken = bearerToken,
@@ -113,6 +130,52 @@ class McpHttpClient {
                 throw IOException("MCP tool error: ${DiagnosticRedactor.redactSecrets(finalText).take(200)}")
             }
             finalText
+        }
+    }
+
+    private fun ensureInitialized(serverUrl: String, bearerToken: String): Result<Unit> {
+        val validation = EndpointValidator.validateMcpEndpoint(serverUrl)
+        if (validation !is UrlValidationResult.Valid) {
+            return Result.failure(
+                IllegalArgumentException((validation as UrlValidationResult.Invalid).reason)
+            )
+        }
+        val key = validation.normalizedUrl + "\u0000" + bearerToken.trim()
+        synchronized(initLock) {
+            if (initializedKey == key) return Result.success(Unit)
+
+            val initResult = postJsonRpc(
+                serverUrl = serverUrl,
+                bearerToken = bearerToken,
+                method = "initialize",
+                params = mapOf(
+                    "protocolVersion" to MCP_PROTOCOL_VERSION,
+                    "capabilities" to emptyMap<String, Any?>(),
+                    "clientInfo" to mapOf(
+                        "name" to "ADHD-Companion",
+                        "version" to "1.0.0",
+                    ),
+                ),
+            )
+            if (initResult.isFailure) {
+                return Result.failure(initResult.exceptionOrNull() ?: IOException("MCP initialize failed."))
+            }
+            val resultObj = initResult.getOrNull().orEmpty()
+            val protocol = (resultObj["protocolVersion"] as? String)?.trim().orEmpty()
+            if (protocol.isEmpty()) {
+                return Result.failure(IOException("MCP initialize response missing protocolVersion."))
+            }
+
+            // Best-effort notification; servers that don't require it can ignore/fail this silently.
+            postJsonRpcNotification(
+                serverUrl = serverUrl,
+                bearerToken = bearerToken,
+                method = "notifications/initialized",
+                params = emptyMap(),
+            )
+
+            initializedKey = key
+            return Result.success(Unit)
         }
     }
 
@@ -180,7 +243,42 @@ class McpHttpClient {
         }
     }
 
+    private fun postJsonRpcNotification(
+        serverUrl: String,
+        bearerToken: String,
+        method: String,
+        params: Map<String, Any?>,
+    ) {
+        val validation = EndpointValidator.validateMcpEndpoint(serverUrl)
+        if (validation !is UrlValidationResult.Valid) return
+
+        val payloadMap = mapOf<String, Any?>(
+            "jsonrpc" to "2.0",
+            "method" to method,
+            "params" to params,
+        )
+        val bodyJson = mapAdapter.toJson(payloadMap)
+
+        val builder = Request.Builder()
+            .url(validation.normalizedUrl)
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Accept", "application/json")
+            .post(bodyJson.toRequestBody(jsonMediaType))
+
+        val trimmedToken = bearerToken.trim()
+        if (trimmedToken.isNotEmpty()) {
+            builder.addHeader("Authorization", "Bearer $trimmedToken")
+        }
+
+        try {
+            client.newCall(builder.build()).execute().use { /* notification: no result required */ }
+        } catch (_: Exception) {
+            // Best-effort only; initialize already succeeded.
+        }
+    }
+
     companion object {
+        private const val MCP_PROTOCOL_VERSION = "2024-11-05"
         private const val MAX_MCP_TOOLS = 24
         private const val MAX_DESC_CHARS = 240
         private const val MAX_OUTPUT_CHARS = 12_000

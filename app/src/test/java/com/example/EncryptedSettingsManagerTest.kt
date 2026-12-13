@@ -80,9 +80,6 @@ class EncryptedSettingsManagerTest {
                 llmModelId = "  test/model-1  ",
                 llmFallbackModels = "  fallback/one\nfallback/two  ",
                 llmApiKey = "  sk-test-12345678  ",
-                loopbackEnabled = true,
-                loopbackBaseUrl = "  http://127.0.0.1:8765  ",
-                loopbackBearerToken = "  local-token-xyz  ",
                 includeMemoryContext = false,
                 includeJournalContext = true,
                 maxContextMemories = 99,
@@ -95,9 +92,6 @@ class EncryptedSettingsManagerTest {
         assertEquals("test/model-1", reloaded.llmModelId)
         assertEquals("fallback/one\nfallback/two", reloaded.llmFallbackModels)
         assertEquals("sk-test-12345678", reloaded.llmApiKey)
-        assertTrue(reloaded.loopbackEnabled)
-        assertEquals("http://127.0.0.1:8765", reloaded.loopbackBaseUrl)
-        assertEquals("local-token-xyz", reloaded.loopbackBearerToken)
         assertFalse(reloaded.includeMemoryContext)
         assertTrue(reloaded.includeJournalContext)
         assertEquals(AppSettings.MAX_CONTEXT_MEMORIES, reloaded.maxContextMemories)
@@ -114,9 +108,6 @@ class EncryptedSettingsManagerTest {
                 llmModelId = "test/model-2",
                 llmFallbackModels = "meta/muse-ember\nparticle-ai/particle-1:free",
                 llmApiKey = "sk-secret-key",
-                loopbackEnabled = true,
-                loopbackBaseUrl = "http://127.0.0.1:8765",
-                loopbackBearerToken = "bearer-secret",
                 perplexityEnabled = true,
                 perplexityApiKey = "pplx-secret-9999",
                 perplexityModel = "sonar-pro",
@@ -144,7 +135,6 @@ class EncryptedSettingsManagerTest {
 
         val afterClear = manager.settings.value
         assertEquals("", afterClear.llmApiKey)
-        assertEquals("", afterClear.loopbackBearerToken)
         assertEquals("", afterClear.perplexityApiKey)
         assertEquals("", afterClear.githubPat)
         assertEquals("", afterClear.mcpBearerToken)

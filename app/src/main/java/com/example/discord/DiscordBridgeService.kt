@@ -23,11 +23,13 @@ import com.example.security.EncryptedSettingsManager
 import com.example.sensors.PhoneSensorsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Optional, OFF-by-default foreground `dataSync` service hosting the Discord Bot Gateway WebSocket.
@@ -97,7 +99,9 @@ class DiscordBridgeService : Service() {
             currentSettings.discordOwnerUserId.isBlank()
         ) {
             serviceScope.launch {
-                repository.recordDiagnostic(DiagnosticAction.DISCORD_CONNECT, ok = false)
+                withContext(NonCancellable) {
+                    repository.recordDiagnostic(DiagnosticAction.DISCORD_CONNECT, ok = false)
+                }
             }
             stopBridgeAndSelf(finalState = DiscordConnectionState.DISCONNECTED)
             return
@@ -127,7 +131,9 @@ class DiscordBridgeService : Service() {
             },
             onConnectAttemptResult = { ok ->
                 serviceScope.launch {
-                    repository.recordDiagnostic(DiagnosticAction.DISCORD_CONNECT, ok = ok)
+                    withContext(NonCancellable) {
+                        repository.recordDiagnostic(DiagnosticAction.DISCORD_CONNECT, ok = ok)
+                    }
                 }
             },
         )
@@ -197,7 +203,9 @@ class DiscordBridgeService : Service() {
         if (hadClient && !hasRecordedDisconnect) {
             hasRecordedDisconnect = true
             serviceScope.launch {
-                repository.recordDiagnostic(DiagnosticAction.DISCORD_DISCONNECT, ok = true)
+                withContext(NonCancellable) {
+                    repository.recordDiagnostic(DiagnosticAction.DISCORD_DISCONNECT, ok = true)
+                }
             }
         }
     }

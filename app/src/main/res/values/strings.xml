@@ -70,11 +70,6 @@
     <string name="settings_model_label">Model ID</string>
     <string name="settings_apikey_label">API Key (Encrypted Keystore)</string>
     <string name="settings_save_button">Save Configuration</string>
-    <string name="settings_loopback_section">Local Phone Tools Loopback</string>
-    <string name="settings_loopback_toggle">Enable 127.0.0.1 loopback</string>
-    <string name="settings_loopback_url_label">Loopback Base URL</string>
-    <string name="settings_loopback_token_label">Bearer Token (Encrypted Keystore)</string>
-    <string name="settings_loopback_test_button">Test Loopback</string>
     <string name="settings_counts_section">Local Vault Status</string>
     <string name="settings_logs_section">Diagnostic Log (Last 100 Actions)</string>
     <string name="settings_logs_note">Records only timestamp, action code, and ok/fail. Never logs message, memory, journal, or key content.</string>
@@ -84,7 +79,7 @@
     <string name="settings_include_journal_context">Include recent Journal context</string>
     <string name="settings_clear_secrets_button">Clear Stored Secrets</string>
     <string name="settings_clear_secrets_dialog_title">Erase stored secrets?</string>
-    <string name="settings_clear_secrets_dialog_body">This removes your LLM API key, Perplexity API key, Supermemory API key, GitHub PAT, MCP/loopback tokens, and Discord Bot Token from encrypted Keystore storage while keeping URLs and preferences.</string>
+    <string name="settings_clear_secrets_dialog_body">This removes your LLM API key, Perplexity API key, Supermemory API key, GitHub PAT, MCP token, and Discord Bot Token from encrypted Keystore storage while keeping URLs and preferences.</string>
 
     <!-- Tools & Integrations (v4, all OFF by default) -->
     <string name="tools_section_title">Tools &amp; Integrations</string>

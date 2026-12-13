@@ -315,14 +315,20 @@ class ToolCallingOrchestrator(
                 return Result.success(finalContent)
             }
 
+            // Cap BEFORE recording the assistant turn: every recorded tool_call must have a
+            // matching role="tool" response, otherwise strict servers reject the history.
+            // Calls beyond the cap are answered with a stub result and never executed.
+            val acceptedCalls = turn.toolCalls.take(MAX_CALLS_PER_ROUND)
+            val droppedCalls = turn.toolCalls.drop(MAX_CALLS_PER_ROUND)
+
             // Record assistant tool_calls turn before appending tool responses
             workingMessages += OpenAiChatMessage(
                 role = "assistant",
                 content = turn.content,
-                toolCalls = turn.toolCalls,
+                toolCalls = acceptedCalls,
             )
 
-            for (call in turn.toolCalls.take(MAX_CALLS_PER_ROUND)) {
+            for (call in acceptedCalls) {
                 val output = executeToolCall(
                     call = call,
                     settings = settings,
@@ -333,6 +339,16 @@ class ToolCallingOrchestrator(
                     toolCallId = call.id,
                     name = call.function.name,
                     content = output,
+                )
+            }
+
+            for (call in droppedCalls) {
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                workingMessages += OpenAiChatMessage(
+                    role = "tool",
+                    toolCallId = call.id,
+                    name = call.function.name,
+                    content = "Error: Tool call skipped — at most $MAX_CALLS_PER_ROUND calls per round are allowed. Re-issue it in the next round if still needed.",
                 )
             }
         }

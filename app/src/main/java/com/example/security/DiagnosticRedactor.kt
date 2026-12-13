@@ -20,7 +20,6 @@ enum class DiagnosticAction(val code: String) {
     SAF_EXPORT("saf_export"),
     SAF_IMPORT("saf_import"),
     SETTINGS_SAVE("settings_save"),
-    LOOPBACK_PING("loopback_ping"),
     URL_REJECTED("url_rejected"),
     SENSOR_STATUS("sensor_status"),
     SENSOR_LOCATION("sensor_location"),

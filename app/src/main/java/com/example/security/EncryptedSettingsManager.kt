@@ -23,9 +23,6 @@ data class AppSettings(
     val llmModelId: String = DEFAULT_LLM_MODEL,
     val llmFallbackModels: String = DEFAULT_LLM_FALLBACK_MODELS,
     val llmApiKey: String = "",
-    val loopbackEnabled: Boolean = false,
-    val loopbackBaseUrl: String = DEFAULT_LOOPBACK_URL,
-    val loopbackBearerToken: String = "",
     val includeMemoryContext: Boolean = true,
     val includeJournalContext: Boolean = true,
     val maxContextMemories: Int = DEFAULT_MAX_CONTEXT_MEMORIES,
@@ -59,7 +56,6 @@ data class AppSettings(
 
     val hasAnyStoredSecret: Boolean
         get() = llmApiKey.isNotBlank() ||
-            loopbackBearerToken.isNotBlank() ||
             perplexityApiKey.isNotBlank() ||
             githubPat.isNotBlank() ||
             mcpBearerToken.isNotBlank() ||
@@ -70,7 +66,6 @@ data class AppSettings(
         const val DEFAULT_LLM_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
         const val DEFAULT_LLM_MODEL = ModelFallbackRouter.DEFAULT_PRIMARY_MODEL
         val DEFAULT_LLM_FALLBACK_MODELS: String = ModelFallbackRouter.DEFAULT_FALLBACK_MODELS_TEXT
-        const val DEFAULT_LOOPBACK_URL = "http://127.0.0.1:8765"
         const val DEFAULT_PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/chat/completions"
         const val DEFAULT_PERPLEXITY_MODEL = "sonar"
         const val GITHUB_API_BASE_URL = "https://api.github.com"
@@ -172,9 +167,6 @@ class EncryptedSettingsManager(
             putString(KEY_LLM_MODEL, updated.llmModelId.trim())
             putString(KEY_LLM_FALLBACK_MODELS, updated.llmFallbackModels.trim())
             putString(KEY_LLM_API_KEY, updated.llmApiKey.trim())
-            putBoolean(KEY_LOOPBACK_ENABLED, updated.loopbackEnabled)
-            putString(KEY_LOOPBACK_URL, updated.loopbackBaseUrl.trim())
-            putString(KEY_LOOPBACK_TOKEN, updated.loopbackBearerToken.trim())
             putBoolean(KEY_INCLUDE_MEMORY_CONTEXT, updated.includeMemoryContext)
             putBoolean(KEY_INCLUDE_JOURNAL_CONTEXT, updated.includeJournalContext)
             putInt(KEY_MAX_CONTEXT_MEMORIES, clampedCount)
@@ -223,14 +215,13 @@ class EncryptedSettingsManager(
     }
 
     /**
-     * Erases all stored secret tokens/keys (LLM API key, loopback token, Perplexity API key,
+     * Erases all stored secret tokens/keys (LLM API key, Perplexity API key,
      * GitHub PAT, MCP Bearer token, Supermemory API key, and Discord Bot Token) from encrypted
      * storage while preserving non-secret preferences.
      */
     fun clearSecrets() {
         backend.editAll {
             remove(KEY_LLM_API_KEY)
-            remove(KEY_LOOPBACK_TOKEN)
             remove(KEY_PERPLEXITY_API_KEY)
             remove(KEY_GITHUB_PAT)
             remove(KEY_MCP_BEARER_TOKEN)
@@ -253,9 +244,6 @@ class EncryptedSettingsManager(
         llmModelId = backend.getString(KEY_LLM_MODEL, AppSettings.DEFAULT_LLM_MODEL),
         llmFallbackModels = backend.getString(KEY_LLM_FALLBACK_MODELS, AppSettings.DEFAULT_LLM_FALLBACK_MODELS),
         llmApiKey = backend.getString(KEY_LLM_API_KEY, ""),
-        loopbackEnabled = backend.getBoolean(KEY_LOOPBACK_ENABLED, false),
-        loopbackBaseUrl = backend.getString(KEY_LOOPBACK_URL, AppSettings.DEFAULT_LOOPBACK_URL),
-        loopbackBearerToken = backend.getString(KEY_LOOPBACK_TOKEN, ""),
         includeMemoryContext = backend.getBoolean(KEY_INCLUDE_MEMORY_CONTEXT, true),
         includeJournalContext = backend.getBoolean(KEY_INCLUDE_JOURNAL_CONTEXT, true),
         maxContextMemories = backend.getInt(
@@ -321,9 +309,6 @@ class EncryptedSettingsManager(
         private const val KEY_LLM_MODEL = "llm_model_id"
         private const val KEY_LLM_FALLBACK_MODELS = "llm_fallback_models"
         private const val KEY_LLM_API_KEY = "llm_api_key"
-        private const val KEY_LOOPBACK_ENABLED = "loopback_enabled"
-        private const val KEY_LOOPBACK_URL = "loopback_base_url"
-        private const val KEY_LOOPBACK_TOKEN = "loopback_bearer_token"
         private const val KEY_INCLUDE_MEMORY_CONTEXT = "include_memory_context"
         private const val KEY_INCLUDE_JOURNAL_CONTEXT = "include_journal_context"
         private const val KEY_MAX_CONTEXT_MEMORIES = "max_context_memories"

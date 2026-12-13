@@ -80,6 +80,7 @@ class CompanionRepository(
         val endpointCheck = EndpointValidator.validateLlmEndpoint(currentSettings.llmEndpointUrl)
         if (endpointCheck !is UrlValidationResult.Valid) {
             recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+            recordDiagnostic(DiagnosticAction.CHAT_SEND, ok = false)
             return Result.failure(IllegalArgumentException((endpointCheck as UrlValidationResult.Invalid).reason))
         }
         if (currentSettings.llmModelId.isBlank() || currentSettings.llmApiKey.isBlank()) {
