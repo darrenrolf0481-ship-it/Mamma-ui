@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.runtime.key
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +48,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,14 +76,13 @@ private val JOURNAL_UPDATED_FMT: DateTimeFormatter =
 @Composable
 fun JournalScreen(
     entries: List<JournalEntryEntity>,
-    onSaveEntry: (date: String, title: String, body: String) -> Unit,
+    onSaveEntry: (JournalEntryEntity?, String, String, String, (String?) -> Unit) -> Unit,
     onDeleteEntry: (date: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
-    var showEditor by rememberSaveable { mutableStateOf(false) }
-    var editingEntry by remember { mutableStateOf<JournalEntryEntity?>(null) }
+    var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
+    val editor = androidx.lifecycle.viewmodel.compose.viewModel<JournalDraft>()
     var deletingEntry by remember { mutableStateOf<JournalEntryEntity?>(null) }
 
     val filtered = remember(entries, searchQuery) {
@@ -90,13 +94,12 @@ fun JournalScreen(
         }
     }
 
-    LaunchedEffect(filtered.size) {
-        if (selectedIndex >= filtered.size) {
-            selectedIndex = 0
-        }
-    }
-
+    val selectedIndex = filtered.indexOfFirst { it.date == selectedDate }.coerceAtLeast(0)
     val selectedEntry = filtered.getOrNull(selectedIndex)
+    val dateList = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(selectedIndex, selectedEntry?.date) {
+        if (selectedEntry != null) dateList.scrollToItem(selectedIndex)
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -149,14 +152,28 @@ fun JournalScreen(
                         }
                     }
 
-                    if (selectedEntry != null) {
+                val context = LocalContext.current
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextButton(onClick = { editor.open(entries, LocalDate.now()) }) { Text("Today") }
+                    TextButton(onClick = {
+                        showCalendar(context, selectedEntry?.date) { day ->
+                            val index = entries.indexOfFirst { it.date == day.toString() }
+                            if (index < 0) editor.open(entries, day)
+                            else { searchQuery = ""; selectedDate = day.toString() }
+                        }
+                    }) { Text("Calendar") }
+                    if (editor.hasDraft && !editor.visible) {
+                        TextButton(onClick = { editor.visible = true }) { Text("Resume") }
+                    }
+                }
+                if (selectedEntry != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             IconButton(
-                                onClick = { if (selectedIndex > 0) selectedIndex -= 1 },
+                            onClick = { selectedDate = filtered.getOrNull(selectedIndex - 1)?.date },
                                 enabled = selectedIndex > 0,
                                 modifier = Modifier.testTag("journal_newer_button"),
                             ) {
@@ -173,7 +190,7 @@ fun JournalScreen(
                             )
 
                             IconButton(
-                                onClick = { if (selectedIndex < filtered.lastIndex) selectedIndex += 1 },
+                            onClick = { selectedDate = filtered.getOrNull(selectedIndex + 1)?.date },
                                 enabled = selectedIndex < filtered.lastIndex,
                                 modifier = Modifier.testTag("journal_older_button"),
                             ) {
@@ -190,7 +207,7 @@ fun JournalScreen(
             // Search bar
             OutlinedTextField(
                 value = searchQuery,
-                onValueChange = { searchQuery = it },
+                onValueChange = { searchQuery = it; selectedDate = null },
                 singleLine = true,
                 leadingIcon = {
                     Icon(
@@ -215,13 +232,14 @@ fun JournalScreen(
             // Date pills
             if (filtered.isNotEmpty()) {
                 LazyRow(
+                    state = dateList,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(horizontal = 2.dp),
                 ) {
                     itemsIndexed(filtered, key = { _, item -> item.date }) { idx, item ->
                         FilterChip(
                             selected = idx == selectedIndex,
-                            onClick = { selectedIndex = idx },
+                            onClick = { selectedDate = item.date },
                             label = {
                                 Text(
                                     text = item.date,
@@ -252,13 +270,13 @@ fun JournalScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = stringResource(R.string.journal_empty_title),
+                            text = if (entries.isEmpty()) stringResource(R.string.journal_empty_title) else "No matching entries",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = stringResource(R.string.journal_empty_body),
+                            text = if (entries.isEmpty()) stringResource(R.string.journal_empty_body) else "Try another date or search term.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -267,7 +285,7 @@ fun JournalScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(key(selectedEntry.date) { rememberScrollState() })
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -289,8 +307,8 @@ fun JournalScreen(
                             }
                             IconButton(
                                 onClick = {
-                                    editingEntry = selectedEntry
-                                    showEditor = true
+                                    val date = runCatching { LocalDate.parse(selectedEntry.date) }.getOrNull()
+                                    if (date != null) editor.open(entries, date)
                                 },
                                 modifier = Modifier.testTag("journal_edit_button"),
                             ) {
@@ -348,9 +366,7 @@ fun JournalScreen(
 
         FloatingActionButton(
             onClick = {
-                val today = LocalDate.now().toString()
-                editingEntry = entries.firstOrNull { it.date == today }
-                showEditor = true
+                editor.open(entries, LocalDate.now())
             },
             containerColor = MaterialTheme.colorScheme.secondary,
             contentColor = MaterialTheme.colorScheme.onSecondary,
@@ -366,15 +382,19 @@ fun JournalScreen(
         }
     }
 
-    if (showEditor) {
-        JournalEditorDialog(
-            initial = editingEntry,
-            onDismiss = { showEditor = false },
-            onSave = { date, title, body ->
-                onSaveEntry(date, title, body)
-                showEditor = false
-            },
-        )
+    if (editor.visible) {
+        JournalEditor(editor) {
+            editor.saving = true
+            onSaveEntry(editor.original, editor.date, editor.title, editor.body) { error ->
+                editor.saving = false
+                editor.error = error
+                if (error == null) {
+                    selectedDate = editor.date.trim()
+                    editor.discard()
+                    searchQuery = ""
+                }
+            }
+        }
     }
 
     val pendingDelete = deletingEntry
@@ -417,78 +437,97 @@ private fun formatJournalDate(rawDate: String): String {
     }
 }
 
-@Composable
-private fun JournalEditorDialog(
-    initial: JournalEntryEntity?,
-    onDismiss: () -> Unit,
-    onSave: (date: String, title: String, body: String) -> Unit,
-) {
-    val today = remember { LocalDate.now().toString() }
-    var date by rememberSaveable { mutableStateOf(initial?.date ?: today) }
-    var title by rememberSaveable { mutableStateOf(initial?.title ?: "") }
-    var body by rememberSaveable { mutableStateOf(initial?.body ?: "") }
+// Drafts stay in memory across navigation and configuration changes. Never write unfinished text to Room.
+class JournalDraft : androidx.lifecycle.ViewModel() {
+    var original: JournalEntryEntity? = null
+    var visible by mutableStateOf(false)
+    var hasDraft by mutableStateOf(false)
+    var saving by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var date by mutableStateOf("")
+    var title by mutableStateOf("")
+    var body by mutableStateOf("")
 
-    val dateValid = remember(date) {
-        try {
-            LocalDate.parse(date.trim())
-            true
-        } catch (_: Exception) {
-            false
+    fun open(entries: List<JournalEntryEntity>, day: LocalDate) {
+        if (!hasDraft) {
+            date = day.toString()
+            original = entries.find { it.date == date }
+            title = original?.title.orEmpty()
+            body = original?.body.orEmpty()
+            hasDraft = true
+        } else if (date != day.toString()) {
+            error = "Resumed your draft. Save or discard it before opening another day."
         }
+        visible = true
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "New Journal Entry" else "Edit Journal Entry") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = { Text(stringResource(R.string.journal_field_date)) },
-                    singleLine = true,
-                    isError = !dateValid,
-                    supportingText = if (!dateValid) {
-                        { Text("Use YYYY-MM-DD format") }
-                    } else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("journal_date_input"),
-                )
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text(stringResource(R.string.journal_field_title)) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("journal_title_input"),
-                )
-                OutlinedTextField(
-                    value = body,
-                    onValueChange = { body = it },
-                    label = { Text(stringResource(R.string.journal_field_body)) },
-                    minLines = 5,
-                    maxLines = 9,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("journal_body_input"),
-                )
+    fun discard() {
+        visible = false
+        hasDraft = false
+        original = null
+        error = null
+        title = ""
+        body = ""
+    }
+}
+
+private fun showCalendar(context: android.content.Context, date: String?, select: (LocalDate) -> Unit) {
+    val initial = runCatching { LocalDate.parse(date.orEmpty()) }.getOrDefault(LocalDate.now())
+    android.app.DatePickerDialog(context, { _, year, month, day ->
+        select(LocalDate.of(year, month + 1, day))
+    }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
+}
+
+@Composable
+private fun JournalEditor(draft: JournalDraft, save: () -> Unit) {
+    val context = LocalContext.current
+    val valid = runCatching { LocalDate.parse(draft.date.trim()) }.isSuccess
+    val words = remember(draft.body) { Regex("\\S+").findAll(draft.body).count() }
+    Dialog(
+        onDismissRequest = { if (!draft.saving) draft.visible = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().imePadding().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { draft.visible = false }, enabled = !draft.saving) { Text("Keep draft") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = draft::discard, enabled = !draft.saving) { Text("Discard") }
+                    Button(onClick = save, enabled = valid && !draft.saving &&
+                        (draft.title.isNotBlank() || draft.body.isNotBlank()),
+                        modifier = Modifier.testTag("journal_save_button")) { Text("Save") }
+                }
+                draft.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = draft.date,
+                        onValueChange = { draft.date = it; draft.error = null },
+                        label = { Text("Date (YYYY-MM-DD)") }, singleLine = true, isError = !valid,
+                        readOnly = draft.saving,
+                        trailingIcon = {
+                            TextButton(enabled = !draft.saving, onClick = {
+                                showCalendar(context, draft.date) { draft.date = it.toString(); draft.error = null }
+                            }) { Text("Calendar") }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("journal_date_input"),
+                    )
+                    OutlinedTextField(
+                        value = draft.title, onValueChange = { draft.title = it }, singleLine = true,
+                        readOnly = draft.saving, label = { Text("Title") },
+                        modifier = Modifier.fillMaxWidth().testTag("journal_title_input"),
+                    )
+                    OutlinedTextField(
+                        value = draft.body, onValueChange = { draft.body = it }, minLines = 12,
+                        readOnly = draft.saving, label = { Text("Reflection") },
+                        modifier = Modifier.fillMaxWidth().testTag("journal_body_input"),
+                    )
+                    Text("$words words" + (draft.original?.let {
+                        " · Last saved " + JOURNAL_UPDATED_FMT.format(Instant.ofEpochMilli(it.updatedAt))
+                    } ?: ""), style = MaterialTheme.typography.labelMedium)
+                }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(date.trim(), title, body) },
-                enabled = dateValid && (title.isNotBlank() || body.isNotBlank()),
-                modifier = Modifier.testTag("journal_save_button"),
-            ) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        },
-    )
+        }
+    }
 }

@@ -122,7 +122,7 @@ class ToolCallingOrchestrator(
             )
             definitions += functionTool(
                 name = TOOL_JOURNAL_WRITE,
-                description = "Create or update a local on-device daily journal entry for a specific YYYY-MM-DD date.",
+                description = "Create a new local journal entry for an unused YYYY-MM-DD date.",
                 properties = mapOf(
                     "date" to prop("string", "Date in YYYY-MM-DD format (defaults to today if omitted)."),
                     "title" to prop("string", "Title for the journal entry."),
@@ -424,7 +424,7 @@ class ToolCallingOrchestrator(
                     val date = args.stringArg("date")?.trim().orEmpty().ifEmpty { LocalDate.now().toString() }
                     val title = args.stringArg("title").orEmpty().trim()
                     val body = args.stringArg("body").orEmpty().trim()
-                    if (!DATE_REGEX.matches(date)) {
+                    if (!DATE_REGEX.matches(date) || runCatching { LocalDate.parse(date) }.isFailure) {
                         env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
                         "Error: journal_write date must be YYYY-MM-DD."
                     } else if (title.isEmpty() && body.isEmpty()) {

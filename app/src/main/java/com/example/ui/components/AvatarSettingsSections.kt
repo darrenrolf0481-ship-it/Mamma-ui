@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,7 +53,9 @@ import com.example.R
 import com.example.avatar.AvatarAttire
 import com.example.avatar.AvatarAura
 import com.example.avatar.AvatarDirectiveParser
+import com.example.avatar.AvatarEyeColor
 import com.example.avatar.AvatarForm
+import com.example.avatar.AvatarHairColor
 import com.example.avatar.AvatarHairStyle
 import com.example.avatar.AvatarMood
 import com.example.avatar.AvatarPalette
@@ -71,6 +73,8 @@ internal fun AvatarBodyStyleSection(
     onSelectPreset: (AvatarStylePreset) -> Unit,
     onSelectForm: (AvatarForm) -> Unit,
     onSelectHair: (AvatarHairStyle) -> Unit,
+    onSelectHairColor: (AvatarHairColor) -> Unit,
+    onSelectEyeColor: (AvatarEyeColor) -> Unit,
     onSelectAttire: (AvatarAttire) -> Unit,
 ) {
     val sageForms = remember { AvatarForm.entries.filter { it.isSage } }
@@ -121,6 +125,7 @@ internal fun AvatarBodyStyleSection(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         CompanionAvatar(
+                            animated = false,
                             state = preset.applyTo(draftState),
                             size = 38.dp,
                         )
@@ -147,9 +152,11 @@ internal fun AvatarBodyStyleSection(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
         )
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
+            maxItemsInEachRow = 3,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             sageForms.forEach { form ->
                 val selected = draftState.form == form
@@ -176,6 +183,7 @@ internal fun AvatarBodyStyleSection(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         CompanionAvatar(
+                            animated = false,
                             state = draftState.copy(form = form),
                             size = 46.dp,
                         )
@@ -227,6 +235,7 @@ internal fun AvatarBodyStyleSection(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             CompanionAvatar(
+                                animated = false,
                                 state = draftState.copy(form = form),
                                 size = 48.dp,
                             )
@@ -279,6 +288,21 @@ internal fun AvatarBodyStyleSection(
                 }
             }
 
+            PortraitColorSwatches(
+                title = stringResource(R.string.avatar_sheet_hair_color_label),
+                options = AvatarHairColor.entries.map { swatchOf(it.wireName, it.label, Color(it.midHex)) },
+                selectedWire = draftState.hairColor.wireName,
+                tagPrefix = "avatar_hair_color",
+                onSelect = { wire -> AvatarHairColor.fromWireOrNull(wire)?.let(onSelectHairColor) },
+            )
+            PortraitColorSwatches(
+                title = stringResource(R.string.avatar_sheet_eye_color_label),
+                options = AvatarEyeColor.entries.map { swatchOf(it.wireName, it.label, Color(it.irisHex)) },
+                selectedWire = draftState.eyeColor.wireName,
+                tagPrefix = "avatar_eye_color",
+                onSelect = { wire -> AvatarEyeColor.fromWireOrNull(wire)?.let(onSelectEyeColor) },
+            )
+
             Text(
                 text = stringResource(R.string.avatar_sheet_attire_label),
                 style = MaterialTheme.typography.labelSmall,
@@ -323,11 +347,94 @@ internal fun AvatarBodyStyleSection(
     }
 }
 
+private data class PortraitSwatch(
+    val wireName: String,
+    val label: String,
+    val color: Color,
+)
+
+private fun swatchOf(wireName: String, label: String, color: Color): PortraitSwatch =
+    PortraitSwatch(wireName, label, color)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PortraitColorSwatches(
+    title: String,
+    options: List<PortraitSwatch>,
+    selectedWire: String,
+    tagPrefix: String,
+    onSelect: (String) -> Unit,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.secondary,
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { swatch ->
+            val selected = swatch.wireName == selectedWire
+            val luminance = swatch.color.red * 0.299f + swatch.color.green * 0.587f + swatch.color.blue * 0.114f
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .width(52.dp)
+                    .testTag("${tagPrefix}_${swatch.wireName}"),
+            ) {
+                Surface(
+                    onClick = { onSelect(swatch.wireName) },
+                    shape = CircleShape,
+                    color = swatch.color,
+                    border = BorderStroke(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                    ),
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    if (selected) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = if (luminance > 0.62f) Color(0xFF1A140F) else Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = swatch.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AvatarColorsAuraSection(
     draftState: AvatarState,
     accentColor: Color,
+    onSelectHairColor: (AvatarHairColor) -> Unit,
+    onSelectEyeColor: (AvatarEyeColor) -> Unit,
     onSelectPalette: (AvatarPalette) -> Unit,
     onSelectAura: (AvatarAura) -> Unit,
     onChangeEnergy: (Float) -> Unit,
@@ -338,6 +445,28 @@ internal fun AvatarColorsAuraSection(
             .padding(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Text(
+            text = stringResource(R.string.avatar_sheet_portrait_colors_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        PortraitColorSwatches(
+            title = stringResource(R.string.avatar_sheet_hair_color_label),
+            options = AvatarHairColor.entries.map { swatchOf(it.wireName, it.label, Color(it.midHex)) },
+            selectedWire = draftState.hairColor.wireName,
+            tagPrefix = "avatar_hair_color",
+            onSelect = { wire -> AvatarHairColor.fromWireOrNull(wire)?.let(onSelectHairColor) },
+        )
+        PortraitColorSwatches(
+            title = stringResource(R.string.avatar_sheet_eye_color_label),
+            options = AvatarEyeColor.entries.map { swatchOf(it.wireName, it.label, Color(it.irisHex)) },
+            selectedWire = draftState.eyeColor.wireName,
+            tagPrefix = "avatar_eye_color",
+            onSelect = { wire -> AvatarEyeColor.fromWireOrNull(wire)?.let(onSelectEyeColor) },
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
         Text(
             text = stringResource(R.string.avatar_sheet_palettes_label),
             style = MaterialTheme.typography.labelSmall,
@@ -507,6 +636,7 @@ internal fun AvatarMoodAndAiSection(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             CompanionAvatar(
+                                animated = false,
                                 state = draftState.copy(mood = mood),
                                 size = 44.dp,
                             )
@@ -563,83 +693,86 @@ internal fun AvatarMoodAndAiSection(
                     )
                 }
 
-                // Live canonical AI directive tag preview
-                Text(
-                    text = stringResource(R.string.avatar_sheet_ai_directive_title),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.background,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                var advanced by rememberSaveable { mutableStateOf(false) }
+                FilterChip(selected = advanced, onClick = { advanced = !advanced }, label = { Text("Advanced directives") })
+                if (advanced) {
                     Text(
-                        text = AvatarDirectiveParser.formatDirective(draftState),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = accentColor,
-                        modifier = Modifier
-                            .padding(10.dp)
-                            .testTag("avatar_live_directive_preview"),
-                    )
-                }
-
-                // Interactive directive input to test or apply AI-formatted avatar overrides
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = directiveInput,
-                        onValueChange = {
-                            directiveInput = it
-                            directiveStatus = null
-                        },
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.avatar_sheet_ai_directive_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("avatar_directive_input"),
-                    )
-                    Button(
-                        onClick = {
-                            val parsed = AvatarDirectiveParser.applyInteractiveDirective(
-                                rawDirective = directiveInput,
-                                current = draftState,
-                            )
-                            if (parsed.avatarChanged) {
-                                onApplyDirectiveResult(parsed.updatedAvatar)
-                                directiveStatus = "Directive applied to preview."
-                                directiveInput = ""
-                            } else {
-                                directiveStatus = "No recognized changes found (try form=human_cyber, palette=violet, mood=focused)."
-                            }
-                        },
-                        enabled = directiveInput.isNotBlank(),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("avatar_directive_apply_button"),
-                    ) {
-                        Text(stringResource(R.string.avatar_sheet_apply_directive))
-                    }
-                }
-
-                directiveStatus?.let { statusMsg ->
-                    Text(
-                        text = statusMsg,
+                        text = stringResource(R.string.avatar_sheet_ai_directive_title),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (statusMsg.startsWith("Directive")) EmeraldOk else MaterialTheme.colorScheme.tertiary,
+                        color = MaterialTheme.colorScheme.primary,
                     )
-                }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = AvatarDirectiveParser.formatDirective(draftState),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = accentColor,
+                            modifier = Modifier
+                                .padding(10.dp)
+                                .testTag("avatar_live_directive_preview"),
+                        )
+                    }
 
+                    // Interactive directive input to test or apply AI-formatted avatar overrides
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = directiveInput,
+                            onValueChange = {
+                                directiveInput = it
+                                directiveStatus = null
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.avatar_sheet_ai_directive_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("avatar_directive_input"),
+                        )
+                        Button(
+                            onClick = {
+                                val parsed = AvatarDirectiveParser.applyInteractiveDirective(
+                                    rawDirective = directiveInput,
+                                    current = draftState,
+                                )
+                                if (parsed.avatarChanged) {
+                                    onApplyDirectiveResult(parsed.updatedAvatar)
+                                    directiveStatus = "Directive applied to preview."
+                                    directiveInput = ""
+                                } else {
+                                    directiveStatus = "No recognized changes found (try form=human_cyber, palette=violet, mood=focused)."
+                                }
+                            },
+                            enabled = directiveInput.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("avatar_directive_apply_button"),
+                        ) {
+                            Text(stringResource(R.string.avatar_sheet_apply_directive))
+                        }
+                    }
+
+                    directiveStatus?.let { statusMsg ->
+                        Text(
+                            text = statusMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (statusMsg.startsWith("Directive")) EmeraldOk else MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
+
+                }
                 if (isLlmReady && onAskAiToCustomize != null) {
                     FilledTonalButton(
                         onClick = onAskAiToCustomize,

@@ -1,5 +1,22 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.draw.alpha
+import androidx.compose.runtime.remember
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -30,11 +47,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -91,7 +105,6 @@ import com.example.data.local.ChatMessageEntity
 import com.example.security.AppSettings
 import com.example.sensors.SensorPolicy
 import com.example.ui.SensorRuntimeState
-import com.example.ui.VaultCounts
 import com.example.ui.components.AvatarSettingsSheet
 import com.example.ui.components.CompanionAvatar
 import com.example.ui.components.GlowingStatusPill
@@ -120,16 +133,20 @@ private val CHAT_TIME_FORMATTER: DateTimeFormatter =
 fun ChatScreen(
     messages: List<ChatMessageEntity>,
     settings: AppSettings,
-    counts: VaultCounts,
+    retry: Boolean = false,
     sensorState: SensorRuntimeState,
     isSending: Boolean,
     avatarReaction: AvatarReactionEvent = AvatarReactionEvent(),
-    onPromptDraftChanged: (String) -> Unit = {},
-    onSend: (String) -> Unit,
+    draft: String,
+    onPromptDraftChanged: (String) -> Unit,
+    onLoadEarlier: () -> Unit,
+    canLoadEarlier: Boolean,
+    onDiscardLocation: () -> Unit,
+    onSend: () -> Unit,
     onClearChat: () -> Unit,
     onOpenSettings: () -> Unit,
-    onTriggerStatus: ((String) -> Unit) -> Unit,
-    onTriggerCoarseLocation: ((String) -> Unit) -> Unit,
+    onTriggerStatus: () -> Unit,
+    onTriggerCoarseLocation: () -> Unit,
     onTriggerSpeak: (String) -> Unit,
     onTriggerCamera: (LifecycleOwner, Boolean) -> Unit,
     onDiscardCameraSnapshot: () -> Unit,
@@ -138,7 +155,9 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
-    var draft by rememberSaveable { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
+    var showSensors by rememberSaveable { mutableStateOf(false) }
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
     var showAvatarStudio by rememberSaveable { mutableStateOf(false) }
     var showPortraitStage by rememberSaveable { mutableStateOf(false) }
@@ -155,10 +174,17 @@ fun ChatScreen(
         settings.sensorSpeechEnabled ||
         settings.sensorCameraEnabled
 
-    LaunchedEffect(messages.size, isSending) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    // Reverse layout keeps the latest bubble anchored without moving readers of older messages.
+    var followLatest by rememberSaveable { mutableStateOf(true) }
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) followLatest = false
+            else followLatest = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 24
         }
+    }
+    LaunchedEffect(messages.lastOrNull()?.id, isSending) {
+        if (followLatest && messages.isNotEmpty()) listState.scrollToItem(0)
     }
 
     Column(
@@ -201,44 +227,31 @@ fun ChatScreen(
                         )
                     }
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.chat_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            val isReactionAlert = avatarReaction.type == AvatarReactionType.CONCERN_SHAKE
-                            val isReactionLive = avatarReaction.type != AvatarReactionType.IDLE
-                            val pillAccent = when {
-                                isReactionAlert -> MaterialTheme.colorScheme.error
-                                isSending || isReactionLive -> CyanPrimary
-                                settings.isLlmReady -> EmeraldOk
-                                else -> MaterialTheme.colorScheme.tertiary
-                            }
-                            GlowingStatusPill(
-                                label = when {
-                                    isSending -> "THINKING"
-                                    isReactionLive -> (avatarReaction.badgeText ?: avatarReaction.type.label).uppercase()
-                                    settings.isLlmReady -> "${avatarState.mood.label.uppercase()}${if (avatarState.aiControlEnabled) " • AI" else ""}"
-                                    else -> "SETUP NEEDED"
-                                },
-                                accentColor = pillAccent,
-                            )
-                        }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = if (settings.llmModelId.isNotBlank()) {
-                                "${settings.llmModelId} • ${counts.totalMemories}M / ${counts.totalJournals}J"
-                            } else {
-                                "Tap avatar to customize • ${stringResource(R.string.chat_subtitle)}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = settings.llmModelId.substringAfterLast('/').substringBefore(':')
+                                .ifBlank { stringResource(R.string.chat_title) },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        val isReactionAlert = avatarReaction.type == AvatarReactionType.CONCERN_SHAKE
+                        val isReactionLive = avatarReaction.type != AvatarReactionType.IDLE
+                        val pillAccent = when {
+                            isReactionAlert -> MaterialTheme.colorScheme.error
+                            isSending || isReactionLive -> CyanPrimary
+                            settings.isLlmReady -> EmeraldOk
+                            else -> MaterialTheme.colorScheme.tertiary
+                        }
+                        GlowingStatusPill(
+                            label = when {
+                                isSending -> "THINKING"
+                                isReactionLive -> (avatarReaction.badgeText ?: avatarReaction.type.label).uppercase()
+                                settings.isLlmReady -> "${avatarState.mood.label.uppercase()}${if (avatarState.aiControlEnabled) " • AI" else ""}"
+                                else -> "SETUP NEEDED"
+                            },
+                            accentColor = pillAccent,
                         )
                     }
 
@@ -261,20 +274,26 @@ fun ChatScreen(
                         )
                     }
 
-                    IconButton(
-                        onClick = { showClearDialog = true },
-                        enabled = messages.isNotEmpty() && !isSending,
-                        modifier = Modifier.testTag("chat_clear_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteSweep,
-                            contentDescription = stringResource(R.string.chat_clear_cd),
-                            tint = if (messages.isNotEmpty()) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                            },
-                        )
+                    Box {
+                        IconButton(onClick = { menu = true }) {
+                            Icon(Icons.Filled.MoreVert, "Chat options")
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Model settings\n${settings.llmModelId}") },
+                                onClick = { menu = false; onOpenSettings() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Full-screen portrait") },
+                                onClick = { menu = false; fullscreen = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Clear chat") },
+                                enabled = messages.isNotEmpty() && !isSending,
+                                modifier = Modifier.testTag("chat_clear_button"),
+                                onClick = { menu = false; showClearDialog = true },
+                            )
+                        }
                     }
                 }
                 StabilityAccentBar(
@@ -285,7 +304,7 @@ fun ChatScreen(
 
         // Collapsible high-detail Live Portrait Stage (collapsed by default)
         AnimatedVisibility(
-            visible = showPortraitStage,
+            visible = showPortraitStage && !keyboardOpen,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -326,9 +345,9 @@ fun ChatScreen(
                     )
                     Text(
                         text = if (avatarState.form.isHuman) {
-                            "${avatarState.form.label} • ${avatarState.hair.label} • ${avatarState.palette.label}"
+                            "${avatarState.hairColor.label} hair • ${avatarState.eyeColor.label} eyes"
                         } else {
-                            "${avatarState.form.label} • ${avatarState.palette.label} • ${avatarState.aura.label}"
+                            "${avatarState.form.label} • ${avatarState.eyeColor.label} eyes • ${avatarState.palette.label}"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -347,13 +366,17 @@ fun ChatScreen(
                 .fillMaxWidth(),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                SignalWaveBackdrop(modifier = Modifier.matchParentSize())
+                SignalWaveBackdrop(
+                    modifier = Modifier.matchParentSize().alpha(if (messages.isEmpty()) 1f else .36f),
+                    animated = messages.isEmpty(),
+                )
 
                 if (messages.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(28.dp),
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -369,7 +392,11 @@ fun ChatScreen(
                         )
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            text = stringResource(R.string.chat_empty_title),
+                            text = if (!settings.isLlmReady) "Welcome to ADHD" else when (java.time.LocalTime.now().hour) {
+                                in 5..11 -> "Good morning"
+                                in 12..17 -> "Good afternoon"
+                                else -> "Good evening"
+                            },
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -381,7 +408,13 @@ fun ChatScreen(
                             modifier = Modifier.widthIn(max = 360.dp),
                         )
                         Spacer(Modifier.height(16.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (settings.isLlmReady) {
+                            listOf("Help me plan my day", "Break a task into small steps").forEach { starter ->
+                                AssistChip(enabled = draft.isBlank() && !isSending,
+                                    onClick = { onPromptDraftChanged(starter) }, label = { Text(starter) })
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             OutlinedButton(
                                 onClick = { showAvatarStudio = true },
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
@@ -409,13 +442,11 @@ fun ChatScreen(
                 } else {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(messages, key = { it.id }) { msg ->
-                            ChatBubble(message = msg, avatarState = avatarState)
-                        }
                         if (isSending) {
                             item(key = "sending_indicator") {
                                 Row(
@@ -434,6 +465,14 @@ fun ChatScreen(
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                 }
+                            }
+                        }
+                        items(messages.asReversed(), key = { it.id }) { msg ->
+                            ChatBubble(message = msg, avatarState = avatarState)
+                        }
+                        if (canLoadEarlier) {
+                            item(key = "history") {
+                                TextButton(onClick = onLoadEarlier) { Text("Load earlier messages") }
                             }
                         }
                     }
@@ -467,7 +506,7 @@ fun ChatScreen(
         }
 
         // Explicit switch-gated sensor tools (only shown when enabled in Settings)
-        if (anySensorEnabled) {
+        if (anySensorEnabled && showSensors && !isSending) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -476,9 +515,7 @@ fun ChatScreen(
                     item(key = "chat_sensor_status") {
                         AssistChip(
                             onClick = {
-                                onTriggerStatus { summary ->
-                                    draft = if (draft.isBlank()) summary else "$draft\n$summary"
-                                }
+                                onTriggerStatus()
                             },
                             enabled = sensorState.busySensor == null,
                             leadingIcon = {
@@ -496,11 +533,7 @@ fun ChatScreen(
                 if (settings.sensorLocationEnabled) {
                     item(key = "chat_sensor_location") {
                         AssistChip(
-                            onClick = {
-                                onTriggerCoarseLocation { summary ->
-                                    draft = if (draft.isBlank()) summary else "$draft\n$summary"
-                                }
-                            },
+                        onClick = onTriggerCoarseLocation,
                             enabled = sensorState.busySensor == null,
                             leadingIcon = {
                                 Icon(
@@ -562,6 +595,15 @@ fun ChatScreen(
             }
         }
 
+        sensorState.pendingLocation?.let { location ->
+            AssistChip(
+                enabled = !isSending,
+                onClick = onDiscardLocation,
+                label = { Text(location.toDisplaySummary(), maxLines = 2) },
+                trailingIcon = { Icon(Icons.Filled.Close, "Remove location") },
+                modifier = Modifier.testTag("chat_discard_location"),
+            )
+        }
         // Transient in-memory camera snapshot badge
         sensorState.pendingCameraSnapshot?.let { snap ->
             Surface(
@@ -575,7 +617,7 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
+                Row(modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -586,12 +628,13 @@ fun ChatScreen(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "${snap.lensLabel} (${snap.width}x${snap.height} px • RAM only)",
+                        text = "${snap.lensLabel} · ${snap.width}×${snap.height} · Attached to next message",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                     }
                     IconButton(
+                    enabled = !isSending,
                         onClick = onDiscardCameraSnapshot,
                         modifier = Modifier.testTag("chat_discard_snapshot_button"),
                     ) {
@@ -611,12 +654,15 @@ fun ChatScreen(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (anySensorEnabled) {
+                IconButton(enabled = !isSending, onClick = { showSensors = !showSensors }) {
+                    Icon(if (showSensors) Icons.Filled.Close else Icons.Filled.Add, "Sensor tools")
+                }
+            }
             OutlinedTextField(
                 value = draft,
-                onValueChange = {
-                    draft = it
-                    onPromptDraftChanged(it)
-                },
+                onValueChange = onPromptDraftChanged,
+                readOnly = isSending,
                 placeholder = {
                     Text(
                         text = stringResource(R.string.chat_input_placeholder),
@@ -637,15 +683,9 @@ fun ChatScreen(
             )
 
             FilledIconButton(
-                onClick = {
-                    val textToSend = draft.trim()
-                    if (textToSend.isNotEmpty() || sensorState.pendingCameraSnapshot != null) {
-                        draft = ""
-                        onPromptDraftChanged("")
-                        onSend(textToSend)
-                    }
-                },
-                enabled = (draft.isNotBlank() || sensorState.pendingCameraSnapshot != null) && !isSending,
+                onClick = if (settings.isLlmReady) onSend else onOpenSettings,
+                enabled = (draft.isNotBlank() || sensorState.pendingCameraSnapshot != null ||
+                    sensorState.pendingLocation != null) && !isSending && sensorState.busySensor == null,
                 shape = RoundedCornerShape(16.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -658,13 +698,37 @@ fun ChatScreen(
                     .testTag("chat_send_button"),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Send,
-                    contentDescription = stringResource(R.string.chat_send_cd),
+                    imageVector = when {
+                        !settings.isLlmReady -> Icons.Filled.Settings
+                        retry -> Icons.Filled.Refresh
+                        else -> Icons.AutoMirrored.Filled.Send
+                    },
+                    contentDescription = when {
+                        !settings.isLlmReady -> "Set up chat"
+                        retry -> "Retry message"
+                        else -> stringResource(R.string.chat_send_cd)
+                    },
                 )
             }
         }
     }
 
+    if (fullscreen) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { fullscreen = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            androidx.compose.foundation.layout.BoxWithConstraints(
+                Modifier.fillMaxSize().background(ObsidianSurface), contentAlignment = Alignment.Center
+            ) {
+                CompanionAvatar(avatarState, size = minOf(maxWidth, maxHeight) * .88f,
+                    isThinking = isSending, reaction = avatarReaction)
+                IconButton(onClick = { fullscreen = false }, modifier = Modifier.align(Alignment.TopEnd)) {
+                    Icon(Icons.Filled.Close, "Close portrait", tint = CyanPrimary)
+                }
+            }
+        }
+    }
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
@@ -739,6 +803,7 @@ private fun ChatBubble(
                 CompanionAvatar(
                     state = avatarState,
                     size = 34.dp,
+                    animated = false,
                 )
             }
             Spacer(Modifier.width(8.dp))
@@ -764,30 +829,31 @@ private fun ChatBubble(
                     else -> GlassBorder
                 },
             ),
-            modifier = Modifier.widthIn(max = 310.dp),
+            modifier = Modifier.fillMaxWidth(.84f),
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 SelectionContainer {
-                    Text(
-                        text = message.content,
-                        style = if (isSystem) {
-                            MaterialTheme.typography.bodySmall
-                        } else {
-                            MaterialTheme.typography.bodyMedium
-                        },
-                        color = when {
+                    MessageText(
+                        message.content,
+                        when {
                             isUser -> Color.White
                             isSystem -> SystemBubbleInk
                             else -> MaterialTheme.colorScheme.onSurface
                         },
                     )
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = timeLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.weight(1f),
+                    )
+                    val clipboard = LocalClipboardManager.current
+                    IconButton(onClick = { clipboard.setText(AnnotatedString(message.content)) }) {
+                        Icon(Icons.Filled.ContentCopy, "Copy message", modifier = Modifier.size(16.dp))
+                    }
+                }
             }
         }
 

@@ -23,7 +23,10 @@ data class SafTransferSummary(
     val journalsAfter: Int,
     val bundleMemories: Int,
     val bundleJournals: Int,
+    val failedMirrors: Int = 0,
 )
+
+data class ExportReport(val fileName: String, val failedMirrors: Int)
 
 /**
  * Handles SAF folder export (ACTION_OPEN_DOCUMENT_TREE) and document import (ACTION_OPEN_DOCUMENT)
@@ -41,9 +44,9 @@ class SafBackupManager(private val context: Context) {
 
     suspend fun writeBundleToFolder(
         treeUri: Uri,
-        jsonContent: String,
+        jsonParts: List<String>,
         obsidianFiles: List<ObsidianMarkdownFile> = emptyList(),
-    ): Result<String> =
+    ): Result<ExportReport> =
         withContext(Dispatchers.IO) {
             try {
                 val directory = DocumentFile.fromTreeUri(context, treeUri)
@@ -53,40 +56,34 @@ class SafBackupManager(private val context: Context) {
                 }
 
                 val timestamp = LocalDateTime.now().format(FILE_TIMESTAMP_FORMATTER)
-                val fileName = "mama-backup-$timestamp.json"
+            val names = jsonParts.mapIndexed { index, json ->
+                val part = if (jsonParts.size > 1) "-part-${index + 1}-of-${jsonParts.size}" else ""
+                val fileName = "mama-backup-$timestamp$part.json"
                 val document = directory.createFile("application/json", fileName)
-                    ?: return@withContext Result.failure(IOException("Could not create backup file in folder."))
+                    ?: throw IOException("Could not create backup file.")
+                val output = context.contentResolver.openOutputStream(document.uri, "wt")
+                    ?: throw IOException("Could not open output stream.")
+                output.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                document.name ?: fileName
+            }
 
-                context.contentResolver.openOutputStream(document.uri, "wt")?.use { stream ->
-                    stream.write(jsonContent.toByteArray(Charsets.UTF_8))
-                    stream.flush()
-                } ?: return@withContext Result.failure(IOException("Could not open output stream."))
-
-                // Also mirror Markdown files for Obsidian when provided
-                if (obsidianFiles.isNotEmpty()) {
-                    val obsidianRoot = getOrCreateSubdir(directory, "Obsidian")
-                    if (obsidianRoot != null) {
-                        val folderCache = mutableMapOf<String, DocumentFile?>()
-                        for (mdFile in obsidianFiles) {
-                            val targetDir = folderCache.getOrPut(mdFile.folder) {
-                                getOrCreateSubdir(obsidianRoot, mdFile.folder)
-                            } ?: continue
-                            writeOrReplaceTextFile(
-                                dir = targetDir,
-                                mimeType = "text/markdown",
-                                fileName = mdFile.fileName,
-                                content = mdFile.content,
-                            )
-                        }
-                    }
-                }
-
-                val summaryName = if (obsidianFiles.isNotEmpty()) {
-                    "${document.name ?: fileName} + Obsidian Markdown"
-                } else {
-                    document.name ?: fileName
-                }
-                Result.success(summaryName)
+            var failed = 0
+            val root = if (obsidianFiles.isEmpty()) null else runCatching {
+                getOrCreateSubdir(directory, "Obsidian")
+            }.getOrNull()
+            val folders = mutableMapOf<String, DocumentFile?>()
+            for (file in obsidianFiles) {
+                val written = runCatching {
+                    val folder = folders.getOrPut(file.folder) {
+                        root?.let { getOrCreateSubdir(it, file.folder) }
+                    } ?: return@runCatching false
+                    writeOrReplaceTextFile(folder, "text/markdown", file.fileName, file.content)
+                }.getOrDefault(false)
+                if (!written) failed++
+            }
+            val label = if (names.size == 1) names.first()
+                else "${names.size} JSON parts for $timestamp. Import each part separately"
+            Result.success(ExportReport(label, failed))
             } catch (_: Exception) {
                 Result.failure(IOException("SAF export failed."))
             }
@@ -125,14 +122,16 @@ class SafBackupManager(private val context: Context) {
         mimeType: String,
         fileName: String,
         content: String,
-    ) {
+    ): Boolean {
         val target = dir.findFile(fileName)?.takeIf { it.isFile }
             ?: dir.createFile(mimeType, fileName)
-            ?: return
-        context.contentResolver.openOutputStream(target.uri, "wt")?.use { stream ->
+            ?: return false
+        val output = context.contentResolver.openOutputStream(target.uri, "wt") ?: return false
+        output.use { stream ->
             stream.write(content.toByteArray(Charsets.UTF_8))
             stream.flush()
         }
+        return true
     }
 
     companion object {

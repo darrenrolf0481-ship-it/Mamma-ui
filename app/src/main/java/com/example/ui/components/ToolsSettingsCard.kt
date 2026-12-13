@@ -22,7 +22,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,40 +51,27 @@ fun ToolsSettingsCard(
     onSaveSettings: (AppSettings) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var perplexityEnabled by rememberSaveable { mutableStateOf(settings.perplexityEnabled) }
-    var perplexityApiKey by rememberSaveable { mutableStateOf(settings.perplexityApiKey) }
-    var perplexityModel by rememberSaveable { mutableStateOf(settings.perplexityModel) }
+    val drafts = androidx.lifecycle.viewmodel.compose.viewModel<com.example.ui.SettingsDrafts>()
+    var perplexityEnabled by drafts.field("perplexityEnabled", settings.perplexityEnabled)
+    var perplexityApiKey by drafts.field("perplexityApiKey", settings.perplexityApiKey)
+    var perplexityModel by drafts.field("perplexityModel", settings.perplexityModel)
     var showPerplexityKey by rememberSaveable { mutableStateOf(false) }
 
-    var githubEnabled by rememberSaveable { mutableStateOf(settings.githubEnabled) }
-    var githubPat by rememberSaveable { mutableStateOf(settings.githubPat) }
-    var githubDefaultRepo by rememberSaveable { mutableStateOf(settings.githubDefaultRepo) }
+    var githubEnabled by drafts.field("githubEnabled", settings.githubEnabled)
+    var githubPat by drafts.field("githubPat", settings.githubPat)
+    var githubDefaultRepo by drafts.field("githubDefaultRepo", settings.githubDefaultRepo)
     var showGithubPat by rememberSaveable { mutableStateOf(false) }
 
-    var mcpEnabled by rememberSaveable { mutableStateOf(settings.mcpEnabled) }
-    var mcpServerUrl by rememberSaveable { mutableStateOf(settings.mcpServerUrl) }
-    var mcpBearerToken by rememberSaveable { mutableStateOf(settings.mcpBearerToken) }
+    var mcpEnabled by drafts.field("mcpEnabled", settings.mcpEnabled)
+    var mcpServerUrl by drafts.field("mcpServerUrl", settings.mcpServerUrl)
+    var mcpBearerToken by drafts.field("mcpBearerToken", settings.mcpBearerToken)
     var showMcpToken by rememberSaveable { mutableStateOf(false) }
 
-    var supermemoryEnabled by rememberSaveable { mutableStateOf(settings.supermemoryEnabled) }
-    var supermemoryApiKey by rememberSaveable { mutableStateOf(settings.supermemoryApiKey) }
-    var supermemoryContainerTag by rememberSaveable { mutableStateOf(settings.supermemoryContainerTag) }
+    var supermemoryEnabled by drafts.field("supermemoryEnabled", settings.supermemoryEnabled)
+    var supermemoryApiKey by drafts.field("supermemoryApiKey", settings.supermemoryApiKey)
+    var supermemoryContainerTag by drafts.field("supermemoryContainerTag", settings.supermemoryContainerTag)
     var showSupermemoryKey by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(settings) {
-        perplexityEnabled = settings.perplexityEnabled
-        perplexityApiKey = settings.perplexityApiKey
-        perplexityModel = settings.perplexityModel
-        githubEnabled = settings.githubEnabled
-        githubPat = settings.githubPat
-        githubDefaultRepo = settings.githubDefaultRepo
-        mcpEnabled = settings.mcpEnabled
-        mcpServerUrl = settings.mcpServerUrl
-        mcpBearerToken = settings.mcpBearerToken
-        supermemoryEnabled = settings.supermemoryEnabled
-        supermemoryApiKey = settings.supermemoryApiKey
-        supermemoryContainerTag = settings.supermemoryContainerTag
-    }
 
     val githubRepoValidation = remember(githubDefaultRepo) {
         if (githubDefaultRepo.isBlank()) null else EndpointValidator.validateGitHubRepo(githubDefaultRepo)

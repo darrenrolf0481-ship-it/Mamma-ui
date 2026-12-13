@@ -6,7 +6,9 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.example.avatar.AvatarAttire
 import com.example.avatar.AvatarAura
+import com.example.avatar.AvatarEyeColor
 import com.example.avatar.AvatarForm
+import com.example.avatar.AvatarHairColor
 import com.example.avatar.AvatarHairStyle
 import com.example.avatar.AvatarMood
 import com.example.avatar.AvatarPalette
@@ -47,6 +49,8 @@ data class AppSettings(
     val discordOwnerUserId: String = "",
     val discordFamilyBotIds: String = "",
     val discordChannelId: String = "",
+    val reduceMotion: Boolean = false,
+    val favoriteLooks: List<String> = emptyList(),
     val avatar: AvatarState = AvatarState(),
 ) {
     val isLlmReady: Boolean
@@ -157,6 +161,7 @@ class EncryptedSettingsManager(
 
     fun current(): AppSettings = _settings.value
 
+    @Synchronized
     fun save(updated: AppSettings) {
         val clampedCount = updated.maxContextMemories.coerceIn(
             AppSettings.MIN_CONTEXT_MEMORIES,
@@ -200,16 +205,21 @@ class EncryptedSettingsManager(
             putString(KEY_DISCORD_CHANNEL_ID, updated.discordChannelId.trim())
             putString(KEY_AVATAR_FORM, clampedAvatar.form.wireName)
             putString(KEY_AVATAR_HAIR, clampedAvatar.hair.wireName)
+            putString(KEY_AVATAR_HAIR_COLOR, clampedAvatar.hairColor.wireName)
+            putString(KEY_AVATAR_EYE_COLOR, clampedAvatar.eyeColor.wireName)
             putString(KEY_AVATAR_ATTIRE, clampedAvatar.attire.wireName)
             putString(KEY_AVATAR_MOOD, clampedAvatar.mood.wireName)
             putString(KEY_AVATAR_PALETTE, clampedAvatar.palette.wireName)
             putString(KEY_AVATAR_AURA, clampedAvatar.aura.wireName)
             putInt(KEY_AVATAR_ENERGY_PCT, (clampedAvatar.energy * 100f).toInt())
+            putBoolean(KEY_REDUCE_MOTION, updated.reduceMotion)
+            putString(KEY_FAVORITES, updated.favoriteLooks.joinToString("\n"))
             putBoolean(KEY_AVATAR_AI_CONTROL, clampedAvatar.aiControlEnabled)
         }
         _settings.value = readSettings()
     }
 
+    @Synchronized
     fun update(transform: (AppSettings) -> AppSettings) {
         save(transform(current()))
     }
@@ -219,6 +229,7 @@ class EncryptedSettingsManager(
      * GitHub PAT, MCP Bearer token, Supermemory API key, and Discord Bot Token) from encrypted
      * storage while preserving non-secret preferences.
      */
+    @Synchronized
     fun clearSecrets() {
         backend.editAll {
             remove(KEY_LLM_API_KEY)
@@ -234,6 +245,7 @@ class EncryptedSettingsManager(
     /**
      * Clears all encrypted settings and restores clean defaults.
      */
+    @Synchronized
     fun resetToDefaults() {
         backend.clearAll()
         _settings.value = readSettings()
@@ -275,6 +287,8 @@ class EncryptedSettingsManager(
         discordOwnerUserId = backend.getString(KEY_DISCORD_OWNER_USER_ID, ""),
         discordFamilyBotIds = backend.getString(KEY_DISCORD_FAMILY_BOT_IDS, ""),
         discordChannelId = backend.getString(KEY_DISCORD_CHANNEL_ID, ""),
+        reduceMotion = backend.getBoolean(KEY_REDUCE_MOTION, false),
+        favoriteLooks = backend.getString(KEY_FAVORITES, "").lines().filter { it.isNotBlank() },
         avatar = run {
             val defaultAvatar = AvatarState()
             AvatarState(
@@ -284,6 +298,12 @@ class EncryptedSettingsManager(
                 hair = AvatarHairStyle.fromWireOrNull(
                     backend.getString(KEY_AVATAR_HAIR, defaultAvatar.hair.wireName)
                 ) ?: defaultAvatar.hair,
+                hairColor = AvatarHairColor.fromWireOrNull(
+                    backend.getString(KEY_AVATAR_HAIR_COLOR, defaultAvatar.hairColor.wireName)
+                ) ?: defaultAvatar.hairColor,
+                eyeColor = AvatarEyeColor.fromWireOrNull(
+                    backend.getString(KEY_AVATAR_EYE_COLOR, defaultAvatar.eyeColor.wireName)
+                ) ?: defaultAvatar.eyeColor,
                 attire = AvatarAttire.fromWireOrNull(
                     backend.getString(KEY_AVATAR_ATTIRE, defaultAvatar.attire.wireName)
                 ) ?: defaultAvatar.attire,
@@ -335,14 +355,24 @@ class EncryptedSettingsManager(
         private const val KEY_DISCORD_CHANNEL_ID = "discord_channel_id"
         private const val KEY_AVATAR_FORM = "avatar_form"
         private const val KEY_AVATAR_HAIR = "avatar_hair"
+        private const val KEY_AVATAR_HAIR_COLOR = "avatar_hair_color"
+        private const val KEY_AVATAR_EYE_COLOR = "avatar_eye_color"
         private const val KEY_AVATAR_ATTIRE = "avatar_attire"
         private const val KEY_AVATAR_MOOD = "avatar_mood"
         private const val KEY_AVATAR_PALETTE = "avatar_palette"
         private const val KEY_AVATAR_AURA = "avatar_aura"
         private const val KEY_AVATAR_ENERGY_PCT = "avatar_energy_pct"
+        private const val KEY_REDUCE_MOTION = "reduce_motion"
+        private const val KEY_FAVORITES = "avatar_favorites"
         private const val KEY_AVATAR_AI_CONTROL = "avatar_ai_control"
 
-        fun create(context: Context): EncryptedSettingsManager {
+        @Volatile private var instance: EncryptedSettingsManager? = null
+
+        fun create(context: Context): EncryptedSettingsManager = instance ?: synchronized(this) {
+            instance ?: open(context).also { instance = it }
+        }
+
+        private fun open(context: Context): EncryptedSettingsManager {
             val appContext = context.applicationContext
             val encryptedPrefs = try {
                 openEncryptedPrefs(appContext)

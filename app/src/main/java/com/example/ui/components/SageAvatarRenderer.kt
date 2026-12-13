@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
 import com.example.avatar.AvatarAura
 import com.example.avatar.AvatarForm
 import com.example.avatar.AvatarMood
@@ -307,9 +308,11 @@ internal fun DrawScope.drawSageVisorAvatar(
         }
         drawPath(path = jewelCore, color = light.copy(alpha = 0.85f))
 
-        // 3f. Illuminated eyes (with soft halo + crisp luminous core)
+        // 3f. Illuminated eyes. The core takes the chosen eye color; the halo stays with the palette.
         val eyeXs = listOf(59f, 101f)
         val eyeGlowColor = light.copy(alpha = (0.34f * bloom).coerceIn(0.12f, 0.42f))
+        val eyeFill = lerp(light, Color(state.eyeColor.irisHex), 0.72f)
+        val eyeHot = lerp(Color.White, Color(state.eyeColor.lightHex), 0.62f)
         val effectiveMood = if (isThinking) AvatarMood.FOCUSED else activeMood
 
         for (ex in eyeXs) {
@@ -320,7 +323,8 @@ internal fun DrawScope.drawSageVisorAvatar(
                         quadraticTo(px(ex), py(73f), px(ex + 9f), py(88f))
                     }
                     drawPath(path = arc, color = eyeGlowColor, style = Stroke(width = ps(11f), cap = StrokeCap.Round))
-                    drawPath(path = arc, color = light, style = Stroke(width = ps(5.8f), cap = StrokeCap.Round))
+                    drawPath(path = arc, color = eyeFill, style = Stroke(width = ps(5.8f), cap = StrokeCap.Round))
+                    drawPath(path = arc, color = eyeHot, style = Stroke(width = ps(2.2f), cap = StrokeCap.Round))
                 }
                 AvatarMood.CALM -> {
                     val arc = Path().apply {
@@ -328,7 +332,8 @@ internal fun DrawScope.drawSageVisorAvatar(
                         quadraticTo(px(ex), py(94f), px(ex + 9f), py(85f))
                     }
                     drawPath(path = arc, color = eyeGlowColor, style = Stroke(width = ps(11f), cap = StrokeCap.Round))
-                    drawPath(path = arc, color = light, style = Stroke(width = ps(5.8f), cap = StrokeCap.Round))
+                    drawPath(path = arc, color = eyeFill, style = Stroke(width = ps(5.8f), cap = StrokeCap.Round))
+                    drawPath(path = arc, color = eyeHot, style = Stroke(width = ps(2.2f), cap = StrokeCap.Round))
                 }
                 else -> {
                     val rx = if (effectiveMood == AvatarMood.SURPRISED) 9f else 6f
@@ -344,9 +349,14 @@ internal fun DrawScope.drawSageVisorAvatar(
                         size = Size(ps((rx + 3f) * 2f), ps((ry + 3f) * 2f)),
                     )
                     drawOval(
-                        color = light,
+                        color = eyeFill,
                         topLeft = Offset(px(ex - rx), py(84f - ry)),
                         size = Size(ps(rx * 2f), ps(ry * 2f)),
+                    )
+                    drawOval(
+                        color = eyeHot,
+                        topLeft = Offset(px(ex - rx * 0.45f), py(84f - ry * 0.55f)),
+                        size = Size(ps(rx * 0.9f), ps(ry * 0.7f)),
                     )
                     drawCircle(
                         color = Color.White.copy(alpha = 0.9f),

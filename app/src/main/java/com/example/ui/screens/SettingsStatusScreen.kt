@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.AssistChip
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -48,7 +53,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,12 +103,40 @@ private val LOG_TIMESTAMP_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
 
 @Composable
+private fun SettingsSections(
+    modifier: Modifier,
+    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
+) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val sections = listOf("Overview", "Storage", "Appearance", "Model & privacy", "Tools", "Discord", "Sensors", "Diagnostics")
+    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(sections.size) { index ->
+                AssistChip(
+                    onClick = { scope.launch { list.scrollToItem(index) } },
+                    label = { Text(sections[index]) },
+                )
+            }
+        }
+        LazyColumn(
+            state = list,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
 fun SettingsStatusScreen(
     settings: AppSettings,
     counts: VaultCounts,
     logs: List<DiagnosticLogEntity>,
     sensorState: SensorRuntimeState,
     discordConnectionState: DiscordConnectionState,
+    onOpenVault: () -> Unit,
     onSaveSettings: (AppSettings) -> Unit,
     onUpdateSensorToggle: ((AppSettings) -> AppSettings) -> Unit,
     onClearSecrets: () -> Unit,
@@ -124,13 +156,14 @@ fun SettingsStatusScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var endpointUrl by rememberSaveable { mutableStateOf(settings.llmEndpointUrl) }
-    var modelId by rememberSaveable { mutableStateOf(settings.llmModelId) }
-    var fallbackModels by rememberSaveable { mutableStateOf(settings.llmFallbackModels) }
-    var apiKey by rememberSaveable { mutableStateOf(settings.llmApiKey) }
+    val drafts = androidx.lifecycle.viewmodel.compose.viewModel<com.example.ui.SettingsDrafts>()
+    var endpointUrl by drafts.field("llmEndpointUrl", settings.llmEndpointUrl)
+    var modelId by drafts.field("llmModelId", settings.llmModelId)
+    var fallbackModels by drafts.field("llmFallbackModels", settings.llmFallbackModels)
+    var apiKey by drafts.field("llmApiKey", settings.llmApiKey)
     var showApiKey by rememberSaveable { mutableStateOf(false) }
-    var includeMemoryContext by rememberSaveable { mutableStateOf(settings.includeMemoryContext) }
-    var includeJournalContext by rememberSaveable { mutableStateOf(settings.includeJournalContext) }
+    var includeMemoryContext by drafts.field("includeMemoryContext", settings.includeMemoryContext)
+    var includeJournalContext by drafts.field("includeJournalContext", settings.includeJournalContext)
     var showClearSecretsDialog by rememberSaveable { mutableStateOf(false) }
     var showAvatarSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -160,14 +193,6 @@ fun SettingsStatusScreen(
         }
     }
 
-    LaunchedEffect(settings) {
-        endpointUrl = settings.llmEndpointUrl
-        modelId = settings.llmModelId
-        fallbackModels = settings.llmFallbackModels
-        apiKey = settings.llmApiKey
-        includeMemoryContext = settings.includeMemoryContext
-        includeJournalContext = settings.includeJournalContext
-    }
 
     val endpointValidation = remember(endpointUrl) {
         EndpointValidator.validateLlmEndpoint(endpointUrl)
@@ -180,13 +205,7 @@ fun SettingsStatusScreen(
         }
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
+    SettingsSections(modifier) {
         // Header
         item(key = "settings_header") {
             Surface(
@@ -272,6 +291,7 @@ fun SettingsStatusScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                TextButton(onClick = onOpenVault) { Text("Open vault to back up or restore") }
                 }
             }
         }
@@ -374,7 +394,14 @@ fun SettingsStatusScreen(
                             modifier = Modifier.testTag("settings_avatar_ai_control_switch"),
                         )
                     }
-
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Reduce motion", Modifier.weight(1f))
+                    Switch(
+                        checked = settings.reduceMotion,
+                        onCheckedChange = { onSaveSettings(settings.copy(reduceMotion = it)) },
+                        modifier = Modifier.testTag("reduce_motion"),
+                    )
+                }
                     Button(
                         onClick = { showAvatarSheet = true },
                         shape = RoundedCornerShape(12.dp),
@@ -1011,6 +1038,7 @@ fun SettingsStatusScreen(
                 Button(
                     onClick = {
                         showClearSecretsDialog = false
+                        drafts.clearSecrets()
                         onClearSecrets()
                     },
                     colors = ButtonDefaults.buttonColors(

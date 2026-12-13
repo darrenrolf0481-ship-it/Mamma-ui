@@ -1,5 +1,12 @@
 package com.example.data
 
+import androidx.room.withTransaction
+import com.example.data.backup.ParsedBackup
+import com.example.data.backup.RestorePlan
+import com.example.data.backup.planRestore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.net.Uri
 import com.example.data.backup.BackupSerializer
 import com.example.data.backup.SafBackupManager
@@ -35,6 +42,16 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
 
+data class RestorePreview(val fileName: String, val bundle: ParsedBackup, val plan: RestorePlan)
+
+internal suspend fun <T> attempt(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Result.failure(e)
+}
+
 class CompanionRepository(
     private val database: AppDatabase,
     private val settingsManager: EncryptedSettingsManager,
@@ -46,7 +63,7 @@ class CompanionRepository(
     private val mcpHttpClient: McpHttpClient = McpHttpClient(),
     private val supermemoryClient: SupermemoryClient = SupermemoryClient(),
 ) {
-    val chatMessages: Flow<List<ChatMessageEntity>> = database.chatMessageDao().observeAll()
+    fun chatMessages(limit: Int) = database.chatMessageDao().observeRecent(limit)
     val memories: Flow<List<MemoryEntity>> = database.memoryDao().observeAll()
     val journalEntries: Flow<List<JournalEntryEntity>> = database.journalDao().observeAll()
     val diagnosticLogs: Flow<List<DiagnosticLogEntity>> = database.diagnosticLogDao().observeLatest100()
@@ -71,12 +88,25 @@ class CompanionRepository(
     suspend fun sendUserMessage(
         userText: String,
         attachedCameraJpeg: ByteArray? = null,
+        location: CoarseLocationSnapshot? = null,
+        allowSensors: Boolean = true,
     ): Result<Unit> {
+        val transient = TransientLocation()
         val trimmed = userText.trim()
-        if (trimmed.isEmpty() && attachedCameraJpeg == null) return Result.success(Unit)
-        val promptText = trimmed.ifEmpty { "Please describe this snapshot." }
+        if (trimmed.isEmpty() && attachedCameraJpeg == null && location == null) return Result.success(Unit)
+        val promptText = trimmed.ifEmpty {
+            if (attachedCameraJpeg != null) "Please describe this snapshot." else "Here is my coarse location."
+        }
 
-        val currentSettings = settingsManager.current()
+        val saved = settingsManager.current()
+        val currentSettings = if (allowSensors) saved else saved.copy(
+            sensorCameraEnabled = false, sensorLocationEnabled = false,
+            sensorStatusEnabled = false, sensorSpeechEnabled = false,
+        )
+        if (attachedCameraJpeg != null && !currentSettings.sensorCameraEnabled ||
+            location != null && !currentSettings.sensorLocationEnabled) {
+            return Result.failure(IllegalStateException("Sensor disabled. Check the attachments before sending."))
+        }
         val endpointCheck = EndpointValidator.validateLlmEndpoint(currentSettings.llmEndpointUrl)
         if (endpointCheck !is UrlValidationResult.Valid) {
             recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
@@ -96,28 +126,23 @@ class CompanionRepository(
         } else {
             promptText
         }
-        database.chatMessageDao().insert(
-            ChatMessageEntity(
-                role = "user",
-                content = localDisplayText,
-                createdAt = System.currentTimeMillis(),
-            )
-        )
+        val pending = ChatMessageEntity(role = "user", content = localDisplayText)
 
         val relevantContext = buildLocalContextPrompt(promptText, currentSettings)
-        val recentHistory = database.chatMessageDao().getAllOnce().takeLast(20)
+        val recentHistory = database.chatMessageDao().recentConversation(19).asReversed() + pending
         val outgoingMessages = buildList {
             add(OpenAiChatMessage(role = "system", content = relevantContext))
-            recentHistory
-                .filter { it.role == "user" || it.role == "assistant" }
-                .forEach { msg ->
-                    add(OpenAiChatMessage(role = msg.role, content = msg.content))
-                }
+            recentHistory.forEachIndexed { index, msg ->
+                val text = if (index == recentHistory.lastIndex && location != null) {
+                    msg.content + "\n" + transient.attach(location)
+                } else msg.content
+                add(OpenAiChatMessage(role = msg.role, content = text))
+            }
         }
 
         val orchestrator = ToolCallingOrchestrator(
             gateway = llmClient,
-            env = createToolExecutionEnvironment(),
+            env = createToolExecutionEnvironment(transient),
         )
         val response = orchestrator.runConversation(
             settings = currentSettings,
@@ -135,24 +160,16 @@ class CompanionRepository(
                     settingsManager.update { it.copy(avatar = parsed.updatedAvatar) }
                     recordDiagnostic(DiagnosticAction.AVATAR_UPDATE, ok = true)
                 }
-                database.chatMessageDao().insert(
-                    ChatMessageEntity(
-                        role = "assistant",
-                        content = parsed.cleanReply,
-                        createdAt = System.currentTimeMillis(),
+                database.withTransaction {
+                    database.chatMessageDao().insert(pending)
+                    database.chatMessageDao().insert(
+                        ChatMessageEntity(role = "assistant", content = transient.redact(parsed.cleanReply))
                     )
-                )
+                }
                 recordDiagnostic(DiagnosticAction.CHAT_SEND, ok = true)
                 Result.success(Unit)
             },
             onFailure = { err ->
-                database.chatMessageDao().insert(
-                    ChatMessageEntity(
-                        role = "system",
-                        content = err.message ?: "Request failed.",
-                        createdAt = System.currentTimeMillis(),
-                    )
-                )
                 recordDiagnostic(DiagnosticAction.CHAT_SEND, ok = false)
                 Result.failure(err)
             },
@@ -252,16 +269,15 @@ class CompanionRepository(
         recordDiagnostic(DiagnosticAction.MEMORY_DELETE, ok = true)
     }
 
-    suspend fun saveJournalEntry(date: String, title: String, body: String) {
-        val entity = JournalEntryEntity(
-            date = date.trim(),
-            title = title.trim(),
-            body = body.trim(),
-            updatedAt = System.currentTimeMillis(),
-        )
-        database.journalDao().upsert(entity)
-        recordDiagnostic(DiagnosticAction.JOURNAL_SAVE, ok = true)
-    }
+    suspend fun saveJournalEntry(original: JournalEntryEntity?, date: String, title: String, body: String) =
+        database.withTransaction {
+            val dao = database.journalDao()
+            val target = java.time.LocalDate.parse(date.trim()).toString()
+            validateJournalChange(original, original?.let { dao.find(it.date) }, target, dao.find(target))
+            dao.upsert(JournalEntryEntity(target, title.trim(), body.trim(), System.currentTimeMillis()))
+            if (original != null && original.date != target) dao.deleteByDate(original.date)
+            recordDiagnostic(DiagnosticAction.JOURNAL_SAVE, ok = true)
+        }
 
     suspend fun deleteJournalEntry(date: String) {
         database.journalDao().deleteByDate(date)
@@ -269,17 +285,23 @@ class CompanionRepository(
     }
 
     suspend fun exportToSafFolder(treeUri: Uri): Result<SafTransferSummary> {
-        val memoriesSnapshot = database.memoryDao().getAllOnce()
-        val journalsSnapshot = database.journalDao().getAllOnce()
-        val json = BackupSerializer.exportToJson(memoriesSnapshot, journalsSnapshot)
-        val obsidianFiles = BackupSerializer.buildObsidianMarkdownFiles(memoriesSnapshot, journalsSnapshot)
+        val (memoriesSnapshot, journalsSnapshot) = database.withTransaction {
+            database.memoryDao().getAllOnce() to database.journalDao().getAllOnce()
+        }
+        val parts = withContext(Dispatchers.Default) {
+            BackupSerializer.exportParts(memoriesSnapshot, journalsSnapshot)
+        }
+        val obsidianFiles = withContext(Dispatchers.Default) {
+            BackupSerializer.buildObsidianMarkdownFiles(memoriesSnapshot, journalsSnapshot)
+        }
 
-        return safBackupManager.writeBundleToFolder(treeUri, json, obsidianFiles).fold(
-            onSuccess = { fileName ->
-                recordDiagnostic(DiagnosticAction.SAF_EXPORT, ok = true)
+        return safBackupManager.writeBundleToFolder(treeUri, parts, obsidianFiles).fold(
+            onSuccess = { report ->
+                recordDiagnostic(DiagnosticAction.SAF_EXPORT, ok = report.failedMirrors == 0)
                 Result.success(
                     SafTransferSummary(
-                        fileName = fileName,
+                        fileName = report.fileName,
+                        failedMirrors = report.failedMirrors,
                         memoriesBefore = memoriesSnapshot.size,
                         memoriesAfter = memoriesSnapshot.size,
                         journalsBefore = journalsSnapshot.size,
@@ -296,41 +318,27 @@ class CompanionRepository(
         )
     }
 
-    suspend fun importFromSafDocument(documentUri: Uri): Result<SafTransferSummary> {
-        val memoriesBefore = database.memoryDao().getAllOnce().size
-        val journalsBefore = database.journalDao().getAllOnce().size
-
-        val readResult = safBackupManager.readBundleFromDocument(documentUri)
-        if (readResult.isFailure) {
-            recordDiagnostic(DiagnosticAction.SAF_IMPORT, ok = false)
-            return Result.failure(readResult.exceptionOrNull() ?: IllegalStateException("Import failed."))
+    suspend fun previewImport(documentUri: Uri): RestorePreview {
+        val (name, json) = safBackupManager.readBundleFromDocument(documentUri).getOrThrow()
+        val bundle = withContext(Dispatchers.Default) { BackupSerializer.importFromJson(json).getOrThrow() }
+        return database.withTransaction {
+            RestorePreview(name, bundle, bundle.planRestore(
+                database.memoryDao().getAllOnce(), database.journalDao().getAllOnce()
+            ))
         }
+    }
 
-        val (fileName, rawJson) = readResult.getOrThrow()
-        val parsedResult = BackupSerializer.importFromJson(rawJson)
-        if (parsedResult.isFailure) {
-            recordDiagnostic(DiagnosticAction.SAF_IMPORT, ok = false)
-            return Result.failure(parsedResult.exceptionOrNull() ?: IllegalArgumentException("Invalid backup."))
-        }
-
-        val parsed = parsedResult.getOrThrow()
-        database.memoryDao().upsertAll(parsed.memories)
-        database.journalDao().upsertAll(parsed.journalEntries)
-
-        val memoriesAfter = database.memoryDao().getAllOnce().size
-        val journalsAfter = database.journalDao().getAllOnce().size
-
+    suspend fun restore(preview: RestorePreview): SafTransferSummary = database.withTransaction {
+        val memories = database.memoryDao().getAllOnce()
+        val journals = database.journalDao().getAllOnce()
+        val plan = preview.bundle.planRestore(memories, journals)
+        check(plan == preview.plan) { "Local data changed. Review the backup again." }
+        database.memoryDao().upsertAll(plan.memories)
+        database.journalDao().upsertAll(plan.journals)
         recordDiagnostic(DiagnosticAction.SAF_IMPORT, ok = true)
-        return Result.success(
-            SafTransferSummary(
-                fileName = fileName,
-                memoriesBefore = memoriesBefore,
-                memoriesAfter = memoriesAfter,
-                journalsBefore = journalsBefore,
-                journalsAfter = journalsAfter,
-                bundleMemories = parsed.memories.size,
-                bundleJournals = parsed.journalEntries.size,
-            )
+        SafTransferSummary(
+            preview.fileName, memories.size, database.memoryDao().getAllOnce().size,
+            journals.size, database.journalDao().getAllOnce().size, plan.memories.size, plan.journals.size,
         )
     }
 
@@ -442,7 +450,9 @@ class CompanionRepository(
         return result
     }
 
-    private fun createToolExecutionEnvironment(): ToolExecutionEnvironment = object : ToolExecutionEnvironment {
+    private fun createToolExecutionEnvironment(
+        transient: TransientLocation = TransientLocation(),
+    ): ToolExecutionEnvironment = object : ToolExecutionEnvironment {
         override suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean) {
             this@CompanionRepository.recordDiagnostic(action, ok)
         }
@@ -478,9 +488,9 @@ class CompanionRepository(
         override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String {
             saveMemory(
                 existingId = null,
-                title = title,
-                body = body,
-                tags = tags,
+                title = transient.redact(title),
+                body = transient.redact(body),
+                tags = transient.redact(tags),
                 pinned = pinned,
                 existingCreatedAt = null,
             )
@@ -502,7 +512,11 @@ class CompanionRepository(
         }
 
         override suspend fun journalWrite(date: String, title: String, body: String): String {
-            saveJournalEntry(date = date, title = title, body = body)
+            try {
+                saveJournalEntry(null, date, transient.redact(title), transient.redact(body))
+            } catch (_: IllegalStateException) {
+                return "Journal entry could not be created. Existing days must be edited in Journal."
+            }
             return "Saved local journal entry for $date."
         }
 
@@ -510,7 +524,7 @@ class CompanionRepository(
             this@CompanionRepository.readDeviceStatus().map { it.toDisplaySummary() }
 
         override suspend fun readCoarseLocation(): Result<String> =
-            this@CompanionRepository.readCoarseLocation().map { it.toDisplaySummary() }
+            this@CompanionRepository.readCoarseLocation().map { transient.attach(it) }
 
         override suspend fun speakText(text: String): Result<Unit> =
             this@CompanionRepository.speakText(text)

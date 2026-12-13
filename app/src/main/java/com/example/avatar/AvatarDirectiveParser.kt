@@ -8,7 +8,7 @@ data class ParsedAvatarReply(
 
 /**
  * Parses and strips optional AI avatar directives of the form:
- * [[avatar: form=human_femme, hair=flowing, attire=cloak, mood=curious, palette=indigo, aura=orbit, energy=0.8]]
+ * [[avatar: form=human_femme, hair=flowing, haircolor=chestnut, eyecolor=hazel, attire=cloak, mood=curious, palette=indigo, aura=orbit, energy=0.8]]
  *
  * Invalid or unrecognized attributes are ignored safely so untrusted model text
  * can never break avatar state or UI rendering.
@@ -24,7 +24,8 @@ object AvatarDirectiveParser {
         appendLine("Live Avatar Control:")
         appendLine(
             "You control your animated chat avatar (current: form=${current.form.wireName}, " +
-                "hair=${current.hair.wireName}, attire=${current.attire.wireName}, " +
+                "hair=${current.hair.wireName}, haircolor=${current.hairColor.wireName}, " +
+                "eyecolor=${current.eyeColor.wireName}, attire=${current.attire.wireName}, " +
                 "mood=${current.mood.wireName}, palette=${current.palette.wireName}, " +
                 "aura=${current.aura.wireName}, energy=${"%.2f".format(java.util.Locale.US, current.energy)})."
         )
@@ -34,7 +35,10 @@ object AvatarDirectiveParser {
         )
         appendLine(
             "[[avatar: form=sage_halo|sage_lynx|sage_crown|sage_veil|sage_crest|human_femme|human_masc|human_andro|human_cyber|crystal|orb|star|hex|pulse_ring, " +
-                "hair=flowing|waves|braid|bob|spiked|bun|short, attire=cloak|jacket|tunic|armor|scarf|gown, " +
+                "hair=flowing|waves|braid|bob|spiked|bun|short, " +
+                "haircolor=raven|espresso|chestnut|auburn|copper|honey|blonde|platinum|silver|ink, " +
+                "eyecolor=brown|hazel|amber|green|blue|gray|violet, " +
+                "attire=cloak|jacket|tunic|armor|scarf|gown, " +
                 "mood=calm|curious|happy|focused|surprised|protective|thinking, " +
                 "palette=aurora|orchid|ember|jade|lunar|solar|nova|abyss|pearl|cyan|indigo|amber|emerald|rose|violet, " +
                 "aura=none|halo|sparks|orbit|grid|ribbon|constellation, energy=0.2..1.0]]"
@@ -82,6 +86,10 @@ object AvatarDirectiveParser {
                 next = when (key) {
                     "form", "shape", "body" -> AvatarForm.fromWireOrNull(value)?.let { next.copy(form = it) } ?: next
                     "hair", "hairstyle" -> AvatarHairStyle.fromWireOrNull(value)?.let { next.copy(hair = it) } ?: next
+                    "haircolor", "hair_color", "haircolour" ->
+                        AvatarHairColor.fromWireOrNull(value)?.let { next.copy(hairColor = it) } ?: next
+                    "eyecolor", "eye_color", "eyecolour", "eye", "eyes" ->
+                        AvatarEyeColor.fromWireOrNull(value)?.let { next.copy(eyeColor = it) } ?: next
                     "attire", "outfit", "clothes" -> AvatarAttire.fromWireOrNull(value)?.let { next.copy(attire = it) } ?: next
                     "mood", "expression" -> AvatarMood.fromWireOrNull(value)?.let { next.copy(mood = it) } ?: next
                     "palette", "color", "colour" -> AvatarPalette.fromWireOrNull(value)?.let { next.copy(palette = it) } ?: next
@@ -113,6 +121,7 @@ object AvatarDirectiveParser {
     fun formatDirective(state: AvatarState): String {
         val clamped = state.clamped()
         return "[[avatar: form=${clamped.form.wireName}, hair=${clamped.hair.wireName}, " +
+            "haircolor=${clamped.hairColor.wireName}, eyecolor=${clamped.eyeColor.wireName}, " +
             "attire=${clamped.attire.wireName}, palette=${clamped.palette.wireName}, " +
             "mood=${clamped.mood.wireName}, aura=${clamped.aura.wireName}, " +
             "energy=${"%.2f".format(java.util.Locale.US, clamped.energy)}]]"

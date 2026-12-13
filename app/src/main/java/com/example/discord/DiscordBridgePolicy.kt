@@ -64,6 +64,10 @@ class DiscordBridgePolicy(
         config = newConfig
     }
 
+    fun refreshAccess(newConfig: DiscordBridgeConfig) = synchronized(lock) {
+        config = newConfig.copy(selfBotId = config.selfBotId)
+    }
+
     fun currentConsecutiveBotReplies(): Int = synchronized(lock) { consecutiveBotReplies }
 
     fun resetCircuitBreaker() = synchronized(lock) {

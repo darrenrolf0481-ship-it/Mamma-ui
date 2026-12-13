@@ -2,7 +2,9 @@ package com.example
 
 import com.example.avatar.AvatarAttire
 import com.example.avatar.AvatarAura
+import com.example.avatar.AvatarEyeColor
 import com.example.avatar.AvatarForm
+import com.example.avatar.AvatarHairColor
 import com.example.avatar.AvatarHairStyle
 import com.example.avatar.AvatarMood
 import com.example.avatar.AvatarPalette
@@ -17,6 +19,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EncryptedSettingsManagerTest {
+    @Test
+    fun appearancePreferencesSurviveManagerRecreation() {
+        val backend = InMemoryEncryptedBackend()
+        val saved = AppSettings(reduceMotion = true, favoriteLooks = listOf("form=orb", "form=star"))
+        EncryptedSettingsManager(backend).save(saved)
+        val restored = EncryptedSettingsManager(backend).current()
+        assertTrue(restored.reduceMotion)
+        assertEquals(saved.favoriteLooks, restored.favoriteLooks)
+    }
+
 
     private class InMemoryEncryptedBackend : EncryptedPreferencesBackend {
         private val store = mutableMapOf<String, Any>()
@@ -181,6 +193,8 @@ class EncryptedSettingsManagerTest {
                 avatar = AvatarState(
                     form = AvatarForm.HUMAN_CYBER,
                     hair = AvatarHairStyle.SPIKED,
+                    hairColor = AvatarHairColor.AUBURN,
+                    eyeColor = AvatarEyeColor.GREEN,
                     attire = AvatarAttire.JACKET,
                     mood = AvatarMood.HAPPY,
                     palette = AvatarPalette.ROSE,
@@ -199,6 +213,8 @@ class EncryptedSettingsManagerTest {
         assertFalse(reloaded.sensorCameraEnabled)
         assertEquals(AvatarForm.HUMAN_CYBER, reloaded.avatar.form)
         assertEquals(AvatarHairStyle.SPIKED, reloaded.avatar.hair)
+        assertEquals(AvatarHairColor.AUBURN, reloaded.avatar.hairColor)
+        assertEquals(AvatarEyeColor.GREEN, reloaded.avatar.eyeColor)
         assertEquals(AvatarAttire.JACKET, reloaded.avatar.attire)
         assertEquals(AvatarMood.HAPPY, reloaded.avatar.mood)
         assertEquals(AvatarPalette.ROSE, reloaded.avatar.palette)

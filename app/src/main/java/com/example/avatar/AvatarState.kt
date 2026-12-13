@@ -52,6 +52,72 @@ enum class AvatarHairStyle(val wireName: String, val label: String) {
     }
 }
 
+enum class AvatarHairColor(
+    val wireName: String,
+    val label: String,
+    val highlightHex: Long,
+    val midHex: Long,
+    val rootHex: Long,
+) {
+    RAVEN("raven", "Raven", 0xFF5C5368, 0xFF2A2430, 0xFF100E14),
+    ESPRESSO("espresso", "Espresso", 0xFF7A4A32, 0xFF4A2C1C, 0xFF24140C),
+    CHESTNUT("chestnut", "Chestnut", 0xFFC48858, 0xFF7A4A28, 0xFF3E2414),
+    AUBURN("auburn", "Auburn", 0xFFD47858, 0xFF8E3B28, 0xFF4A1E14),
+    COPPER("copper", "Copper", 0xFFF0A06A, 0xFFC4622D, 0xFF6E3014),
+    HONEY("honey", "Honey", 0xFFF0D090, 0xFFC4923E, 0xFF7A5418),
+    BLONDE("blonde", "Blonde", 0xFFF8E8B8, 0xFFE2C06A, 0xFFA8843C),
+    PLATINUM("platinum", "Platinum", 0xFFFBF7F0, 0xFFE6DCC8, 0xFFB0A48E),
+    SILVER("silver", "Silver", 0xFFF4F7FA, 0xFFC5CCD4, 0xFF6E7884),
+    INK("ink", "Ink", 0xFF5A7094, 0xFF2C3A52, 0xFF141A24);
+
+    companion object {
+        fun fromWireOrNull(raw: String): AvatarHairColor? {
+            val normalized = raw.trim().lowercase()
+            return when (normalized) {
+                "black", "jet" -> RAVEN
+                "brown", "brunette" -> CHESTNUT
+                "dark_brown", "darkbrown" -> ESPRESSO
+                "red", "redhead" -> AUBURN
+                "ginger" -> COPPER
+                "gold", "golden" -> HONEY
+                "white" -> PLATINUM
+                "grey", "gray" -> SILVER
+                "blue", "blueblack", "blue_black" -> INK
+                else -> entries.firstOrNull { it.wireName.equals(normalized, ignoreCase = true) }
+            }
+        }
+    }
+}
+
+enum class AvatarEyeColor(
+    val wireName: String,
+    val label: String,
+    val lightHex: Long,
+    val irisHex: Long,
+    val limbalHex: Long,
+    val pupilRatio: Float,
+) {
+    BROWN("brown", "Brown", 0xFFA56B3C, 0xFF6B3E1E, 0xFF2C160C, 0.46f),
+    HAZEL("hazel", "Hazel", 0xFFC6B06A, 0xFF6E8A3C, 0xFF2E3A18, 0.42f),
+    AMBER("amber", "Amber", 0xFFFFE09A, 0xFFE09A28, 0xFF8A4E0C, 0.40f),
+    GREEN("green", "Green", 0xFFC6E6A0, 0xFF3D8C48, 0xFF16381C, 0.40f),
+    BLUE("blue", "Blue", 0xFFD2E8FA, 0xFF3D7EC8, 0xFF16325C, 0.38f),
+    GRAY("gray", "Gray", 0xFFE4E8EE, 0xFF8A94A4, 0xFF3A4452, 0.40f),
+    VIOLET("violet", "Violet", 0xFFE4D0F6, 0xFF7A48B4, 0xFF321848, 0.40f);
+
+    companion object {
+        fun fromWireOrNull(raw: String): AvatarEyeColor? {
+            val normalized = raw.trim().lowercase()
+            return when (normalized) {
+                "grey" -> GRAY
+                "gold", "golden" -> AMBER
+                "honey" -> HAZEL
+                else -> entries.firstOrNull { it.wireName.equals(normalized, ignoreCase = true) }
+            }
+        }
+    }
+}
+
 enum class AvatarAttire(val wireName: String, val label: String) {
     CLOAK("cloak", "Tech Cloak"),
     JACKET("jacket", "Cyber Jacket"),
@@ -136,6 +202,8 @@ data class AvatarState(
     val aura: AvatarAura = AvatarAura.SPARKS,
     val energy: Float = 0.65f,
     val aiControlEnabled: Boolean = true,
+    val hairColor: AvatarHairColor = AvatarHairColor.CHESTNUT,
+    val eyeColor: AvatarEyeColor = AvatarEyeColor.HAZEL,
 ) {
     fun clamped(): AvatarState = copy(
         energy = energy.coerceIn(MIN_ENERGY, MAX_ENERGY),

@@ -46,8 +46,9 @@ class DiscordBridgeService : Service() {
 
     private lateinit var settingsManager: EncryptedSettingsManager
     private lateinit var repository: CompanionRepository
-    private var policy: DiscordBridgePolicy? = null
-    private var gatewayClient: DiscordGatewayClient? = null
+    @Volatile private var policy: DiscordBridgePolicy? = null
+    @Volatile private var gatewayClient: DiscordGatewayClient? = null
+    @Volatile private var sessionToken = ""
     private var hasRecordedDisconnect = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -62,6 +63,18 @@ class DiscordBridgeService : Service() {
             safBackupManager = SafBackupManager(applicationContext),
             sensorsManager = PhoneSensorsManager(applicationContext),
         )
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            settingsManager.settings.collect { current ->
+                if (gatewayClient != null) {
+                    if (!current.discordEnabled || current.discordBotToken.isBlank() ||
+                        current.discordOwnerUserId.isBlank()) {
+                        stopBridgeAndSelf(DiscordConnectionState.STOPPED)
+                    } else if (current.discordBotToken != sessionToken) {
+                        startBridgeConnection()
+                    }
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -110,6 +123,7 @@ class DiscordBridgeService : Service() {
         // Disconnect any previous socket before starting a fresh session
         gatewayClient?.disconnect(DiscordConnectionState.DISCONNECTED)
 
+        sessionToken = currentSettings.discordBotToken
         val bridgePolicy = DiscordBridgePolicy(
             initialConfig = DiscordBridgeConfig.fromSettings(currentSettings),
         )
@@ -127,7 +141,7 @@ class DiscordBridgeService : Service() {
                 bridgePolicy.updateSelfBotId(selfBotId)
             },
             onMessageCreate = { incoming ->
-                handleIncomingMessage(incoming)
+                handleIncomingMessage(incoming, bridgePolicy)
             },
             onConnectAttemptResult = { ok ->
                 serviceScope.launch {
@@ -142,13 +156,15 @@ class DiscordBridgeService : Service() {
         client.connect(currentSettings.discordBotToken)
     }
 
-    private fun handleIncomingMessage(incoming: DiscordIncomingMessage) {
+    private fun handleIncomingMessage(incoming: DiscordIncomingMessage, activePolicy: DiscordBridgePolicy) {
         serviceScope.launch {
             messageMutex.withLock {
                 val activeSettings = settingsManager.current()
                 if (!activeSettings.discordEnabled) return@withLock
 
-                val activePolicy = policy ?: return@withLock
+                if (activePolicy !== policy || activeSettings.discordBotToken != sessionToken) return@withLock
+                val config = DiscordBridgeConfig.fromSettings(activeSettings)
+                activePolicy.refreshAccess(config)
                 val decision = activePolicy.evaluateIncoming(incoming)
                 if (decision !is DiscordGateDecision.Allow) {
                     return@withLock
@@ -169,6 +185,10 @@ class DiscordBridgeService : Service() {
                 val client = gatewayClient ?: return@withLock
                 var allSent = true
                 for (chunk in chunks) {
+                    val latest = settingsManager.current()
+                    if (policy !== activePolicy || !latest.discordEnabled ||
+                        latest.discordBotToken != activeSettings.discordBotToken ||
+                        DiscordBridgeConfig.fromSettings(latest) != config) return@withLock
                     val postResult = client.postMessage(
                         channelId = incoming.channelId,
                         botToken = activeSettings.discordBotToken,
@@ -199,6 +219,7 @@ class DiscordBridgeService : Service() {
         gatewayClient?.disconnect(finalState)
         gatewayClient = null
         policy = null
+        sessionToken = ""
         DiscordBridgeStateHolder.update(finalState)
         if (hadClient && !hasRecordedDisconnect) {
             hasRecordedDisconnect = true

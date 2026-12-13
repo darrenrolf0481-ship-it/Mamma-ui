@@ -8,11 +8,11 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ChatMessageDao {
-    @Query("SELECT * FROM chat_messages ORDER BY createdAt ASC, id ASC")
-    fun observeAll(): Flow<List<ChatMessageEntity>>
+    @Query("SELECT * FROM (SELECT * FROM chat_messages ORDER BY createdAt DESC, id DESC LIMIT :limit) ORDER BY createdAt, id")
+    fun observeRecent(limit: Int): Flow<List<ChatMessageEntity>>
 
-    @Query("SELECT * FROM chat_messages ORDER BY createdAt ASC, id ASC")
-    suspend fun getAllOnce(): List<ChatMessageEntity>
+    @Query("SELECT * FROM chat_messages WHERE role IN ('user','assistant') ORDER BY createdAt DESC, id DESC LIMIT :limit")
+    suspend fun recentConversation(limit: Int): List<ChatMessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: ChatMessageEntity): Long
@@ -47,6 +47,8 @@ interface MemoryDao {
 
 @Dao
 interface JournalDao {
+    @Query("SELECT * FROM journal_entries WHERE date = :date")
+    suspend fun find(date: String): JournalEntryEntity?
     @Query("SELECT * FROM journal_entries ORDER BY date DESC")
     fun observeAll(): Flow<List<JournalEntryEntity>>
 

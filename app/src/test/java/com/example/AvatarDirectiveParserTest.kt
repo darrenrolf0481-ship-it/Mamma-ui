@@ -3,7 +3,9 @@ package com.example
 import com.example.avatar.AvatarAttire
 import com.example.avatar.AvatarAura
 import com.example.avatar.AvatarDirectiveParser
+import com.example.avatar.AvatarEyeColor
 import com.example.avatar.AvatarForm
+import com.example.avatar.AvatarHairColor
 import com.example.avatar.AvatarHairStyle
 import com.example.avatar.AvatarMood
 import com.example.avatar.AvatarPalette
@@ -106,6 +108,41 @@ class AvatarDirectiveParserTest {
     }
 
     @Test
+    fun parsesHairAndEyeColorAndIgnoresUnknownColors() {
+        val initial = AvatarState(
+            form = AvatarForm.HUMAN_FEMME,
+            hair = AvatarHairStyle.WAVES,
+            hairColor = AvatarHairColor.BLONDE,
+            eyeColor = AvatarEyeColor.BLUE,
+        )
+        val parsed = AvatarDirectiveParser.parseAndStrip(
+            "New look. [[avatar: haircolor=auburn, eyecolor=green, hair=braid]]",
+            initial,
+        )
+        assertTrue(parsed.avatarChanged)
+        assertEquals("New look.", parsed.cleanReply)
+        assertEquals(AvatarHairColor.AUBURN, parsed.updatedAvatar.hairColor)
+        assertEquals(AvatarEyeColor.GREEN, parsed.updatedAvatar.eyeColor)
+        assertEquals(AvatarHairStyle.BRAID, parsed.updatedAvatar.hair)
+        assertEquals(AvatarForm.HUMAN_FEMME, parsed.updatedAvatar.form)
+
+        val aliased = AvatarDirectiveParser.parseAndStrip(
+            "[[avatar: hair_color=black, eyes=grey]]",
+            parsed.updatedAvatar,
+        )
+        assertEquals(AvatarHairColor.RAVEN, aliased.updatedAvatar.hairColor)
+        assertEquals(AvatarEyeColor.GRAY, aliased.updatedAvatar.eyeColor)
+
+        val ignored = AvatarDirectiveParser.parseAndStrip(
+            "[[avatar: haircolor=neon, eyecolor=laser]]",
+            aliased.updatedAvatar,
+        )
+        assertFalse(ignored.avatarChanged)
+        assertEquals(AvatarHairColor.RAVEN, ignored.updatedAvatar.hairColor)
+        assertEquals(AvatarEyeColor.GRAY, ignored.updatedAvatar.eyeColor)
+    }
+
+    @Test
     fun leavesReplyUntouchedWhenNoDirectivePresent() {
         val initial = AvatarState()
         val parsed = AvatarDirectiveParser.parseAndStrip("Hello there.", initial)
@@ -159,6 +196,8 @@ class AvatarDirectiveParserTest {
             assertEquals(preset.form, applied.form)
             assertEquals(preset.palette, applied.palette)
             assertEquals(preset.mood, applied.mood)
+            assertEquals(preset.hairColor, applied.hairColor)
+            assertEquals(preset.eyeColor, applied.eyeColor)
             assertFalse(applied.aiControlEnabled)
         }
     }

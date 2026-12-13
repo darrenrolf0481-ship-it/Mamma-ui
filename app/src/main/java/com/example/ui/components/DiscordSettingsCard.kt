@@ -33,7 +33,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,20 +70,14 @@ fun DiscordSettingsCard(
 ) {
     val context = LocalContext.current
 
-    var discordEnabled by rememberSaveable { mutableStateOf(settings.discordEnabled) }
-    var botToken by rememberSaveable { mutableStateOf(settings.discordBotToken) }
-    var ownerUserId by rememberSaveable { mutableStateOf(settings.discordOwnerUserId) }
-    var familyBotIds by rememberSaveable { mutableStateOf(settings.discordFamilyBotIds) }
-    var channelId by rememberSaveable { mutableStateOf(settings.discordChannelId) }
+    val drafts = androidx.lifecycle.viewmodel.compose.viewModel<com.example.ui.SettingsDrafts>()
+    var discordEnabled by drafts.field("discordEnabled", settings.discordEnabled)
+    var botToken by drafts.field("discordBotToken", settings.discordBotToken)
+    var ownerUserId by drafts.field("discordOwnerUserId", settings.discordOwnerUserId)
+    var familyBotIds by drafts.field("discordFamilyBotIds", settings.discordFamilyBotIds)
+    var channelId by drafts.field("discordChannelId", settings.discordChannelId)
     var showToken by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(settings) {
-        discordEnabled = settings.discordEnabled
-        botToken = settings.discordBotToken
-        ownerUserId = settings.discordOwnerUserId
-        familyBotIds = settings.discordFamilyBotIds
-        channelId = settings.discordChannelId
-    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()

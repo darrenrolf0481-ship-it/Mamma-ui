@@ -128,6 +128,34 @@ class ToolCallingOrchestratorTest {
     }
 
     @Test
+    fun overLimitCallsHaveMatchingResultsWithoutExtraExecutions() = runTest {
+        val env = RecordingEnv()
+        val calls = List(8) { index ->
+            OpenAiToolCall(id = "call_$index", function = OpenAiToolCallFunction(
+                name = ToolCallingOrchestrator.TOOL_MEMORY_SEARCH, arguments = "{}"
+            ))
+        }
+        val gateway = object : ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String, modelId: String, apiKey: String,
+                messages: List<OpenAiChatMessage>, tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                if (messages.size == 1) return Result.success(LlmTurnResponse(null, calls))
+                val outputs = messages.filter { it.role == "tool" }
+                assertEquals(calls.map { it.id }, outputs.map { it.toolCallId })
+                assertTrue(outputs.takeLast(2).all { "limit" in it.content.orEmpty() })
+                return Result.success(LlmTurnResponse("done", emptyList()))
+            }
+        }
+        ToolCallingOrchestrator(gateway, env).runConversation(
+            AppSettings(llmApiKey = "test"),
+            listOf(OpenAiChatMessage(role = "user", content = "search")),
+        ).getOrThrow()
+        assertEquals(6, env.memorySearchCalls)
+    }
+
+    @Test
     fun toolCallLoopStopsAtMaxFourRoundsAndOmitsToolsOnFifthRound() = runTest {
         val env = RecordingEnv()
         val observedToolCounts = mutableListOf<Int>()

@@ -100,6 +100,33 @@ object BackupSerializer {
         return adapter.toJson(bundle)
     }
 
+    /** Split on record boundaries. Every part is independently restorable via the normal importer. */
+    fun exportParts(
+        memories: List<MemoryEntity>,
+        journals: List<JournalEntryEntity>,
+        limit: Int = SafBackupManager.MAX_IMPORT_BYTES,
+    ): List<String> {
+        val time = Instant.now().toString()
+        val parts = mutableListOf<String>()
+        fun encode(notes: List<MemoryEntity>, days: List<JournalEntryEntity>) {
+            val json = exportToJson(notes, days, time)
+            if (json.toByteArray(Charsets.UTF_8).size <= limit) {
+                parts += json
+                return
+            }
+            if (notes.size + days.size <= 1) {
+                throw BackupTooLargeException("One record exceeds the backup size limit. Shorten it before exporting.")
+            }
+            val middle = (notes.size + days.size) / 2
+            val notesCut = minOf(notes.size, middle)
+            val daysCut = middle - notesCut
+            encode(notes.take(notesCut), days.take(daysCut))
+            encode(notes.drop(notesCut), days.drop(daysCut))
+        }
+        encode(memories, journals)
+        return parts
+    }
+
     fun importFromJson(rawJson: String): Result<ParsedBackup> {
         if (rawJson.isBlank()) {
             return Result.failure(IllegalArgumentException("Backup file is empty."))
@@ -112,7 +139,10 @@ object BackupSerializer {
                     IllegalArgumentException("Unsupported backup schema version: ${bundle.schemaVersion}")
                 )
             }
-            val now = System.currentTimeMillis()
+        require(bundle.memories.all { it.updatedAt > 0 } && bundle.journalEntries.all { it.updatedAt > 0 }) {
+            "Missing update timestamp."
+        }
+        val now = System.currentTimeMillis()
             val memoryEntities = bundle.memories.map { item ->
                 MemoryEntity(
                     id = item.id.ifBlank { UUID.randomUUID().toString() },
@@ -125,7 +155,7 @@ object BackupSerializer {
                 )
             }
             val journalEntities = bundle.journalEntries
-                .filter { it.date.isNotBlank() }
+            .onEach { java.time.LocalDate.parse(it.date.trim()) }
                 .map { item ->
                     JournalEntryEntity(
                         date = item.date.trim(),

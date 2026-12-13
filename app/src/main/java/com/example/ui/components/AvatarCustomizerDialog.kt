@@ -75,6 +75,8 @@ fun AvatarCustomizerDialog(
     val draftState = AvatarState(
         form = AvatarForm.fromWireOrNull(formName) ?: defaultAvatar.form,
         hair = AvatarHairStyle.fromWireOrNull(hairName) ?: defaultAvatar.hair,
+        hairColor = initialState.hairColor,
+        eyeColor = initialState.eyeColor,
         attire = AvatarAttire.fromWireOrNull(attireName) ?: defaultAvatar.attire,
         mood = AvatarMood.fromWireOrNull(moodName) ?: defaultAvatar.mood,
         palette = AvatarPalette.fromWireOrNull(paletteName) ?: defaultAvatar.palette,

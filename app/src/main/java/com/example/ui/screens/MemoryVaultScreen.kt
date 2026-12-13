@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -17,13 +25,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
@@ -86,11 +92,15 @@ fun MemoryVaultScreen(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var pinnedOnly by rememberSaveable { mutableStateOf(false) }
-    var editingMemory by remember { mutableStateOf<MemoryEntity?>(null) }
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingMemory = memories.firstOrNull { it.id == editingId }
+    var sort by rememberSaveable { mutableStateOf("Newest") }
+    var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var sortMenu by remember { mutableStateOf(false) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var deletingMemory by remember { mutableStateOf<MemoryEntity?>(null) }
 
-    val filtered = remember(memories, searchQuery, pinnedOnly) {
+    val filtered = remember(memories, searchQuery, pinnedOnly, sort, tagFilter) {
         val q = searchQuery.trim().lowercase()
         memories.filter { mem ->
             val matchesPin = !pinnedOnly || mem.pinned
@@ -98,8 +108,15 @@ fun MemoryVaultScreen(
                 mem.title.lowercase().contains(q) ||
                 mem.body.lowercase().contains(q) ||
                 mem.tags.lowercase().contains(q)
-            matchesPin && matchesQuery
-        }
+            matchesPin && matchesQuery && (tagFilter == null || tagFilter in mem.tagList())
+        }.sortedWith(compareByDescending<MemoryEntity> { it.pinned }.then(
+            when (sort) {
+                "Oldest" -> compareBy { it.createdAt }
+                "Title" -> compareBy { it.title.lowercase() }
+                "Updated" -> compareByDescending { it.updatedAt }
+                else -> compareByDescending { it.createdAt }
+            }
+        ))
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -250,10 +267,13 @@ fun MemoryVaultScreen(
                         unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                     ),
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .testTag("vault_search_input"),
                 )
-
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = pinnedOnly,
                     onClick = { pinnedOnly = !pinnedOnly },
@@ -267,8 +287,18 @@ fun MemoryVaultScreen(
                     },
                     modifier = Modifier.testTag("vault_pinned_filter_chip"),
                 )
+                Box {
+                    TextButton(onClick = { sortMenu = true }) { Text(sort) }
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        listOf("Newest", "Oldest", "Title", "Updated").forEach { option ->
+                            DropdownMenuItem(text = { Text(option) }, onClick = { sort = option; sortMenu = false })
+                        }
+                    }
+                }
+                tagFilter?.let { tag ->
+                    FilterChip(selected = true, onClick = { tagFilter = null }, label = { Text("#$tag ×") })
+                }
             }
-
             // List of memories
             if (filtered.isEmpty()) {
                 Surface(
@@ -297,7 +327,7 @@ fun MemoryVaultScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = stringResource(R.string.vault_empty_body),
+                            text = if (memories.isEmpty()) stringResource(R.string.vault_empty_body) else "Try a different search or filter.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -309,12 +339,16 @@ fun MemoryVaultScreen(
                     contentPadding = PaddingValues(bottom = 84.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(filtered, key = { it.id }) { memory ->
+                    itemsIndexed(filtered, key = { _, memory -> memory.id }) { index, memory ->
+                        if (index == 0 || filtered[index - 1].pinned != memory.pinned) {
+                            Text(if (memory.pinned) "Pinned" else "Memories", style = MaterialTheme.typography.titleMedium)
+                        }
                         MemoryCard(
                             memory = memory,
+                            onTag = { tagFilter = it },
                             onTogglePin = { onTogglePin(memory) },
                             onEdit = {
-                                editingMemory = memory
+                                editingId = memory.id
                                 showEditor = true
                             },
                             onDelete = { deletingMemory = memory },
@@ -326,7 +360,7 @@ fun MemoryVaultScreen(
 
         FloatingActionButton(
             onClick = {
-                editingMemory = null
+                editingId = null
                 showEditor = true
             },
             containerColor = MaterialTheme.colorScheme.tertiary,
@@ -343,7 +377,7 @@ fun MemoryVaultScreen(
         }
     }
 
-    if (showEditor) {
+    if (showEditor && (editingId == null || editingMemory != null)) {
         MemoryEditorDialog(
             initial = editingMemory,
             onDismiss = { showEditor = false },
@@ -390,6 +424,7 @@ fun MemoryVaultScreen(
 @Composable
 private fun MemoryCard(
     memory: MemoryEntity,
+    onTag: (String) -> Unit,
     onTogglePin: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -445,28 +480,30 @@ private fun MemoryCard(
                         },
                     )
                 }
-                IconButton(onClick = onEdit) {
-                    Icon(
-                        imageVector = Icons.Filled.Edit,
-                        contentDescription = stringResource(R.string.vault_edit_cd),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = stringResource(R.string.vault_delete_cd),
-                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
-                    )
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Memory actions") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
+                        DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
+                    }
                 }
             }
 
             if (memory.body.isNotBlank()) {
+                var expanded by rememberSaveable(memory.id) { mutableStateOf(false) }
+                var overflow by remember(memory.body) { mutableStateOf(false) }
                 Text(
+                    maxLines = if (expanded) Int.MAX_VALUE else 4,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow },
                     text = memory.body,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
                 )
+                if (overflow || expanded) TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "Show less" else "Read more")
+                }
             }
 
             val tags = memory.tagList()
@@ -477,6 +514,7 @@ private fun MemoryCard(
                 ) {
                     tags.forEach { tag ->
                         Surface(
+                            modifier = Modifier.clickable { onTag(tag) },
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -518,7 +556,7 @@ private fun MemoryEditorDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },

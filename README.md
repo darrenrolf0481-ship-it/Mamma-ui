@@ -2,6 +2,14 @@
 
 A native Kotlin + Jetpack Compose personal-use assistant app styled with the **Deep Midnight Glass** palette and **Signal Wave** animated Canvas backdrop ported from `mama-ui-visuals` (midnight-navy gradients, cyan/violet glows, 36-strand cyan-to-violet wave ribbon, starlight motes, glowing status pill, and cyan-to-mint stability accent bars). All chat history, memories, and daily journal entries stay locally on-device in Room/SQLite with full Storage Access Framework (SAF) JSON backup/restore (plus Obsidian-ready Markdown mirrors under `Obsidian/Journals/` and `Obsidian/Memories/` and a 10 MB streaming import cap), Android Keystore-encrypted settings with an automatic Meta `muse-ember` model fallback chain, a high-detail AI-controlled human/geometric chat avatar with a collapsible 148 dp Live Portrait Stage and dynamic facial/body expression reactions, explicit switch-gated in-app phone sensors, and an OpenAI-compatible tool-calling loop with optional switch-gated Perplexity web search, read-only GitHub repository access, HTTP JSON-RPC MCP client support, and optional Supermemory integration.
 
+## Data handling and recovery
+
+- Chat drafts, unsent attachments, settings edits and the current journal draft live in memory across tab changes and rotation. Process termination clears unfinished work. A failed chat request leaves the draft available to retry. Tools that completed before a failure may already have made changes.
+- Sending a chat message shares the text, up to 19 prior user or assistant messages, enabled context and attachments with your configured model. Avatar styling excludes pending attachments and phone sensors. The location attachment is excluded from the saved prompt. The app filters exact sensor values from replies and local tool writes, but manually entered coordinates or rephrased location details may still appear in saved text.
+- Journal dates are unique. Editing a date moves the entry only when the new date is free. Assistant journal writes can create new days. Use the Journal editor to change existing days.
+- Export creates JSON and separate Markdown notes. A large export produces numbered, independently restorable JSON parts. Import each part in the Vault. Each part has a 10 MiB limit, including the JSON envelope. One record must fit in a part.
+- Check the restore preview before importing. A newer backup record replaces the local record with the same memory ID or journal date. Older or equally dated records are skipped. Each confirmed part is applied in a single database transaction. The backup covers memories and journals, excluding chat, secrets and saved avatar looks.
+
 ## Build & Test Steps
 
 ```bash
@@ -10,6 +18,9 @@ A native Kotlin + Jetpack Compose personal-use assistant app styled with the **D
 
 # Run all JVM unit tests (model fallback router, tool-calling loop, SAF JSON + Obsidian Markdown export, URL validation, diagnostic redaction, encrypted settings, sensor policies, avatar directives & reactions)
 ./gradlew :app:testDebugUnitTest
+
+# Run Compose workflows with a connected device or emulator
+./gradlew :app:connectedDebugAndroidTest
 ```
 
 Output debug APK path:
@@ -22,7 +33,7 @@ Output debug APK path:
 | Permission | Type | Reason |
 | --- | --- | --- |
 | `android.permission.INTERNET` | Install-time | Strictly for user-initiated chat requests to the user-configured HTTPS LLM endpoint. |
-| `android.permission.ACCESS_COARSE_LOCATION` | Runtime, switch-gated | Requested **only** when the user turns ON the **Coarse Location** switch (OFF by default). Reads one network/coarse fix with a 10 s timeout, rounds coordinates to 2 decimal places (~1 km), and never stores or logs them. |
+| `android.permission.ACCESS_COARSE_LOCATION` | Runtime, switch-gated | Requested **only** when the user turns ON the **Coarse Location** switch (OFF by default). Reads one network/coarse fix with a 10 s timeout, rounds coordinates to 2 decimal places (~1 km), and keeps the sensor attachment separate from saved chat text. See the data handling notes below. |
 | `android.permission.CAMERA` | Runtime, switch-gated | Requested **only** when the user turns ON the **Camera Snapshot** switch (OFF by default). Captures one still via CameraX (back camera by default, downscaled to max 1024 px long side) strictly in memory — never written to gallery or storage. |
 | `android.permission.FOREGROUND_SERVICE` | Install-time | Allows the optional, OFF-by-default `DiscordBridgeService` (`android:exported="false"`) to run visibly when explicitly started by the user. |
 | `android.permission.FOREGROUND_SERVICE_DATA_SYNC` | Install-time | Declares `android:foregroundServiceType="dataSync"` for the user-started Discord WebSocket bridge service (never auto-starts at boot). |
@@ -69,7 +80,7 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 - Cannot read SMS, call logs, contacts, email, calendar, clipboard, or other apps' content.
 - Cannot use Accessibility services, screen capture, overlays, or install other packages.
 - Cannot record audio or video (`RECORD_AUDIO` is never declared), nor capture camera frames automatically or save snapshots to gallery/external storage.
-- Cannot access fine/GPS location (`ACCESS_FINE_LOCATION` is never declared), background location, or store/log coordinates (coarse fixes are rounded to 2 decimal places and kept strictly transient in memory).
+- Cannot access fine/GPS location (`ACCESS_FINE_LOCATION` is never declared), background location, or log coordinates in diagnostics. Coarse fixes are rounded to two decimal places.
 - Cannot run sensors in the background, on a timer, or at app launch — every sensor switch starts OFF and executes only on explicit user action.
 - Cannot scan Bluetooth or Wi-Fi networks, or start automatically at device boot (`RECEIVE_BOOT_COMPLETED` is never declared; the optional Discord Bridge starts only when explicitly enabled and tapped by the user, with a persistent visible notification and one-tap Stop).
 - Cannot reply on Discord to non-allowlisted users, in non-configured guild channels, in bot DMs, to itself, or past 6 consecutive bot-to-bot turns without an Owner message.

@@ -43,6 +43,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+val LocalReduceMotion = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 @Composable
 fun CompanionAvatar(
     state: AvatarState,
@@ -50,6 +52,7 @@ fun CompanionAvatar(
     size: Dp = 44.dp,
     isThinking: Boolean = false,
     reaction: AvatarReactionEvent = AvatarReactionEvent(),
+    animated: Boolean = true,
 ) {
     val activeMood = if (isThinking) AvatarMood.THINKING else state.mood
     val targetEnergy = if (isThinking) 0.95f else state.energy.coerceIn(0.2f, 1.0f)
@@ -85,8 +88,9 @@ fun CompanionAvatar(
     val pulseDurationMs = (2400 - (effectiveEnergy * 1200f)).toInt().coerceIn(850, 2400)
     val orbitDurationMs = (9000 - (effectiveEnergy * 4500f)).toInt().coerceIn(2600, 9000)
 
-    val infiniteTransition = rememberInfiniteTransition(label = "avatar_motion")
-    val pulse by infiniteTransition.animateFloat(
+    val moving = animated && !LocalReduceMotion.current
+    val infiniteTransition = if (moving) rememberInfiniteTransition(label = "avatar_motion") else null
+    val pulse = infiniteTransition?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -94,8 +98,8 @@ fun CompanionAvatar(
             repeatMode = RepeatMode.Reverse,
         ),
         label = "avatar_pulse",
-    )
-    val sway by infiniteTransition.animateFloat(
+    )?.value ?: .5f
+    val sway = infiniteTransition?.animateFloat(
         initialValue = -1f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -103,8 +107,8 @@ fun CompanionAvatar(
             repeatMode = RepeatMode.Reverse,
         ),
         label = "avatar_sway",
-    )
-    val orbitAngle by infiniteTransition.animateFloat(
+    )?.value ?: 0f
+    val orbitAngle = infiniteTransition?.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -112,8 +116,8 @@ fun CompanionAvatar(
             repeatMode = RepeatMode.Restart,
         ),
         label = "avatar_orbit",
-    )
-    val blinkCycle by infiniteTransition.animateFloat(
+    )?.value ?: 0f
+    val blinkCycle = infiniteTransition?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -121,14 +125,14 @@ fun CompanionAvatar(
             repeatMode = RepeatMode.Restart,
         ),
         label = "avatar_blink",
-    )
+    )?.value ?: 0f
     val blinkOpenness = when {
         blinkCycle in 0.93f..0.96f -> (0.96f - blinkCycle) / 0.03f
         blinkCycle in 0.96f..0.99f -> (blinkCycle - 0.96f) / 0.03f
         else -> 1f
     }.coerceIn(0.08f, 1f)
 
-    val motion = rememberAvatarMotionFrame(
+    val motion = if (!moving) AvatarMotionFrame() else rememberAvatarMotionFrame(
         reaction = reaction,
         isThinking = isThinking,
         pulse = pulse,
@@ -140,7 +144,8 @@ fun CompanionAvatar(
         val cy = this.size.height / 2f
         val minDim = this.size.minDimension
         val center = Offset(cx, cy)
-        val highDetail = minDim >= 110f
+        if (minDim <= 0f) return@Canvas
+        val highDetail = minDim >= 110.dp.toPx()
 
         val backdropRadius = minDim * 0.48f
         val clipCircle = Path().apply {
@@ -401,29 +406,20 @@ private fun DrawScope.drawHumanAvatar(
     )
     val shoulderTopY = center.y + minDim * 0.16f + breathY + motion.shoulderLift * minDim
 
-    val skinHighlight = if (isCyber) {
-        lerp(Color(0xFFE6F0FA), primary, 0.20f)
-    } else {
-        lerp(Color(0xFFF9E5D8), primary, 0.08f)
-    }
-    val skinLight = if (isCyber) {
-        lerp(Color(0xFFD3E2F0), primary, 0.22f)
-    } else {
-        lerp(Color(0xFFF0D3C2), primary, 0.10f)
-    }
-    val skinShadow = if (isCyber) {
-        lerp(Color(0xFF70859E), secondary, 0.34f)
-    } else {
-        lerp(Color(0xFFB88B79), secondary, 0.22f)
-    }
+    val skinHighlight = if (isCyber) Color(0xFFF4F8FC) else Color(0xFFFFF3EA)
+    val skinLight = if (isCyber) Color(0xFFE4EEF6) else Color(0xFFF6D7C6)
+    val skinShadow = if (isCyber) Color(0xFF8EA4BA) else Color(0xFFC48976)
     val blushColor = if (isCyber) {
-        primary.copy(alpha = 0.18f)
+        Color(0xFFE7A0B4).copy(alpha = 0.16f)
     } else {
-        lerp(Color(0xFFE88D88), primary, 0.16f).copy(alpha = 0.22f)
+        Color(0xFFE89088).copy(alpha = 0.30f)
     }
-    val hairDeep = lerp(Color(0xFF0C101C), secondary, 0.34f)
-    val hairDark = lerp(Color(0xFF161D30), secondary, 0.44f)
-    val hairHighlight = lerp(Color(0xFF334366), primary, 0.68f)
+    val hairDeep = Color(state.hairColor.rootHex)
+    val hairDark = Color(state.hairColor.midHex)
+    val hairHighlight = Color(state.hairColor.highlightHex)
+    val eyeLight = Color(state.eyeColor.lightHex)
+    val eyeIris = Color(state.eyeColor.irisHex)
+    val eyeLimbal = Color(state.eyeColor.limbalHex)
     val garmentDark = lerp(Color(0xFF0C111D), secondary, 0.34f)
     val garmentMid = lerp(Color(0xFF1C2740), primary, 0.28f)
 
@@ -437,7 +433,6 @@ private fun DrawScope.drawHumanAvatar(
         hairDeep = hairDeep,
         hairDark = hairDark,
         hairHighlight = hairHighlight,
-        primary = primary,
         sway = hairSway,
         highDetail = highDetail,
     )
@@ -570,11 +565,21 @@ private fun DrawScope.drawHumanAvatar(
 
         // Clipped face shading details (forehead bangs shadow + warm cheek blush)
         clipPath(facePath) {
+            // Warm forehead highlight, kept off the eye line
+            drawOval(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.20f), Color.Transparent),
+                    center = Offset(headCenter.x - headRadiusX * 0.16f, headCenter.y - headRadiusY * 0.38f),
+                    radius = headRadiusX * 0.72f,
+                ),
+                topLeft = Offset(headCenter.x - headRadiusX * 0.72f, headCenter.y - headRadiusY * 0.82f),
+                size = Size(headRadiusX * 1.15f, headRadiusY * 0.62f),
+            )
             if (highDetail) {
                 // Soft cast shadow under front bangs
                 drawOval(
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF141022).copy(alpha = 0.22f), Color.Transparent),
+                        colors = listOf(hairDeep.copy(alpha = 0.16f), Color.Transparent),
                         startY = headCenter.y - headRadiusY * 0.55f,
                         endY = headCenter.y - headRadiusY * 0.08f,
                     ),
@@ -605,20 +610,29 @@ private fun DrawScope.drawHumanAvatar(
             }
         }
 
-        // Directional palette rim light along face & jawline
+        // Soft skin edge. Cyber keeps a faint luminous rim; other forms stay flesh-toned.
         drawPath(
             path = facePath,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    lerp(primary, Color.White, 0.30f).copy(alpha = (0.52f + 0.18f * energy + 0.20f * motion.glowBoost).coerceAtMost(0.95f)),
-                    primary.copy(alpha = 0.16f),
-                    secondary.copy(alpha = 0.42f),
-                ),
-                start = Offset(headCenter.x - headRadiusX, headCenter.y - headRadiusY),
-                end = Offset(headCenter.x + headRadiusX, chinY),
-            ),
-            style = Stroke(width = (minDim * 0.014f).coerceAtLeast(0.8f)),
+            color = skinShadow.copy(alpha = 0.34f),
+            style = Stroke(width = (minDim * 0.007f).coerceAtLeast(0.6f)),
         )
+        if (isCyber) {
+            drawPath(
+                path = facePath,
+                color = primary.copy(alpha = (0.22f + 0.12f * energy).coerceAtMost(0.4f)),
+                style = Stroke(width = (minDim * 0.008f).coerceAtLeast(0.6f)),
+            )
+        } else if (highDetail) {
+            drawArc(
+                color = Color.White.copy(alpha = 0.28f),
+                startAngle = 206f,
+                sweepAngle = 64f,
+                useCenter = false,
+                topLeft = Offset(headCenter.x - headRadiusX * 0.92f, headCenter.y - headRadiusY * 0.98f),
+                size = Size(headRadiusX * 1.35f, headRadiusY * 1.05f),
+                style = Stroke(width = (minDim * 0.010f).coerceAtLeast(0.7f), cap = StrokeCap.Round),
+            )
+        }
 
         // Subtle cybernetic cheek conduits if HUMAN_CYBER
         if (isCyber) {
@@ -653,10 +667,15 @@ private fun DrawScope.drawHumanAvatar(
             headRx = headRadiusX,
             headRy = headRadiusY,
             primary = primary,
-            secondary = secondary,
             skinHighlight = skinHighlight,
             skinShadow = skinShadow,
+            eyeLight = eyeLight,
+            eyeIris = eyeIris,
+            eyeLimbal = eyeLimbal,
+            pupilRatio = state.eyeColor.pupilRatio,
+            browColor = hairDeep,
             isFemme = isFemme,
+            isCyber = isCyber,
             pulse = pulse,
             sway = sway,
             orbitAngle = orbitAngle,
@@ -674,7 +693,6 @@ private fun DrawScope.drawHumanAvatar(
             hairDeep = hairDeep,
             hairDark = hairDark,
             hairHighlight = hairHighlight,
-            primary = primary,
             sway = hairSway,
             highDetail = highDetail,
         )
@@ -690,7 +708,6 @@ private fun DrawScope.drawHumanBackHair(
     hairDeep: Color,
     hairDark: Color,
     hairHighlight: Color,
-    primary: Color,
     sway: Float,
     highDetail: Boolean,
 ) {
@@ -737,7 +754,7 @@ private fun DrawScope.drawHumanBackHair(
                     }
                     drawPath(
                         path = strand,
-                        color = primary.copy(alpha = 0.28f),
+                        color = hairHighlight.copy(alpha = 0.55f),
                         style = Stroke(width = strandStroke, cap = StrokeCap.Round),
                     )
                 }
@@ -768,7 +785,7 @@ private fun DrawScope.drawHumanBackHair(
             if (highDetail) {
                 drawPath(
                     path = path,
-                    color = primary.copy(alpha = 0.24f),
+                    color = hairHighlight.copy(alpha = 0.4f),
                     style = Stroke(width = (minDim * 0.010f).coerceAtLeast(1f)),
                 )
             }
@@ -787,7 +804,16 @@ private fun DrawScope.drawHumanBackHair(
             )
             // Luminous hairband accent at bun base
             drawArc(
-                color = primary.copy(alpha = 0.75f),
+                color = lerp(hairHighlight, Color.White, 0.35f).copy(alpha = 0.8f),
+                startAngle = 200f,
+                sweepAngle = 90f,
+                useCenter = false,
+                topLeft = Offset(bunCenter.x - bunR * 0.7f, bunCenter.y - bunR * 0.75f),
+                size = Size(bunR * 1.15f, bunR * 1.05f),
+                style = Stroke(width = (minDim * 0.012f).coerceAtLeast(0.8f), cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = hairDark.copy(alpha = 0.9f),
                 startAngle = 20f,
                 sweepAngle = 140f,
                 useCenter = false,
@@ -837,6 +863,25 @@ private fun DrawScope.drawHumanBackHair(
                 close()
             }
             drawPath(path = path, brush = hairBrush)
+            if (highDetail) {
+                val strandStroke = (minDim * 0.01f).coerceAtLeast(0.8f)
+                for (side in listOf(-1f, 1f)) {
+                    val strand = Path().apply {
+                        moveTo(headCenter.x + side * headRx * 0.2f, headCenter.y - headRy * 0.4f)
+                        quadraticTo(
+                            headCenter.x + side * headRx * 1.15f + swayShift,
+                            headCenter.y + headRy * 0.7f,
+                            headCenter.x + side * headRx * 0.85f,
+                            headCenter.y + headRy * 1.9f,
+                        )
+                    }
+                    drawPath(
+                        path = strand,
+                        color = hairHighlight.copy(alpha = 0.4f),
+                        style = Stroke(width = strandStroke, cap = StrokeCap.Round),
+                    )
+                }
+            }
         }
         AvatarHairStyle.BRAID -> {
             drawOval(
@@ -867,13 +912,12 @@ private fun DrawScope.drawHumanFrontHair(
     hairDeep: Color,
     hairDark: Color,
     hairHighlight: Color,
-    primary: Color,
     sway: Float,
     highDetail: Boolean,
 ) {
     val swayShift = sway * headRx * 0.035f
     val brush = Brush.linearGradient(
-        colors = listOf(lerp(hairHighlight, primary, 0.25f), hairDark, hairDeep),
+        colors = listOf(lerp(hairHighlight, Color.White, 0.16f), hairDark, hairDeep),
         start = Offset(headCenter.x - headRx, headCenter.y - headRy * 1.2f),
         end = Offset(headCenter.x + headRx, headCenter.y + headRy * 0.1f),
     )
@@ -904,20 +948,20 @@ private fun DrawScope.drawHumanFrontHair(
                 close()
             }
             else -> {
-                // Sweeping side-part bangs framing forehead
-                moveTo(headCenter.x - headRx * 1.08f, headCenter.y + headRy * 0.12f)
+                // Side part with a short fringe that stays above the eyes
+                moveTo(headCenter.x - headRx * 1.05f, headCenter.y - headRy * 0.05f)
                 cubicTo(
-                    headCenter.x - headRx * 1.16f, headCenter.y - headRy * 1.24f,
-                    headCenter.x + headRx * 1.16f, headCenter.y - headRy * 1.24f,
-                    headCenter.x + headRx * 1.08f, headCenter.y + headRy * 0.12f,
+                    headCenter.x - headRx * 1.14f, headCenter.y - headRy * 1.22f,
+                    headCenter.x + headRx * 1.14f, headCenter.y - headRy * 1.22f,
+                    headCenter.x + headRx * 1.05f, headCenter.y - headRy * 0.02f,
                 )
                 quadraticTo(
-                    headCenter.x + headRx * 0.72f, headCenter.y - headRy * 0.48f,
-                    headCenter.x + headRx * 0.18f + swayShift, headCenter.y - headRy * 0.28f,
+                    headCenter.x + headRx * 0.42f, headCenter.y - headRy * 0.46f,
+                    headCenter.x + headRx * 0.04f + swayShift, headCenter.y - headRy * 0.20f,
                 )
                 quadraticTo(
-                    headCenter.x - headRx * 0.28f, headCenter.y - headRy * 0.52f,
-                    headCenter.x - headRx * 1.08f, headCenter.y + headRy * 0.12f,
+                    headCenter.x - headRx * 0.34f, headCenter.y - headRy * 0.50f,
+                    headCenter.x - headRx * 1.05f, headCenter.y - headRy * 0.05f,
                 )
                 close()
             }
@@ -931,7 +975,7 @@ private fun DrawScope.drawHumanFrontHair(
         brush = Brush.linearGradient(
             colors = listOf(
                 Color.Transparent,
-                lerp(primary, Color.White, 0.35f).copy(alpha = 0.62f),
+                lerp(hairHighlight, Color.White, 0.45f).copy(alpha = 0.7f),
                 Color.Transparent,
             ),
             start = Offset(headCenter.x - headRx * 0.85f, headCenter.y - headRy * 0.85f),
@@ -951,7 +995,7 @@ private fun DrawScope.drawHumanFrontHair(
             path = crownPath,
             brush = Brush.linearGradient(
                 colors = listOf(
-                    lerp(primary, Color.White, 0.4f).copy(alpha = 0.45f),
+                    lerp(hairHighlight, Color.White, 0.35f).copy(alpha = 0.5f),
                     Color.Transparent,
                 ),
                 start = Offset(headCenter.x - headRx, headCenter.y - headRy * 1.15f),
@@ -959,6 +1003,39 @@ private fun DrawScope.drawHumanFrontHair(
             ),
             style = Stroke(width = (headRx * 0.05f).coerceAtLeast(0.8f)),
         )
+    }
+
+    if (hair != AvatarHairStyle.SPIKED && hair != AvatarHairStyle.SHORT) {
+        val lockWidth = (headRx * 0.14f).coerceAtLeast(1.1f)
+        for (side in listOf(-1f, 1f)) {
+            val lock = Path().apply {
+                moveTo(headCenter.x + side * headRx * 0.88f, headCenter.y - headRy * 0.42f)
+                quadraticTo(
+                    headCenter.x + side * headRx * 1.12f + swayShift,
+                    headCenter.y + headRy * 0.05f,
+                    headCenter.x + side * headRx * 0.72f + swayShift,
+                    headCenter.y + headRy * (if (hair == AvatarHairStyle.BOB || hair == AvatarHairStyle.BUN) 0.42f else 0.78f),
+                )
+            }
+            drawPath(path = lock, color = hairDark, style = Stroke(width = lockWidth, cap = StrokeCap.Round))
+            drawPath(
+                path = lock,
+                color = hairHighlight.copy(alpha = 0.55f),
+                style = Stroke(width = lockWidth * 0.28f, cap = StrokeCap.Round),
+            )
+        }
+    }
+    if (highDetail) {
+        val strandW = (headRx * 0.03f).coerceAtLeast(0.6f)
+        val strandColor = lerp(hairHighlight, Color.White, 0.25f).copy(alpha = 0.4f)
+        for (i in -1..1) {
+            val x = headCenter.x + i * headRx * 0.28f + swayShift * 0.3f
+            val strand = Path().apply {
+                moveTo(x, headCenter.y - headRy * 0.92f)
+                quadraticTo(x + headRx * 0.05f, headCenter.y - headRy * 0.5f, x - headRx * 0.02f, headCenter.y - headRy * 0.22f)
+            }
+            drawPath(path = strand, color = strandColor, style = Stroke(width = strandW, cap = StrokeCap.Round))
+        }
     }
 }
 
@@ -1199,10 +1276,15 @@ private fun DrawScope.drawHumanExpression(
     headRx: Float,
     headRy: Float,
     primary: Color,
-    secondary: Color,
     skinHighlight: Color,
     skinShadow: Color,
+    eyeLight: Color,
+    eyeIris: Color,
+    eyeLimbal: Color,
+    pupilRatio: Float,
+    browColor: Color,
     isFemme: Boolean,
+    isCyber: Boolean,
     pulse: Float,
     sway: Float,
     orbitAngle: Float,
@@ -1249,70 +1331,26 @@ private fun DrawScope.drawHumanExpression(
             rightBrowY + rightBrowTilt + headRy * 0.02f,
         )
     }
-    drawPath(leftBrow, color = darkInk.copy(alpha = 0.78f), style = Stroke(width = strokeW * 0.85f, cap = StrokeCap.Round))
-    drawPath(rightBrow, color = darkInk.copy(alpha = 0.78f), style = Stroke(width = strokeW * 0.85f, cap = StrokeCap.Round))
+    drawPath(leftBrow, color = browColor.copy(alpha = 0.92f), style = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round))
+    drawPath(rightBrow, color = browColor.copy(alpha = 0.92f), style = Stroke(width = strokeW * 0.95f, cap = StrokeCap.Round))
+    if (highDetail) {
+        val browSheen = lerp(browColor, Color.White, 0.42f).copy(alpha = 0.38f)
+        drawPath(leftBrow, color = browSheen, style = Stroke(width = strokeW * 0.32f, cap = StrokeCap.Round))
+        drawPath(rightBrow, color = browSheen, style = Stroke(width = strokeW * 0.32f, cap = StrokeCap.Round))
+    }
 
-    // Eyes
-    when {
-        mood == AvatarMood.HAPPY || motion.happyEyesOverride -> {
-            for (side in listOf(-1f, 1f)) {
-                val ex = headCenter.x + side * eyeDx
-                drawArc(
-                    color = darkInk,
-                    startAngle = 198f,
-                    sweepAngle = 144f,
-                    useCenter = false,
-                    topLeft = Offset(ex - headRx * 0.17f, eyeY - headRy * 0.11f),
-                    size = Size(headRx * 0.34f, headRy * 0.23f),
-                    style = Stroke(width = strokeW * 1.15f, cap = StrokeCap.Round),
-                )
-            }
-        }
-        mood == AvatarMood.FOCUSED -> {
-            val visorLeft = headCenter.x - headRx * 0.78f
-            val visorTop = eyeY - headRy * 0.13f
-            val visorW = headRx * 1.56f
-            val visorH = headRy * 0.26f
-            val visorCorner = CornerRadius(headRy * 0.13f, headRy * 0.13f)
-            // Soft visor glow
-            drawRoundRect(
-                color = primary.copy(alpha = 0.24f),
-                topLeft = Offset(visorLeft - strokeW * 0.6f, visorTop - strokeW * 0.6f),
-                size = Size(visorW + strokeW * 1.2f, visorH + strokeW * 1.2f),
-                cornerRadius = visorCorner,
-            )
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF141D30), darkInk),
-                    startY = visorTop,
-                    endY = visorTop + visorH,
-                ),
-                topLeft = Offset(visorLeft, visorTop),
-                size = Size(visorW, visorH),
-                cornerRadius = visorCorner,
-            )
-            drawRoundRect(
-                color = primary.copy(alpha = 0.55f),
-                topLeft = Offset(visorLeft, visorTop),
-                size = Size(visorW, visorH),
-                cornerRadius = visorCorner,
-                style = Stroke(width = strokeW * 0.55f),
-            )
-            drawLine(
-                color = primary.copy(alpha = 0.92f),
-                start = Offset(headCenter.x - headRx * 0.58f, eyeY),
-                end = Offset(headCenter.x + headRx * 0.58f, eyeY),
-                strokeWidth = strokeW * 1.05f,
-                cap = StrokeCap.Round,
-            )
-            val scanX = headCenter.x + (pulse - 0.5f) * headRx * 0.62f + motion.gazeOffsetX * headRx * 0.15f
-            drawCircle(color = primary.copy(alpha = 0.45f), radius = headRx * 0.12f, center = Offset(scanX, eyeY))
-            drawCircle(color = Color.White, radius = headRx * 0.055f, center = Offset(scanX, eyeY))
-        }
-        else -> {
-            val eyeH = (headRy * 0.21f) * blinkOpenness * motion.eyeScaleY.coerceIn(0.65f, 1.38f)
-            val eyeW = headRx * 0.27f
-            val baseGazeX = when (mood) {
+    // Almond portrait eyes. Mood changes the opening, and the iris always uses the chosen eye color.
+    val eyeOpenScale = when {
+        mood == AvatarMood.HAPPY || motion.happyEyesOverride -> 0.56f
+        mood == AvatarMood.FOCUSED || mood == AvatarMood.PROTECTIVE -> 0.68f
+        mood == AvatarMood.CALM -> 0.86f
+        mood == AvatarMood.SURPRISED -> 1.16f
+        else -> 1f
+    }
+    val eyeH = (headRy * 0.20f) * blinkOpenness * motion.eyeScaleY.coerceIn(0.55f, 1.32f) * eyeOpenScale
+    val eyeW = headRx * (if (isFemme) 0.32f else 0.28f)
+    val smiling = mood == AvatarMood.HAPPY || motion.happyEyesOverride
+    val baseGazeX = when (mood) {
                 AvatarMood.THINKING -> cos(Math.toRadians(orbitAngle.toDouble())).toFloat() * headRx * 0.05f
                 AvatarMood.CURIOUS -> headRx * 0.045f
                 else -> sway * headRx * 0.018f
@@ -1331,42 +1369,61 @@ private fun DrawScope.drawHumanExpression(
                 )
                 val eyeClip = Path().apply { addOval(eyeRect) }
 
-                // Off-white sclera
                 drawOval(
-                    color = Color(0xFFF3F6FC),
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFFFFF8F4), Color(0xFFE4DDD8)),
+                        center = Offset(ex - side * eyeW * 0.08f, eyeY - eyeH * 0.08f),
+                        radius = eyeW * 0.7f,
+                    ),
                     topLeft = eyeRect.topLeft,
                     size = eyeRect.size,
                 )
 
-                if (blinkOpenness > 0.25f) {
+                if (blinkOpenness > 0.18f && eyeH > 1.1f) {
                     clipPath(eyeClip) {
                         val irisCenter = Offset(ex + gazeX, eyeY + gazeY)
-                        val irisR = (eyeH * 0.48f).coerceAtLeast(1.4f)
+                        val irisR = (eyeH * 0.58f).coerceAtLeast(1.1f)
 
-                        // Dark limbal outer ring + radial luminous iris
-                        drawCircle(
-                            color = darkInk.copy(alpha = 0.88f),
-                            radius = irisR * 1.08f,
-                            center = irisCenter,
-                        )
+                        drawCircle(color = eyeLimbal, radius = irisR, center = irisCenter)
                         drawCircle(
                             brush = Brush.radialGradient(
-                                colors = listOf(
-                                    lerp(primary, Color.White, 0.35f),
-                                    primary,
-                                    secondary,
-                                ),
-                                center = Offset(irisCenter.x, irisCenter.y + irisR * 0.16f),
+                                0.00f to lerp(eyeLight, Color.White, 0.25f),
+                                0.20f to eyeLight,
+                                0.62f to eyeIris,
+                                1.00f to eyeLimbal,
+                                center = Offset(irisCenter.x - irisR * 0.08f, irisCenter.y - irisR * 0.12f),
                                 radius = irisR,
                             ),
-                            radius = irisR * 0.94f,
+                            radius = irisR * 0.92f,
                             center = irisCenter,
                         )
-                        // Pupil
+                        if (highDetail && irisR > 3.2f) {
+                            for (fiber in 0 until 7) {
+                                val angle = Math.toRadians((-78.0 + fiber * 26.0))
+                                val c = cos(angle).toFloat()
+                                val s = sin(angle).toFloat()
+                                drawLine(
+                                    color = eyeLimbal.copy(alpha = 0.34f),
+                                    start = Offset(irisCenter.x + c * irisR * 0.42f, irisCenter.y + s * irisR * 0.42f),
+                                    end = Offset(irisCenter.x + c * irisR * 0.9f, irisCenter.y + s * irisR * 0.9f),
+                                    strokeWidth = (irisR * 0.055f).coerceAtLeast(0.4f),
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
                         drawCircle(
-                            color = darkInk,
-                            radius = (irisR * 0.44f).coerceAtLeast(0.8f),
+                            color = Color(0xFF120C0A),
+                            radius = (irisR * pupilRatio).coerceAtLeast(0.7f),
                             center = irisCenter,
+                        )
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color(0xFF2A1A16).copy(alpha = 0.22f), Color.Transparent),
+                                startY = eyeRect.top,
+                                endY = eyeRect.top + eyeRect.height * 0.36f,
+                            ),
+                            topLeft = eyeRect.topLeft,
+                            size = Size(eyeRect.width, eyeRect.height * 0.36f),
                         )
                         // Primary specular catchlight
                         drawCircle(
@@ -1390,8 +1447,16 @@ private fun DrawScope.drawHumanExpression(
                     }
                 }
 
+                if (highDetail) {
+                    drawCircle(
+                        color = Color(0xFFE7A090).copy(alpha = 0.72f),
+                        radius = (eyeW * 0.07f).coerceAtLeast(0.6f),
+                        center = Offset(ex - side * eyeW * 0.40f, eyeY + eyeH * 0.08f),
+                    )
+                }
+
                 // Upper lash line with subtle outer taper/wing
-                val wingExtra = if (isFemme) headRx * 0.045f else headRx * 0.02f
+                val wingExtra = if (isFemme) headRx * 0.05f else headRx * 0.018f
                 val upperLash = Path().apply {
                     moveTo(ex - eyeW * 0.54f - (if (side < 0f) wingExtra else 0f), eyeY - eyeH * 0.08f)
                     quadraticTo(
@@ -1403,23 +1468,50 @@ private fun DrawScope.drawHumanExpression(
                 }
                 drawPath(
                     path = upperLash,
-                    color = darkInk,
-                    style = Stroke(width = strokeW * (if (isFemme) 1.05f else 0.90f), cap = StrokeCap.Round),
+                    color = browColor,
+                    style = Stroke(width = strokeW * (if (isFemme) 1.05f else 0.82f), cap = StrokeCap.Round),
                 )
                 if (highDetail) {
-                    // Soft lower lid crease
                     drawArc(
-                        color = darkInk.copy(alpha = 0.26f),
-                        startAngle = 25f,
-                        sweepAngle = 130f,
+                        color = Color.White.copy(alpha = 0.32f),
+                        startAngle = 18f,
+                        sweepAngle = 144f,
                         useCenter = false,
-                        topLeft = Offset(ex - eyeW * 0.46f, eyeY - eyeH * 0.38f),
-                        size = Size(eyeW * 0.92f, eyeH * 0.90f),
-                        style = Stroke(width = strokeW * 0.45f, cap = StrokeCap.Round),
+                        topLeft = Offset(ex - eyeW * 0.40f, eyeY - eyeH * 0.15f),
+                        size = Size(eyeW * 0.80f, eyeH * 0.62f),
+                        style = Stroke(width = strokeW * 0.26f, cap = StrokeCap.Round),
+                    )
+                    drawOval(
+                        color = skinShadow.copy(alpha = 0.14f),
+                        topLeft = Offset(ex - eyeW * 0.42f, eyeY + eyeH * 0.46f),
+                        size = Size(eyeW * 0.84f, eyeH * 0.36f),
+                    )
+                }
+                if (smiling && highDetail) {
+                    val crinkle = Path().apply {
+                        moveTo(ex + side * eyeW * 0.58f, eyeY)
+                        quadraticTo(
+                            ex + side * eyeW * 0.86f,
+                            eyeY + eyeH * 0.35f,
+                            ex + side * eyeW * 0.62f,
+                            eyeY + eyeH * 0.85f,
+                        )
+                    }
+                    drawPath(
+                        path = crinkle,
+                        color = skinShadow.copy(alpha = 0.4f),
+                        style = Stroke(width = strokeW * 0.32f, cap = StrokeCap.Round),
                     )
                 }
             }
-        }
+    if (isCyber && mood == AvatarMood.FOCUSED) {
+        drawLine(
+            color = lerp(primary, eyeIris, 0.4f).copy(alpha = 0.5f + 0.2f * pulse),
+            start = Offset(headCenter.x - eyeDx - eyeW * 0.1f, eyeY + eyeH * 0.95f),
+            end = Offset(headCenter.x + eyeDx + eyeW * 0.1f, eyeY + eyeH * 0.95f),
+            strokeWidth = strokeW * 0.38f,
+            cap = StrokeCap.Round,
+        )
     }
 
     // Sculpted nose bridge highlight + soft tip shadow
@@ -1443,7 +1535,7 @@ private fun DrawScope.drawHumanExpression(
     )
 
     // Mouth expression with reactive overrides + subtle lip tint in high detail
-    val lipTint = lerp(Color(0xFFD6888A), primary, 0.14f).copy(alpha = 0.45f)
+    val lipTint = Color(0xFFC96B6E).copy(alpha = if (isFemme) 0.62f else 0.42f)
     when {
         motion.smileBoost < -0.35f -> {
             // Concerned upturned frown during error / concern reaction

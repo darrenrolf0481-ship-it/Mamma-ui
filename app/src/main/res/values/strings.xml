@@ -13,11 +13,11 @@
     <string name="chat_input_placeholder">Message ADHD…</string>
     <string name="chat_send_cd">Send message</string>
     <string name="chat_clear_cd">Clear chat history</string>
-    <string name="chat_clear_dialog_title">Clear chat view?</string>
-    <string name="chat_clear_dialog_body">This removes local chat messages from the conversation screen. Your saved Memories and Journal entries will not be touched.</string>
+    <string name="chat_clear_dialog_title">Delete chat history?</string>
+    <string name="chat_clear_dialog_body">This permanently deletes local chat messages. Saved memories and journal entries are kept.</string>
     <string name="chat_clear_confirm">Clear Chat</string>
     <string name="chat_empty_title">ADHD Ready</string>
-    <string name="chat_empty_body">Messages stay on this device. When you tap Send, relevant Memory Vault and Journal context is sent only to your configured HTTPS endpoint.</string>
+    <string name="chat_empty_body">Send shares your message, recent chat history, selected attachments and enabled context with your configured model.</string>
     <string name="chat_configure_cta">Open Settings</string>
     <string name="chat_sending">Transmitting…</string>
 
@@ -47,7 +47,7 @@
 
     <!-- Journal -->
     <string name="journal_title">Journal</string>
-    <string name="journal_subtitle">DAILY EXPERIENTIAL LOG</string>
+    <string name="journal_subtitle">Daily reflections</string>
     <string name="journal_search_placeholder">Search journal entries…</string>
     <string name="journal_prev_cd">Older entry</string>
     <string name="journal_next_cd">Newer entry</string>
@@ -64,7 +64,7 @@
 
     <!-- Settings & Status -->
     <string name="settings_title">Settings &amp; Status</string>
-    <string name="settings_subtitle">ENCRYPTED KEYSTORE &amp; TELEMETRY</string>
+    <string name="settings_subtitle">Private settings and local diagnostics</string>
     <string name="settings_llm_section">LLM Endpoint (HTTPS Only)</string>
     <string name="settings_endpoint_label">OpenAI-Compatible Endpoint URL</string>
     <string name="settings_model_label">Model ID</string>
@@ -83,7 +83,7 @@
 
     <!-- Tools & Integrations (v4, all OFF by default) -->
     <string name="tools_section_title">Tools &amp; Integrations</string>
-    <string name="tools_section_subtitle">All switches OFF by default. Memories and journals remain strictly local-only.</string>
+    <string name="tools_section_subtitle">Choose which external services the assistant can use. Enabled tools can receive data from the conversation.</string>
     <string name="tool_perplexity_title">Perplexity Web Search</string>
     <string name="tool_perplexity_desc">Enables web_search via https://api.perplexity.ai/chat/completions (default model: sonar).</string>
     <string name="tool_perplexity_key_label">Perplexity API Key (Encrypted Keystore)</string>
@@ -126,7 +126,7 @@
     <string name="sensor_status_desc">Battery, ambient light, orientation, and air pressure (read once, no permission).</string>
     <string name="sensor_status_action">Read Status</string>
     <string name="sensor_location_title">Coarse Location</string>
-    <string name="sensor_location_desc">Coarse network fix (~1 km, rounded to 2 decimals, 10 s timeout, never stored).</string>
+    <string name="sensor_location_desc">One approximate fix per request. Chat shares attached coordinates with the model and excludes the attachment from local history.</string>
     <string name="sensor_location_action">Read Coarse Fix</string>
     <string name="sensor_speech_title">Speech (Text-to-Speech)</string>
     <string name="sensor_speech_desc">Speaks 1–400 characters via Android TTS, then releases the engine.</string>
@@ -143,7 +143,7 @@
     <string name="avatar_studio_ai_active">AI CONTROLLED • DYNAMIC EXPRESSION</string>
     <string name="avatar_studio_manual_lock">MANUAL LOCK • AI OVERRIDES PAUSED</string>
     <string name="avatar_ai_control_label">Allow AI to control avatar</string>
-    <string name="avatar_ai_control_desc">Lets ADHD dynamically shift body style, hair, attire, form, expression, color, aura, and energy in replies.</string>
+    <string name="avatar_ai_control_desc">Lets ADHD dynamically shift body style, hair, hair color, eye color, attire, form, expression, palette, aura, and energy in replies.</string>
     <string name="avatar_customize_cd">Customize ADHD avatar</string>
     <string name="avatar_customize_button">Customize Avatar</string>
     <string name="avatar_reset_default">Reset Default</string>
@@ -154,18 +154,21 @@
     <string name="avatar_sheet_presets_label">QUICK STYLE PRESETS</string>
     <string name="avatar_sheet_human_styles_label">HUMAN BODY STYLES</string>
     <string name="avatar_sheet_hair_label">HAIR STYLE</string>
+    <string name="avatar_sheet_hair_color_label">HAIR COLOR</string>
+    <string name="avatar_sheet_eye_color_label">EYE COLOR</string>
+    <string name="avatar_sheet_portrait_colors_hint">Hair and eye color shape the face. The palette still colors clothing, aura, and glow.</string>
     <string name="avatar_sheet_attire_label">ATTIRE</string>
     <string name="avatar_sheet_geometric_label">GEOMETRIC FORMS</string>
     <string name="avatar_sheet_palettes_label">COLOR PALETTE</string>
     <string name="avatar_sheet_aura_label">AURA EFFECT</string>
     <string name="avatar_sheet_moods_label">DEFAULT MOOD EXPRESSION</string>
     <string name="avatar_sheet_ai_directive_title">AI LIVE DIRECTIVE</string>
-    <string name="avatar_sheet_ai_directive_hint">e.g. form=human_cyber, palette=violet, mood=focused</string>
+    <string name="avatar_sheet_ai_directive_hint">e.g. form=human_femme, haircolor=auburn, eyecolor=green</string>
     <string name="avatar_sheet_apply_directive">Apply</string>
     <string name="avatar_sheet_ask_ai_button">Ask AI to Style Avatar</string>
     <string name="avatar_sheet_save_cta">Save Avatar</string>
     <string name="settings_avatar_section">ADHD Avatar &amp; AI Style</string>
-    <string name="settings_avatar_subtitle">Customize human body styles, color palette, default mood expression, and AI live control.</string>
+    <string name="settings_avatar_subtitle">Customize body style, hair color, eye color, palette, mood, and AI live control.</string>
     <string name="settings_avatar_open_sheet">Open Avatar Sheet</string>
 
     <!-- Common -->

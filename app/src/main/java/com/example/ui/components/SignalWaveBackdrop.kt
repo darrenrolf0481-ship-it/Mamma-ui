@@ -138,12 +138,15 @@ private val SIGNAL_STARS: List<StarPoint> = listOf(
 @Composable
 fun SignalWaveBackdrop(
     modifier: Modifier = Modifier,
+    animated: Boolean = true,
 ) {
+    val paths = androidx.compose.runtime.remember { Array(36) { Path() } }
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val isResumed = lifecycleState == Lifecycle.State.RESUMED
-    // Static when backgrounded/not resumed: avoids spending frames (and battery) off-screen.
-    val breathValue = if (isResumed) {
+    // Static when backgrounded, reduced-motion, or explicitly frozen.
+    val moving = animated && isResumed && !LocalReduceMotion.current
+    val breathValue = if (moving) {
         val transition = rememberInfiniteTransition(label = "mama_signal_wave")
         val breath by transition.animateFloat(
             initialValue = 0f,
@@ -234,7 +237,8 @@ fun SignalWaveBackdrop(
             val x1 = 920f
             val y1 = 184f - s * 3f + waveDrift * 0.5f
 
-            return Path().apply {
+            return paths[step].apply {
+                reset()
                 moveTo(mapX(-20f), mapY(y0))
                 cubicTo(
                     mapX(c1x), mapY(c1y),
@@ -360,6 +364,8 @@ fun GlowingStatusPill(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = accentColor,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
         }
     }

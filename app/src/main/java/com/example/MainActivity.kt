@@ -8,6 +8,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -146,6 +152,35 @@ fun MamaCompanionApp(
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lastSafSummary by viewModel.lastSafSummary.collectAsStateWithLifecycle()
     val avatarReaction by viewModel.avatarReaction.collectAsStateWithLifecycle()
+    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val preview by viewModel.restorePreview.collectAsStateWithLifecycle()
+    val tabs = rememberSaveableStateHolder()
+
+    LaunchedEffect(notice) {
+        if (notice?.isError == false) {
+            kotlinx.coroutines.delay(4500)
+            viewModel.dismissNotice()
+        }
+    }
+    preview?.let { restore ->
+        val plan = restore.plan
+        AlertDialog(
+            onDismissRequest = viewModel::dismissRestore,
+            title = { Text("Review backup") },
+            text = {
+                Text("${restore.fileName}\n\nImport ${plan.memories.size} memories and ${plan.journals.size} journal days. " +
+                    "${plan.replacements} existing records will be replaced with newer versions. " +
+                    "${plan.skipped} older or duplicate records will be skipped.")
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmRestore, enabled = plan.memories.isNotEmpty() || plan.journals.isNotEmpty()) {
+                    Text("Import")
+                }
+            },
+            dismissButton = { TextButton(onClick = viewModel::dismissRestore) { Text("Cancel") } },
+        )
+    }
+    val canLoadEarlier by viewModel.canLoadEarlier.collectAsStateWithLifecycle()
 
     // SAF folder picker for Export (zero storage permissions required)
     val exportFolderLauncher = rememberLauncherForActivityResult(
@@ -205,10 +240,10 @@ fun MamaCompanionApp(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 840.dp),
+                    .widthIn(max = 840.dp)
+                    .fillMaxSize(),
                 ) {
-                    if (notice != null) {
+                if (notice?.isError == true) {
                         NoticeBanner(
                             notice = notice!!,
                             onDismiss = { viewModel.dismissNotice() },
@@ -217,69 +252,92 @@ fun MamaCompanionApp(
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        when (selectedTab) {
-                            CompanionTab.CHAT -> ChatScreen(
-                                messages = chatMessages,
-                                settings = settings,
-                                counts = counts,
-                                sensorState = sensorState,
-                                isSending = isSendingChat,
-                                avatarReaction = avatarReaction,
-                                onPromptDraftChanged = viewModel::onChatDraftChanged,
-                                onSend = viewModel::sendChatMessage,
-                                onClearChat = viewModel::clearChat,
-                                onOpenSettings = { viewModel.selectTab(CompanionTab.SETTINGS) },
-                                onTriggerStatus = { cb -> viewModel.triggerDeviceStatus(cb) },
-                                onTriggerCoarseLocation = { cb -> viewModel.triggerCoarseLocation(cb) },
-                                onTriggerSpeak = viewModel::triggerSpeak,
-                                onTriggerCamera = viewModel::triggerCameraSnapshot,
-                                onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
-                                onUpdateAvatar = viewModel::updateAvatar,
-                                onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,
-                            )
-                            CompanionTab.VAULT -> MemoryVaultScreen(
-                                memories = memories,
-                                counts = counts,
-                                isTransferringSaf = isTransferringSaf,
-                                lastSafSummary = lastSafSummary,
-                                onSaveMemory = viewModel::saveMemory,
-                                onTogglePin = viewModel::togglePin,
-                                onDeleteMemory = viewModel::deleteMemory,
-                                onRequestExportFolder = { exportFolderLauncher.launch(null) },
-                                onRequestImportFile = {
-                                    importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                },
-                            )
-                            CompanionTab.JOURNAL -> JournalScreen(
-                                entries = journalEntries,
-                                onSaveEntry = viewModel::saveJournalEntry,
-                                onDeleteEntry = viewModel::deleteJournalEntry,
-                            )
-                            CompanionTab.SETTINGS -> SettingsStatusScreen(
-                                settings = settings,
-                                counts = counts,
-                                logs = diagnosticLogs,
-                                sensorState = sensorState,
-                                discordConnectionState = discordConnectionState,
-                                onSaveSettings = viewModel::saveSettings,
-                                onUpdateSensorToggle = viewModel::updateSensorToggle,
-                                onClearSecrets = viewModel::clearStoredSecrets,
-                                onStartDiscordBridge = viewModel::startDiscordBridge,
-                                onStopDiscordBridge = viewModel::stopDiscordBridge,
-                                onTriggerStatus = { viewModel.triggerDeviceStatus() },
-                                onTriggerCoarseLocation = { viewModel.triggerCoarseLocation() },
-                                onTriggerSpeak = viewModel::triggerSpeak,
-                                onTriggerCamera = viewModel::triggerCameraSnapshot,
-                                onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
-                                onPermissionDenied = { msg ->
-                                    viewModel.showNotice("Permission Required", msg, isError = true)
-                                },
-                                avatarReaction = avatarReaction,
-                                onUpdateAvatar = viewModel::updateAvatar,
-                                onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,
-                            )
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            com.example.ui.components.LocalReduceMotion provides settings.reduceMotion,
+                            com.example.ui.components.LocalLooks provides com.example.ui.components.FavoriteLooks(
+                                settings.favoriteLooks,
+                                { looks -> viewModel.saveSettings(settings.copy(favoriteLooks = looks)) },
+                            ),
+                        ) {
+                            tabs.SaveableStateProvider(selectedTab.name) {
+                                when (selectedTab) {
+                                    CompanionTab.CHAT -> ChatScreen(
+                                        canLoadEarlier = canLoadEarlier,
+                                        draft = draft,
+                                        onLoadEarlier = viewModel::loadEarlier,
+                                        onDiscardLocation = viewModel::discardLocation,
+                                        retry = notice?.title == com.example.ui.CHAT_FAILURE,
+                                        messages = chatMessages,
+                                        settings = settings,
+                                        sensorState = sensorState,
+                                        isSending = isSendingChat,
+                                        avatarReaction = avatarReaction,
+                                        onPromptDraftChanged = viewModel::onChatDraftChanged,
+                                        onSend = viewModel::sendChatMessage,
+                                        onClearChat = viewModel::clearChat,
+                                        onOpenSettings = { viewModel.selectTab(CompanionTab.SETTINGS) },
+                                        onTriggerStatus = viewModel::attachDeviceStatus,
+                                        onTriggerCoarseLocation = { viewModel.triggerCoarseLocation(attach = true) },
+                                        onTriggerSpeak = viewModel::triggerSpeak,
+                                        onTriggerCamera = viewModel::triggerCameraSnapshot,
+                                        onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
+                                        onUpdateAvatar = viewModel::updateAvatar,
+                                        onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,
+                                    )
+                                    CompanionTab.VAULT -> MemoryVaultScreen(
+                                        memories = memories,
+                                        counts = counts,
+                                        isTransferringSaf = isTransferringSaf,
+                                        lastSafSummary = lastSafSummary,
+                                        onSaveMemory = viewModel::saveMemory,
+                                        onTogglePin = viewModel::togglePin,
+                                        onDeleteMemory = viewModel::deleteMemory,
+                                        onRequestExportFolder = { exportFolderLauncher.launch(null) },
+                                        onRequestImportFile = {
+                                            importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        },
+                                    )
+                                    CompanionTab.JOURNAL -> JournalScreen(
+                                        entries = journalEntries,
+                                        onSaveEntry = viewModel::saveJournalEntry,
+                                        onDeleteEntry = viewModel::deleteJournalEntry,
+                                    )
+                                    CompanionTab.SETTINGS -> SettingsStatusScreen(
+                                        onOpenVault = { viewModel.selectTab(CompanionTab.VAULT) },
+                                        settings = settings,
+                                        counts = counts,
+                                        logs = diagnosticLogs,
+                                        sensorState = sensorState,
+                                        discordConnectionState = discordConnectionState,
+                                        onSaveSettings = viewModel::saveSettings,
+                                        onUpdateSensorToggle = viewModel::updateSensorToggle,
+                                        onClearSecrets = viewModel::clearStoredSecrets,
+                                        onStartDiscordBridge = viewModel::startDiscordBridge,
+                                        onStopDiscordBridge = viewModel::stopDiscordBridge,
+                                        onTriggerStatus = { viewModel.triggerDeviceStatus() },
+                                        onTriggerCoarseLocation = { viewModel.triggerCoarseLocation() },
+                                        onTriggerSpeak = viewModel::triggerSpeak,
+                                        onTriggerCamera = viewModel::triggerCameraSnapshot,
+                                        onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
+                                        onPermissionDenied = { msg ->
+                                            viewModel.showNotice("Permission Required", msg, isError = true)
+                                        },
+                                        avatarReaction = avatarReaction,
+                                        onUpdateAvatar = viewModel::updateAvatar,
+                                        onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,
+                                    )
+                                }
+                            }
                         }
                     }
+                }
+                notice?.takeUnless { it.isError }?.let { status ->
+                    androidx.compose.material3.Snackbar(
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 520.dp),
+                        action = { TextButton(onClick = viewModel::dismissNotice) { Text("Dismiss", color = CyanPrimary) } },
+                        containerColor = ObsidianSurface,
+                        contentColor = Color.White,
+                    ) { Text("${status.title}  ·  ${status.message}") }
                 }
             }
         }
@@ -373,7 +431,7 @@ fun MamaCompanionApp(
                     }
                 },
             ) { innerPadding ->
-                activeScreenContent(Modifier.padding(innerPadding))
+            activeScreenContent(Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding())
             }
         }
     }
