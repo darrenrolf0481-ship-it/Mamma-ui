@@ -169,9 +169,14 @@ class ToolCallingOrchestrator(
             )
         }
         if (settings.sensorSpeechEnabled) {
+            val speechEngineDesc = if (settings.piperTtsEnabled) {
+                "Speak short text (1-400 characters) aloud using local Piper Neural TTS (with device TTS fallback)."
+            } else {
+                "Speak short text (1-400 characters) aloud using on-device Android Text-to-Speech."
+            }
             definitions += functionTool(
                 name = TOOL_SPEAK_TEXT,
-                description = "Speak short text (1-400 characters) aloud using on-device Android Text-to-Speech.",
+                description = speechEngineDesc,
                 properties = mapOf(
                     "text" to prop("string", "Short text to speak aloud (1-400 characters)."),
                 ),
@@ -183,9 +188,9 @@ class ToolCallingOrchestrator(
         if (settings.perplexityEnabled && settings.perplexityApiKey.isNotBlank()) {
             definitions += functionTool(
                 name = TOOL_WEB_SEARCH,
-                description = "Search the live web using Perplexity and return grounded answers with citations.",
+                description = "Search the live web or look up a specific URL/web page using Perplexity and return grounded answers with citations.",
                 properties = mapOf(
-                    "query" to prop("string", "Web search query."),
+                    "query" to prop("string", "Web search query or URL/page topic to look up."),
                 ),
                 required = listOf("query"),
             )
@@ -296,7 +301,10 @@ class ToolCallingOrchestrator(
             discoveredMcpTools = discoveredMcpTools,
         )
 
-        val workingMessages = initialMessages.toMutableList()
+        val workingMessages = appendActiveToolsSummary(
+            messages = initialMessages,
+            availableTools = availableTools,
+        ).toMutableList()
 
         // Rounds 0..3 offer `availableTools` (max 4 tool-call rounds).
         // Round 4 (5th round) omits `tools` completely so the model must return a final text reply.
@@ -660,6 +668,31 @@ class ToolCallingOrchestrator(
                     disabledToolError(name)
                 }
             }
+        }
+    }
+
+    private fun appendActiveToolsSummary(
+        messages: List<OpenAiChatMessage>,
+        availableTools: List<OpenAiToolDefinition>,
+    ): List<OpenAiChatMessage> {
+        if (availableTools.isEmpty()) return messages
+        val systemIdx = messages.indexOfFirst { it.role == "system" }
+        if (systemIdx < 0) return messages
+
+        val toolLines = availableTools.joinToString("\n") { tool ->
+            "- ${tool.function.name}: ${tool.function.description}"
+        }
+        val notice = buildString {
+            appendLine("Active callable tools for this turn (refreshed live from Settings on every message):")
+            appendLine(toolLines)
+            append("Use only the tools listed above; if a tool appears in this list, it is injected and callable right now.")
+        }
+        val existing = messages[systemIdx]
+        val mergedContent = existing.content?.trim().orEmpty().let { base ->
+            if (base.isEmpty()) notice else "$base\n\n$notice"
+        }
+        return messages.toMutableList().apply {
+            set(systemIdx, existing.copy(content = mergedContent))
         }
     }
 

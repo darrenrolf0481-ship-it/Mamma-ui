@@ -88,6 +88,38 @@ fun ToolsSettingsCard(
         if (supermemoryContainerTag.isBlank()) null else EndpointValidator.validateSupermemoryTag(supermemoryContainerTag)
     }
 
+    val persistedActiveTools = remember(settings) {
+        buildList {
+            if (settings.perplexityEnabled && settings.perplexityApiKey.isNotBlank()) add("web_search")
+            if (settings.githubEnabled) {
+                add("github_list_files")
+                add("github_get_file")
+            }
+            if (settings.supermemoryEnabled && settings.supermemoryApiKey.isNotBlank()) {
+                add("supermemory_search")
+                add("supermemory_add")
+            }
+            if (settings.mcpEnabled &&
+                EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
+            ) {
+                add("mcp_*")
+            }
+        }
+    }
+    val hasUnsavedToolChanges = perplexityEnabled != settings.perplexityEnabled ||
+        perplexityApiKey.trim() != settings.perplexityApiKey ||
+        perplexityModel.trim().ifEmpty { AppSettings.DEFAULT_PERPLEXITY_MODEL } != settings.perplexityModel ||
+        githubEnabled != settings.githubEnabled ||
+        githubPat.trim() != settings.githubPat ||
+        githubDefaultRepo.trim() != settings.githubDefaultRepo ||
+        mcpEnabled != settings.mcpEnabled ||
+        mcpServerUrl.trim() != settings.mcpServerUrl ||
+        mcpBearerToken.trim() != settings.mcpBearerToken ||
+        supermemoryEnabled != settings.supermemoryEnabled ||
+        supermemoryApiKey.trim() != settings.supermemoryApiKey ||
+        supermemoryContainerTag.trim().ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG } !=
+            settings.supermemoryContainerTag
+
     val canSaveTools = (githubRepoValidation == null || githubRepoValidation is UrlValidationResult.Valid) &&
         (mcpUrlValidation == null || mcpUrlValidation is UrlValidationResult.Valid) &&
         (supermemoryTagValidation == null || supermemoryTagValidation is UrlValidationResult.Valid)
@@ -128,13 +160,76 @@ fun ToolsSettingsCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            // Live persisted status so Settings always reflects what is actually injected into chat turns
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tools_live_status_banner"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = if (persistedActiveTools.isEmpty()) {
+                            "Injected external tools: none"
+                        } else {
+                            "Injected external tools: ${persistedActiveTools.joinToString(", ")}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (persistedActiveTools.isEmpty()) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            EmeraldOk
+                        },
+                    )
+                    if (hasUnsavedToolChanges) {
+                        Text(
+                            text = "You have unsaved field edits below — tap Save Tools to apply them.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+
             // 1. Perplexity Web Search (OFF by default)
             ToolToggleRow(
                 title = stringResource(R.string.tool_perplexity_title),
                 subtitle = stringResource(R.string.tool_perplexity_desc),
                 checked = perplexityEnabled,
                 switchTag = "tool_perplexity_switch",
-                onCheckedChange = { perplexityEnabled = it },
+                onCheckedChange = { enabled ->
+                    perplexityEnabled = enabled
+                    onSaveSettings(
+                        settings.copy(
+                            perplexityEnabled = enabled,
+                            perplexityApiKey = perplexityApiKey.trim(),
+                            perplexityModel = perplexityModel.trim().ifEmpty { AppSettings.DEFAULT_PERPLEXITY_MODEL },
+                        )
+                    )
+                },
+            )
+            Text(
+                text = when {
+                    settings.perplexityEnabled && settings.perplexityApiKey.isNotBlank() ->
+                        "Live in chat: web_search active (${settings.perplexityModel})"
+                    settings.perplexityEnabled && settings.perplexityApiKey.isBlank() ->
+                        "Switch is ON, but no Perplexity API key is saved — web_search is NOT injected yet."
+                    perplexityEnabled && !settings.perplexityEnabled ->
+                        "Unsaved toggle — tap Save Tools below to inject web_search."
+                    else ->
+                        "Inactive — turn ON with a saved API key to inject web_search."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = when {
+                    settings.perplexityEnabled && settings.perplexityApiKey.isNotBlank() -> EmeraldOk
+                    settings.perplexityEnabled || perplexityEnabled -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.testTag("tool_perplexity_live_status"),
             )
             OutlinedTextField(
                 value = perplexityApiKey,
@@ -181,7 +276,18 @@ fun ToolsSettingsCard(
                 subtitle = stringResource(R.string.tool_github_desc),
                 checked = githubEnabled,
                 switchTag = "tool_github_switch",
-                onCheckedChange = { githubEnabled = it },
+                onCheckedChange = { enabled ->
+                    githubEnabled = enabled
+                    if (!enabled || githubRepoValidation == null || githubRepoValidation is UrlValidationResult.Valid) {
+                        onSaveSettings(
+                            settings.copy(
+                                githubEnabled = enabled,
+                                githubPat = githubPat.trim(),
+                                githubDefaultRepo = githubDefaultRepo.trim(),
+                            )
+                        )
+                    }
+                },
             )
             OutlinedTextField(
                 value = githubPat,
@@ -242,7 +348,20 @@ fun ToolsSettingsCard(
                 subtitle = stringResource(R.string.tool_mcp_desc),
                 checked = mcpEnabled,
                 switchTag = "tool_mcp_switch",
-                onCheckedChange = { mcpEnabled = it },
+                onCheckedChange = { enabled ->
+                    mcpEnabled = enabled
+                    val urlValid = mcpServerUrl.isNotBlank() &&
+                        EndpointValidator.validateMcpEndpoint(mcpServerUrl) is UrlValidationResult.Valid
+                    if (!enabled || urlValid) {
+                        onSaveSettings(
+                            settings.copy(
+                                mcpEnabled = enabled,
+                                mcpServerUrl = mcpServerUrl.trim(),
+                                mcpBearerToken = mcpBearerToken.trim(),
+                            )
+                        )
+                    }
+                },
             )
             OutlinedTextField(
                 value = mcpServerUrl,
@@ -307,7 +426,19 @@ fun ToolsSettingsCard(
                 subtitle = stringResource(R.string.tool_supermemory_desc),
                 checked = supermemoryEnabled,
                 switchTag = "tool_supermemory_switch",
-                onCheckedChange = { supermemoryEnabled = it },
+                onCheckedChange = { enabled ->
+                    supermemoryEnabled = enabled
+                    if (!enabled || supermemoryTagValidation == null || supermemoryTagValidation is UrlValidationResult.Valid) {
+                        onSaveSettings(
+                            settings.copy(
+                                supermemoryEnabled = enabled,
+                                supermemoryApiKey = supermemoryApiKey.trim(),
+                                supermemoryContainerTag = supermemoryContainerTag.trim()
+                                    .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG },
+                            )
+                        )
+                    }
+                },
             )
             OutlinedTextField(
                 value = supermemoryApiKey,

@@ -530,5 +530,57 @@ class ToolCallingOrchestratorTest {
         assertEquals("ogg", captured[0].audioFormat)
         assertEquals(LlmAttachmentType.IMAGE, captured[1].type)
     }
+
+    @Test
+    fun systemPromptReflectsLiveActiveToolsOnly() = runTest {
+        val env = RecordingEnv()
+        var capturedSystem = ""
+        val gateway = object : ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                capturedSystem = messages.firstOrNull { it.role == "system" }?.content.orEmpty()
+                return Result.success(LlmTurnResponse(content = "OK"))
+            }
+        }
+
+        val orchestrator = ToolCallingOrchestrator(gateway = gateway, env = env)
+
+        // When Perplexity is enabled with a key, web_search appears in system prompt summary
+        val withWebSearch = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "test/model",
+            llmApiKey = "sk-test-12345678",
+            perplexityEnabled = true,
+            perplexityApiKey = "pplx-live-key-9999",
+            sensorSpeechEnabled = true,
+            piperTtsEnabled = true,
+        )
+        orchestrator.runConversation(
+            settings = withWebSearch,
+            initialMessages = listOf(
+                OpenAiChatMessage(role = "system", content = "You are ADHD."),
+                OpenAiChatMessage(role = "user", content = "Check web"),
+            ),
+        )
+        assertTrue(capturedSystem.contains("- web_search:"))
+        assertTrue(capturedSystem.contains("Piper Neural TTS"))
+
+        // When Perplexity is OFF, web_search must NOT appear in system prompt summary
+        val withoutWebSearch = withWebSearch.copy(perplexityEnabled = false)
+        orchestrator.runConversation(
+            settings = withoutWebSearch,
+            initialMessages = listOf(
+                OpenAiChatMessage(role = "system", content = "You are ADHD."),
+                OpenAiChatMessage(role = "user", content = "Check web"),
+            ),
+        )
+        assertFalse(capturedSystem.contains("- web_search:"))
+    }
 }
 

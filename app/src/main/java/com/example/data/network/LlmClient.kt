@@ -252,6 +252,7 @@ class LlmClient : ChatCompletionGateway {
                         )
                     },
                 )
+                put("tool_choice", "auto")
             }
         }
 

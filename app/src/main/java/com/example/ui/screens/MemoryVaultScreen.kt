@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Delete
@@ -74,6 +75,7 @@ import com.example.data.backup.SafTransferSummary
 import com.example.data.local.DocumentEntity
 import com.example.data.local.MemoryEntity
 import com.example.ui.VaultCounts
+import com.example.ui.components.MemoryGalaxyView
 import com.example.ui.components.StabilityAccentBar
 import java.time.Instant
 import java.time.ZoneId
@@ -101,7 +103,7 @@ fun MemoryVaultScreen(
     onDeleteDocument: (DocumentEntity) -> Unit = {},
     onAttachDocumentToChat: (DocumentEntity) -> Unit = {},
 ) {
-    var vaultMode by rememberSaveable { mutableStateOf("MEMORIES") } // "MEMORIES" or "DOCUMENTS"
+    var vaultMode by rememberSaveable { mutableStateOf("MEMORIES") } // "MEMORIES", "GALAXY", or "DOCUMENTS"
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var pinnedOnly by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -156,119 +158,123 @@ fun MemoryVaultScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header styled with Midnight Glass + stability accent bar
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+            // Header styled with Midnight Glass + stability accent bar (hidden in Galaxy mode for maximum viewport space)
+            if (vaultMode != "GALAXY") {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    StabilityAccentBar()
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.tertiaryContainer),
-                            contentAlignment = Alignment.Center,
+                        StabilityAccentBar()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.vault_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "${counts.totalMemories} memories (${counts.pinnedMemories} pinned) • ${counts.totalJournals} journal days • ${counts.totalDocuments} docs",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f),
-                            )
-                        }
-                    }
-
-                    // SAF Backup & Restore Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = onRequestExportFolder,
-                            enabled = !isTransferringSaf,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("vault_export_button"),
-                        ) {
-                            if (isTransferringSaf) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.tertiaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Upload,
+                                    imageVector = Icons.Filled.Shield,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.vault_export_button))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.vault_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "${counts.totalMemories} memories (${counts.pinnedMemories} pinned) • ${counts.totalJournals} journal days • ${counts.totalDocuments} docs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f),
+                                )
+                            }
                         }
 
-                        OutlinedButton(
-                            onClick = onRequestImportFile,
-                            enabled = !isTransferringSaf,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("vault_import_button"),
+                        // SAF Backup & Restore Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = onRequestExportFolder,
+                                enabled = !isTransferringSaf,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("vault_export_button"),
+                            ) {
+                                if (isTransferringSaf) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Upload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.vault_export_button))
+                            }
+
+                            OutlinedButton(
+                                onClick = onRequestImportFile,
+                                enabled = !isTransferringSaf,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("vault_import_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.vault_import_button),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+
+                        if (lastSafSummary != null) {
                             Text(
-                                text = stringResource(R.string.vault_import_button),
-                                color = MaterialTheme.colorScheme.onSurface,
+                                text = "Last SAF sync (${lastSafSummary.fileName}): Memories ${lastSafSummary.memoriesBefore}→${lastSafSummary.memoriesAfter}, Journal ${lastSafSummary.journalsBefore}→${lastSafSummary.journalsAfter}, Docs ${lastSafSummary.documentsBefore}→${lastSafSummary.documentsAfter}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    }
-
-                    if (lastSafSummary != null) {
-                        Text(
-                            text = "Last SAF sync (${lastSafSummary.fileName}): Memories ${lastSafSummary.memoriesBefore}→${lastSafSummary.memoriesAfter}, Journal ${lastSafSummary.journalsBefore}→${lastSafSummary.journalsAfter}, Docs ${lastSafSummary.documentsBefore}→${lastSafSummary.documentsAfter}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }
 
-            // Vault section switcher: Memories vs Persistent Documents
+            // Vault section switcher: Memories, Animated Galaxy, and Persistent Documents
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -277,6 +283,19 @@ fun MemoryVaultScreen(
                     onClick = { vaultMode = "MEMORIES" },
                     label = { Text("Memories (${counts.totalMemories})") },
                     modifier = Modifier.testTag("vault_mode_memories_chip"),
+                )
+                FilterChip(
+                    selected = vaultMode == "GALAXY",
+                    onClick = { vaultMode = "GALAXY" },
+                    label = { Text("Galaxy") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("vault_mode_galaxy_chip"),
                 )
                 FilterChip(
                     selected = vaultMode == "DOCUMENTS",
@@ -293,42 +312,55 @@ fun MemoryVaultScreen(
                 )
             }
 
-            // Search + Pinned filter
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    singleLine = true,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            if (vaultMode == "GALAXY") {
+                MemoryGalaxyView(
+                    memories = memories,
+                    onTogglePin = onTogglePin,
+                    onEditMemory = { memory ->
+                        editingId = memory.id
+                        showEditor = true
                     },
-                    placeholder = {
-                        Text(
-                            text = stringResource(R.string.vault_search_placeholder),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f),
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    ),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("vault_search_input"),
+                        .weight(1f)
+                        .fillMaxWidth(),
                 )
-            }
-            if (vaultMode == "MEMORIES") {
+            } else {
+                // Search + Pinned filter
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.vault_search_placeholder),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f),
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_search_input"),
+                    )
+                }
+                if (vaultMode == "MEMORIES") {
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
@@ -499,28 +531,31 @@ fun MemoryVaultScreen(
                     }
                 }
             }
+            }
         }
 
-        FloatingActionButton(
-            onClick = {
-                if (vaultMode == "DOCUMENTS") {
-                    onUploadDocument()
-                } else {
-                    editingId = null
-                    showEditor = true
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.tertiary,
-            contentColor = MaterialTheme.colorScheme.onTertiary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(20.dp)
-                .testTag("vault_add_fab"),
-        ) {
-            Icon(
-                imageVector = if (vaultMode == "DOCUMENTS") Icons.Filled.AttachFile else Icons.Filled.Add,
-                contentDescription = if (vaultMode == "DOCUMENTS") "Upload document" else stringResource(R.string.vault_add_cd),
-            )
+        if (vaultMode != "GALAXY") {
+            FloatingActionButton(
+                onClick = {
+                    if (vaultMode == "DOCUMENTS") {
+                        onUploadDocument()
+                    } else {
+                        editingId = null
+                        showEditor = true
+                    }
+                },
+                containerColor = MaterialTheme.colorScheme.tertiary,
+                contentColor = MaterialTheme.colorScheme.onTertiary,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(20.dp)
+                    .testTag("vault_add_fab"),
+            ) {
+                Icon(
+                    imageVector = if (vaultMode == "DOCUMENTS") Icons.Filled.AttachFile else Icons.Filled.Add,
+                    contentDescription = if (vaultMode == "DOCUMENTS") "Upload document" else stringResource(R.string.vault_add_cd),
+                )
+            }
         }
     }
 
