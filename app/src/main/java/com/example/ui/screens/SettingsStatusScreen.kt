@@ -16,6 +16,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +44,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,6 +84,7 @@ import com.example.R
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarState
 import com.example.data.local.DiagnosticLogEntity
+import com.example.data.network.PiperVoiceOption
 import com.example.discord.DiscordConnectionState
 import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor
@@ -145,6 +149,10 @@ fun SettingsStatusScreen(
     onTriggerStatus: () -> Unit,
     onTriggerCoarseLocation: () -> Unit,
     onTriggerSpeak: (String) -> Unit,
+    piperVoices: List<PiperVoiceOption> = emptyList(),
+    piperStatus: String? = null,
+    isTestingPiper: Boolean = false,
+    onTestPiperConnection: (String) -> Unit = {},
     onTriggerCamera: (LifecycleOwner, Boolean) -> Unit,
     onDiscardCameraSnapshot: () -> Unit,
     onPermissionDenied: (String) -> Unit,
@@ -168,6 +176,9 @@ fun SettingsStatusScreen(
     var showAvatarSheet by rememberSaveable { mutableStateOf(false) }
 
     var speechDraft by rememberSaveable { mutableStateOf("") }
+    var piperEndpointDraft by drafts.field("piperTtsEndpointUrl", settings.piperTtsEndpointUrl)
+    var piperVoiceDraft by drafts.field("piperTtsVoice", settings.piperTtsVoice)
+    var piperSpeedPctDraft by drafts.field("piperTtsLengthScalePct", settings.piperTtsLengthScalePct)
     var useFrontCamera by rememberSaveable { mutableStateOf(false) }
 
     // Standard ActivityResultContracts.RequestPermission() — triggered ONLY when switch turns ON
@@ -828,6 +839,152 @@ fun SettingsStatusScreen(
                             }
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.sensor_speech_action))
+                        }
+
+                        // Piper Neural TTS configuration (OFF by default; strictly https:// or 127.0.0.1)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SensorToggleRow(
+                                    title = "Use Piper Neural TTS Server",
+                                    subtitle = "Routes Mamma's voice to Piper REST API (default http://127.0.0.1:5000). Strictly https:// or 127.0.0.1.",
+                                    checked = settings.piperTtsEnabled,
+                                    switchTag = "sensor_piper_tts_switch",
+                                    onCheckedChange = { enabled ->
+                                        onUpdateSensorToggle {
+                                            it.copy(
+                                                piperTtsEnabled = enabled,
+                                                piperTtsEndpointUrl = piperEndpointDraft.trim()
+                                                    .ifEmpty { AppSettings.DEFAULT_PIPER_TTS_ENDPOINT },
+                                                piperTtsVoice = piperVoiceDraft.trim(),
+                                                piperTtsLengthScalePct = piperSpeedPctDraft,
+                                            )
+                                        }
+                                    },
+                                )
+                                OutlinedTextField(
+                                    value = piperEndpointDraft,
+                                    onValueChange = { piperEndpointDraft = it },
+                                    label = { Text("Piper Server URL (127.0.0.1:5000 or https://)") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("sensor_piper_endpoint_input"),
+                                )
+                                OutlinedTextField(
+                                    value = piperVoiceDraft,
+                                    onValueChange = { piperVoiceDraft = it },
+                                    label = { Text("Mamma Voice Key (optional, e.g. en_US-amy-medium)") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("sensor_piper_voice_input"),
+                                )
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    listOf(
+                                        "Fast (0.85)" to 85,
+                                        "Normal (1.0)" to 100,
+                                        "Calm (1.15)" to 115,
+                                    ).forEach { (label, pct) ->
+                                        FilterChip(
+                                            selected = piperSpeedPctDraft == pct,
+                                            onClick = { piperSpeedPctDraft = pct },
+                                            label = { Text(label) },
+                                        )
+                                    }
+                                }
+                                SensorToggleRow(
+                                    title = "Fallback to Device TTS",
+                                    subtitle = "Speak via Android TextToSpeech if Piper server is stopped.",
+                                    checked = settings.piperTtsFallbackToDevice,
+                                    switchTag = "sensor_piper_fallback_switch",
+                                    onCheckedChange = { fb ->
+                                        onUpdateSensorToggle { it.copy(piperTtsFallbackToDevice = fb) }
+                                    },
+                                )
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            onUpdateSensorToggle {
+                                                it.copy(
+                                                    piperTtsEndpointUrl = piperEndpointDraft.trim()
+                                                        .ifEmpty { AppSettings.DEFAULT_PIPER_TTS_ENDPOINT },
+                                                    piperTtsVoice = piperVoiceDraft.trim(),
+                                                    piperTtsLengthScalePct = piperSpeedPctDraft,
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("sensor_piper_save_button"),
+                                    ) { Text("Save Piper") }
+                                    OutlinedButton(
+                                        onClick = { onTestPiperConnection(piperEndpointDraft) },
+                                        enabled = !isTestingPiper,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("sensor_piper_test_button"),
+                                    ) { Text(if (isTestingPiper) "Checking..." else "Test & Load Voices") }
+                                }
+                                if (piperVoices.isNotEmpty()) {
+                                    Text(
+                                        text = "Installed Piper Voices (tap to assign to Mamma):",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    @OptIn(ExperimentalLayoutApi::class)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        FilterChip(
+                                            selected = piperVoiceDraft.isBlank(),
+                                            onClick = {
+                                                piperVoiceDraft = ""
+                                                onUpdateSensorToggle { it.copy(piperTtsVoice = "") }
+                                            },
+                                            label = { Text("Server Default") },
+                                        )
+                                        piperVoices.forEach { v ->
+                                            FilterChip(
+                                                selected = piperVoiceDraft == v.voiceKey,
+                                                onClick = {
+                                                    piperVoiceDraft = v.voiceKey
+                                                    onUpdateSensorToggle {
+                                                        it.copy(
+                                                            piperTtsEnabled = true,
+                                                            piperTtsEndpointUrl = piperEndpointDraft.trim()
+                                                                .ifEmpty { AppSettings.DEFAULT_PIPER_TTS_ENDPOINT },
+                                                            piperTtsVoice = v.voiceKey,
+                                                            piperTtsLengthScalePct = piperSpeedPctDraft,
+                                                        )
+                                                    }
+                                                },
+                                                label = { Text(v.label) },
+                                            )
+                                        }
+                                    }
+                                }
+                                piperStatus?.let { msg ->
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EmeraldOk,
+                                    )
+                                }
+                            }
                         }
                     }
 

@@ -16,6 +16,8 @@ import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.os.BatteryManager
 import android.os.Build
 import android.os.CancellationSignal
@@ -29,11 +31,13 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.example.data.network.PiperTtsClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -312,11 +316,97 @@ class PhoneSensorsManager(private val context: Context) {
         }
     }
 
-    suspend fun speakText(enabled: Boolean, rawText: String): Result<Unit> {
+    suspend fun speakText(
+        enabled: Boolean,
+        rawText: String,
+        piperEnabled: Boolean = false,
+        piperEndpointUrl: String = "",
+        piperVoiceKey: String = "",
+        piperLengthScale: Float = 1.0f,
+        piperFallbackToDevice: Boolean = true,
+        piperClient: PiperTtsClient? = null,
+    ): Result<Unit> {
         SensorPolicy.requireEnabled(enabled, SensorKind.SPEECH).onFailure { return Result.failure(it) }
         val validatedText = SensorPolicy.validateSpeechText(rawText)
             .getOrElse { return Result.failure(it) }
 
+        if (piperEnabled && piperClient != null) {
+            val wavResult = piperClient.synthesizeWav(
+                rawBaseUrl = piperEndpointUrl,
+                text = validatedText,
+                voiceKey = piperVoiceKey.takeIf { it.isNotBlank() },
+                lengthScale = piperLengthScale,
+            )
+            if (wavResult.isSuccess) {
+                val played = playWavBytes(wavResult.getOrThrow())
+                if (played.isSuccess) return Result.success(Unit)
+                if (!piperFallbackToDevice) return played
+            } else if (!piperFallbackToDevice) {
+                val reason = wavResult.exceptionOrNull()?.message ?: "Piper TTS server unreachable."
+                return Result.failure(IllegalStateException("Piper TTS failed: $reason"))
+            }
+        }
+
+        return speakWithDeviceTts(validatedText)
+    }
+
+    private suspend fun playWavBytes(wavBytes: ByteArray): Result<Unit> {
+        val tempFile = withContext(Dispatchers.IO) {
+            File(appContext.cacheDir, "mama_piper_${UUID.randomUUID()}.wav").apply {
+                writeBytes(wavBytes)
+            }
+        }
+        var player: MediaPlayer? = null
+        return try {
+            val playedOk = withTimeoutOrNull(45_000L) {
+                suspendCancellableCoroutine<Boolean> { cont ->
+                    val mp = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        setDataSource(tempFile.absolutePath)
+                        setOnCompletionListener {
+                            if (cont.isActive) cont.resume(true)
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            if (cont.isActive) cont.resume(false)
+                            true
+                        }
+                        prepare()
+                        start()
+                    }
+                    player = mp
+                    cont.invokeOnCancellation {
+                        runCatching { if (mp.isPlaying) mp.stop() }
+                        runCatching { mp.release() }
+                    }
+                }
+            } ?: false
+
+            if (playedOk) {
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException("Piper TTS audio playback failed."))
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            runCatching {
+                player?.let { mp ->
+                    if (mp.isPlaying) mp.stop()
+                    mp.release()
+                }
+            }
+            runCatching { tempFile.delete() }
+        }
+    }
+
+    private suspend fun speakWithDeviceTts(validatedText: String): Result<Unit> {
         var tts: TextToSpeech? = null
         return try {
             val spokenOk = withTimeoutOrNull(30_000L) {

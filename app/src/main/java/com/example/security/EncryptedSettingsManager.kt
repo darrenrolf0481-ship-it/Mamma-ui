@@ -32,6 +32,11 @@ data class AppSettings(
     val sensorLocationEnabled: Boolean = false,
     val sensorSpeechEnabled: Boolean = false,
     val sensorCameraEnabled: Boolean = false,
+    val piperTtsEnabled: Boolean = false,
+    val piperTtsEndpointUrl: String = DEFAULT_PIPER_TTS_ENDPOINT,
+    val piperTtsVoice: String = "",
+    val piperTtsLengthScalePct: Int = DEFAULT_PIPER_LENGTH_SCALE_PCT,
+    val piperTtsFallbackToDevice: Boolean = true,
     val perplexityEnabled: Boolean = false,
     val perplexityApiKey: String = "",
     val perplexityModel: String = DEFAULT_PERPLEXITY_MODEL,
@@ -80,6 +85,10 @@ data class AppSettings(
         const val DEFAULT_MAX_CONTEXT_MEMORIES = 8
         const val MIN_CONTEXT_MEMORIES = 1
         const val MAX_CONTEXT_MEMORIES = 20
+        const val DEFAULT_PIPER_TTS_ENDPOINT = "http://127.0.0.1:5000"
+        const val DEFAULT_PIPER_LENGTH_SCALE_PCT = 100
+        const val MIN_PIPER_LENGTH_SCALE_PCT = 50
+        const val MAX_PIPER_LENGTH_SCALE_PCT = 200
     }
 }
 
@@ -180,6 +189,20 @@ class EncryptedSettingsManager(
             putBoolean(KEY_SENSOR_LOCATION_ENABLED, updated.sensorLocationEnabled)
             putBoolean(KEY_SENSOR_SPEECH_ENABLED, updated.sensorSpeechEnabled)
             putBoolean(KEY_SENSOR_CAMERA_ENABLED, updated.sensorCameraEnabled)
+            putBoolean(KEY_PIPER_TTS_ENABLED, updated.piperTtsEnabled)
+            putString(
+                KEY_PIPER_TTS_ENDPOINT,
+                updated.piperTtsEndpointUrl.trim().ifEmpty { AppSettings.DEFAULT_PIPER_TTS_ENDPOINT },
+            )
+            putString(KEY_PIPER_TTS_VOICE, updated.piperTtsVoice.trim())
+            putInt(
+                KEY_PIPER_TTS_LENGTH_SCALE_PCT,
+                updated.piperTtsLengthScalePct.coerceIn(
+                    AppSettings.MIN_PIPER_LENGTH_SCALE_PCT,
+                    AppSettings.MAX_PIPER_LENGTH_SCALE_PCT,
+                ),
+            )
+            putBoolean(KEY_PIPER_TTS_FALLBACK_DEVICE, updated.piperTtsFallbackToDevice)
             putBoolean(KEY_PERPLEXITY_ENABLED, updated.perplexityEnabled)
             putString(KEY_PERPLEXITY_API_KEY, updated.perplexityApiKey.trim())
             putString(
@@ -266,6 +289,20 @@ class EncryptedSettingsManager(
         sensorLocationEnabled = backend.getBoolean(KEY_SENSOR_LOCATION_ENABLED, false),
         sensorSpeechEnabled = backend.getBoolean(KEY_SENSOR_SPEECH_ENABLED, false),
         sensorCameraEnabled = backend.getBoolean(KEY_SENSOR_CAMERA_ENABLED, false),
+        piperTtsEnabled = backend.getBoolean(KEY_PIPER_TTS_ENABLED, false),
+        piperTtsEndpointUrl = backend.getString(
+            KEY_PIPER_TTS_ENDPOINT,
+            AppSettings.DEFAULT_PIPER_TTS_ENDPOINT,
+        ).ifBlank { AppSettings.DEFAULT_PIPER_TTS_ENDPOINT },
+        piperTtsVoice = backend.getString(KEY_PIPER_TTS_VOICE, ""),
+        piperTtsLengthScalePct = backend.getInt(
+            KEY_PIPER_TTS_LENGTH_SCALE_PCT,
+            AppSettings.DEFAULT_PIPER_LENGTH_SCALE_PCT,
+        ).coerceIn(
+            AppSettings.MIN_PIPER_LENGTH_SCALE_PCT,
+            AppSettings.MAX_PIPER_LENGTH_SCALE_PCT,
+        ),
+        piperTtsFallbackToDevice = backend.getBoolean(KEY_PIPER_TTS_FALLBACK_DEVICE, true),
         perplexityEnabled = backend.getBoolean(KEY_PERPLEXITY_ENABLED, false),
         perplexityApiKey = backend.getString(KEY_PERPLEXITY_API_KEY, ""),
         perplexityModel = backend.getString(KEY_PERPLEXITY_MODEL, AppSettings.DEFAULT_PERPLEXITY_MODEL)
@@ -336,6 +373,11 @@ class EncryptedSettingsManager(
         private const val KEY_SENSOR_LOCATION_ENABLED = "sensor_location_enabled"
         private const val KEY_SENSOR_SPEECH_ENABLED = "sensor_speech_enabled"
         private const val KEY_SENSOR_CAMERA_ENABLED = "sensor_camera_enabled"
+        private const val KEY_PIPER_TTS_ENABLED = "piper_tts_enabled"
+        private const val KEY_PIPER_TTS_ENDPOINT = "piper_tts_endpoint"
+        private const val KEY_PIPER_TTS_VOICE = "piper_tts_voice"
+        private const val KEY_PIPER_TTS_LENGTH_SCALE_PCT = "piper_tts_length_scale_pct"
+        private const val KEY_PIPER_TTS_FALLBACK_DEVICE = "piper_tts_fallback_device"
         private const val KEY_PERPLEXITY_ENABLED = "perplexity_enabled"
         private const val KEY_PERPLEXITY_API_KEY = "perplexity_api_key"
         private const val KEY_PERPLEXITY_MODEL = "perplexity_model"

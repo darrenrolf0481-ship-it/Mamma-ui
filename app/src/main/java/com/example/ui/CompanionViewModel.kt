@@ -19,6 +19,7 @@ import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
+import com.example.data.network.PiperVoiceOption
 import com.example.avatar.AvatarReactionAnalyzer
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarReactionType
@@ -141,6 +142,15 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _sensorState = MutableStateFlow(SensorRuntimeState())
     val sensorState: StateFlow<SensorRuntimeState> = _sensorState.asStateFlow()
+
+    private val _piperVoices = MutableStateFlow<List<PiperVoiceOption>>(emptyList())
+    val piperVoices: StateFlow<List<PiperVoiceOption>> = _piperVoices.asStateFlow()
+
+    private val _piperStatus = MutableStateFlow<String?>(null)
+    val piperStatus: StateFlow<String?> = _piperStatus.asStateFlow()
+
+    private val _isTestingPiper = MutableStateFlow(false)
+    val isTestingPiper: StateFlow<Boolean> = _isTestingPiper.asStateFlow()
 
     private val _pendingAttachments = MutableStateFlow<List<PreparedMediaPayload>>(emptyList())
     val pendingAttachments: StateFlow<List<PreparedMediaPayload>> = _pendingAttachments.asStateFlow()
@@ -728,6 +738,29 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 },
             )
+        }
+    }
+
+    fun testPiperConnection(endpointUrl: String) {
+        if (_isTestingPiper.value) return
+        viewModelScope.launch {
+            _isTestingPiper.value = true
+            _piperStatus.value = "Checking Piper TTS server..."
+            val health = repository.checkPiperHealth(endpointUrl)
+            health.fold(
+                onSuccess = { status ->
+                    val voices = repository.listPiperVoices(endpointUrl).getOrDefault(emptyList())
+                    _piperVoices.value = voices
+                    val activeLabel = status.activeVoice.ifBlank { "default" }
+                    _piperStatus.value =
+                        "Connected (${status.engine}) · ${status.installedVoices} voice(s) · active: $activeLabel"
+                },
+                onFailure = { err ->
+                    _piperVoices.value = emptyList()
+                    _piperStatus.value = err.message ?: "Could not reach Piper TTS server."
+                },
+            )
+            _isTestingPiper.value = false
         }
     }
 

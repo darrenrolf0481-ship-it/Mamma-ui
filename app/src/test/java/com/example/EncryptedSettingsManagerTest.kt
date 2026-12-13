@@ -175,6 +175,11 @@ class EncryptedSettingsManagerTest {
         assertFalse(manager.current().sensorStatusEnabled)
         assertFalse(manager.current().sensorLocationEnabled)
         assertFalse(manager.current().sensorSpeechEnabled)
+        assertFalse(manager.current().piperTtsEnabled)
+        assertEquals(AppSettings.DEFAULT_PIPER_TTS_ENDPOINT, manager.current().piperTtsEndpointUrl)
+        assertEquals("", manager.current().piperTtsVoice)
+        assertEquals(AppSettings.DEFAULT_PIPER_LENGTH_SCALE_PCT, manager.current().piperTtsLengthScalePct)
+        assertTrue(manager.current().piperTtsFallbackToDevice)
         assertFalse(manager.current().sensorCameraEnabled)
         assertFalse(manager.current().perplexityEnabled)
         assertFalse(manager.current().githubEnabled)
@@ -190,6 +195,11 @@ class EncryptedSettingsManagerTest {
                 maxContextMemories = 0,
                 sensorStatusEnabled = true,
                 sensorSpeechEnabled = true,
+                piperTtsEnabled = true,
+                piperTtsEndpointUrl = "http://127.0.0.1:5000",
+                piperTtsVoice = "en_US-amy-medium",
+                piperTtsLengthScalePct = 115,
+                piperTtsFallbackToDevice = false,
                 avatar = AvatarState(
                     form = AvatarForm.HUMAN_CYBER,
                     hair = AvatarHairStyle.SPIKED,
@@ -209,6 +219,11 @@ class EncryptedSettingsManagerTest {
         assertEquals(AppSettings.MIN_CONTEXT_MEMORIES, reloaded.maxContextMemories)
         assertTrue(reloaded.sensorStatusEnabled)
         assertTrue(reloaded.sensorSpeechEnabled)
+        assertTrue(reloaded.piperTtsEnabled)
+        assertEquals("http://127.0.0.1:5000", reloaded.piperTtsEndpointUrl)
+        assertEquals("en_US-amy-medium", reloaded.piperTtsVoice)
+        assertEquals(115, reloaded.piperTtsLengthScalePct)
+        assertFalse(reloaded.piperTtsFallbackToDevice)
         assertFalse(reloaded.sensorLocationEnabled)
         assertFalse(reloaded.sensorCameraEnabled)
         assertEquals(AvatarForm.HUMAN_CYBER, reloaded.avatar.form)

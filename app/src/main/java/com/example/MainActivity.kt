@@ -149,6 +149,9 @@ fun MamaCompanionApp(
     val isSendingChat by viewModel.isSendingChat.collectAsStateWithLifecycle()
     val isTransferringSaf by viewModel.isTransferringSaf.collectAsStateWithLifecycle()
     val sensorState by viewModel.sensorState.collectAsStateWithLifecycle()
+    val piperVoices by viewModel.piperVoices.collectAsStateWithLifecycle()
+    val piperStatus by viewModel.piperStatus.collectAsStateWithLifecycle()
+    val isTestingPiper by viewModel.isTestingPiper.collectAsStateWithLifecycle()
     val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val discordConnectionState by viewModel.discordConnectionState.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
@@ -348,6 +351,10 @@ fun MamaCompanionApp(
                                         onTriggerStatus = { viewModel.triggerDeviceStatus() },
                                         onTriggerCoarseLocation = { viewModel.triggerCoarseLocation() },
                                         onTriggerSpeak = viewModel::triggerSpeak,
+                                        piperVoices = piperVoices,
+                                        piperStatus = piperStatus,
+                                        isTestingPiper = isTestingPiper,
+                                        onTestPiperConnection = viewModel::testPiperConnection,
                                         onTriggerCamera = viewModel::triggerCameraSnapshot,
                                         onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
                                         onPermissionDenied = { msg ->

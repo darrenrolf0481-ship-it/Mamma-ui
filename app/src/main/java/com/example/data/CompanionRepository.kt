@@ -22,6 +22,9 @@ import com.example.data.local.MemoryEntity
 import com.example.data.network.LlmAttachment
 import com.example.data.network.LlmClient
 import com.example.data.network.OpenAiChatMessage
+import com.example.data.network.PiperHealthStatus
+import com.example.data.network.PiperTtsClient
+import com.example.data.network.PiperVoiceOption
 import androidx.lifecycle.LifecycleOwner
 import com.example.avatar.AvatarDirectiveParser
 import com.example.avatar.AvatarState
@@ -66,6 +69,7 @@ class CompanionRepository(
     private val githubReadClient: GitHubReadClient = GitHubReadClient(),
     private val mcpHttpClient: McpHttpClient = McpHttpClient(),
     private val supermemoryClient: SupermemoryClient = SupermemoryClient(),
+    private val piperTtsClient: PiperTtsClient = PiperTtsClient(),
     private val documentStorageManager: DocumentStorageManager? = null,
 ) {
     fun chatMessages(limit: Int) = database.chatMessageDao().observeRecent(limit)
@@ -572,6 +576,16 @@ class CompanionRepository(
                 return Result.failure(IllegalArgumentException("Allowed Family Bot IDs must be comma-separated numeric snowflakes."))
             }
         }
+        if (updated.piperTtsEnabled || updated.piperTtsEndpointUrl.isNotBlank()) {
+            val candidatePiper = updated.piperTtsEndpointUrl.trim().ifEmpty { AppSettings.DEFAULT_PIPER_TTS_ENDPOINT }
+            val piperCheck = PiperTtsClient.validateAndNormalizeBaseUrl(candidatePiper)
+            if (piperCheck.isFailure) {
+                recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
+                return Result.failure(
+                    IllegalArgumentException(piperCheck.exceptionOrNull()?.message ?: "Invalid Piper TTS endpoint URL.")
+                )
+            }
+        }
         settingsManager.save(updated)
         recordDiagnostic(DiagnosticAction.SETTINGS_SAVE, ok = true)
         return Result.success(Unit)
@@ -606,11 +620,27 @@ class CompanionRepository(
     }
 
     suspend fun speakText(text: String): Result<Unit> {
-        val result = sensorsManager.speakText(settingsManager.current().sensorSpeechEnabled, text)
+        val current = settingsManager.current()
+        val result = sensorsManager.speakText(
+            enabled = current.sensorSpeechEnabled,
+            rawText = text,
+            piperEnabled = current.piperTtsEnabled,
+            piperEndpointUrl = current.piperTtsEndpointUrl,
+            piperVoiceKey = current.piperTtsVoice,
+            piperLengthScale = current.piperTtsLengthScalePct / 100f,
+            piperFallbackToDevice = current.piperTtsFallbackToDevice,
+            piperClient = piperTtsClient,
+        )
         // Strictly metadata-only log; never logs speech text.
         recordDiagnostic(DiagnosticAction.SENSOR_SPEAK, ok = result.isSuccess)
         return result
     }
+
+    suspend fun checkPiperHealth(endpointUrl: String): Result<PiperHealthStatus> =
+        piperTtsClient.checkHealth(endpointUrl)
+
+    suspend fun listPiperVoices(endpointUrl: String): Result<List<PiperVoiceOption>> =
+        piperTtsClient.listVoices(endpointUrl)
 
     suspend fun captureCameraSnapshot(
         lifecycleOwner: LifecycleOwner,
