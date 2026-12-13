@@ -3,6 +3,15 @@ package com.example.discord
 import com.example.avatar.AvatarDirectiveParser
 import com.example.avatar.AvatarState
 import com.example.security.AppSettings
+import java.net.URI
+import java.util.Locale
+
+data class DiscordAttachment(
+    val url: String,
+    val filename: String,
+    val contentType: String = "",
+    val size: Long = 0L,
+)
 
 data class DiscordBridgeConfig(
     val ownerUserId: String,
@@ -32,6 +41,7 @@ data class DiscordIncomingMessage(
     val guildId: String?,
     val authorId: String,
     val content: String,
+    val attachments: List<DiscordAttachment> = emptyList(),
 ) {
     val isDm: Boolean
         get() = guildId.isNullOrBlank()
@@ -102,7 +112,7 @@ class DiscordBridgePolicy(
             }
         }
 
-        if (message.content.isBlank()) {
+        if (message.content.isBlank() && message.attachments.isEmpty()) {
             return DiscordGateDecision.Ignore("Empty incoming message.")
         }
 
@@ -135,6 +145,24 @@ class DiscordBridgePolicy(
     companion object {
         const val MAX_CONSECUTIVE_BOT_REPLIES = 6
         const val MAX_CHUNK_CHARS = 1900
+
+        private val TRUSTED_ATTACHMENT_HOSTS = setOf(
+            "cdn.discordapp.com",
+            "media.discordapp.net",
+            "cdn.discord.com",
+        )
+
+        fun isTrustedAttachmentUrl(rawUrl: String): Boolean {
+            if (rawUrl.isBlank()) return false
+            return try {
+                val uri = URI(rawUrl.trim())
+                val scheme = uri.scheme?.lowercase(Locale.US)
+                val host = uri.host?.lowercase(Locale.US).orEmpty()
+                scheme == "https" && host in TRUSTED_ATTACHMENT_HOSTS
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         private val CLOSED_REASONING_REGEX = Regex(
             pattern = "<\\s*(think|thinking|reasoning|analysis)\\b[^>]*>.*?<\\s*/\\s*\\1\\s*>",

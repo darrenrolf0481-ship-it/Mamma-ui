@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.data.network.ChatCompletionGateway
+import com.example.data.network.LlmAttachment
+import com.example.data.network.LlmAttachmentType
 import com.example.data.network.LlmTurnResponse
 import com.example.data.network.OpenAiChatMessage
 import com.example.data.network.OpenAiToolCall
@@ -473,6 +475,60 @@ class ToolCallingOrchestratorTest {
             )
         }
         assertEquals(0, env.memorySearchCalls)
+    }
+
+    @Test
+    fun preservesMultimodalAttachmentsOnUserMessage() = runTest {
+        val env = RecordingEnv()
+        val settings = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "test/model",
+            llmApiKey = "sk-test-12345678",
+        )
+        var captured: List<LlmAttachment> = emptyList()
+        val gateway = object : ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                captured = messages.last { it.role == "user" }.attachments
+                return Result.success(LlmTurnResponse(content = "Processed attachments."))
+            }
+        }
+        val audio = LlmAttachment(
+            type = LlmAttachmentType.AUDIO,
+            fileName = "voice.ogg",
+            mimeType = "audio/ogg",
+            base64Data = "T2dnUw==",
+            audioFormat = "ogg",
+        )
+        val image = LlmAttachment(
+            type = LlmAttachmentType.IMAGE,
+            fileName = "page1.jpg",
+            mimeType = "image/jpeg",
+            base64Data = "/9j/4AAQ",
+        )
+        val orchestrator = ToolCallingOrchestrator(gateway = gateway, env = env)
+        val result = orchestrator.runConversation(
+            settings = settings,
+            initialMessages = listOf(
+                OpenAiChatMessage(
+                    role = "user",
+                    content = "Analyze these",
+                    attachments = listOf(audio, image),
+                )
+            ),
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(2, captured.size)
+        assertEquals(LlmAttachmentType.AUDIO, captured[0].type)
+        assertEquals("ogg", captured[0].audioFormat)
+        assertEquals(LlmAttachmentType.IMAGE, captured[1].type)
     }
 }
 

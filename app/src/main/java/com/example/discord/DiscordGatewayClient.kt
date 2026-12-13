@@ -1,5 +1,6 @@
 package com.example.discord
 
+import com.example.data.DocumentStorageManager
 import com.example.security.AppSettings
 import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
@@ -221,6 +222,48 @@ class DiscordGatewayClient(
         }
     }
 
+    suspend fun downloadAttachment(
+        attachment: DiscordAttachment,
+    ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
+        if (!DiscordBridgePolicy.isTrustedAttachmentUrl(attachment.url)) {
+            return@withContext Result.failure(IllegalArgumentException("Untrusted attachment URL."))
+        }
+        val request = Request.Builder()
+            .url(attachment.url)
+            .addHeader("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        try {
+            restClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(IOException("Discord CDN returned HTTP ${response.code}."))
+                }
+                val body = response.body
+                    ?: return@withContext Result.failure(IOException("Empty attachment response."))
+                val headerMime = response.header("Content-Type")
+                    ?.substringBefore(';')
+                    ?.trim()
+                    .orEmpty()
+                val effectiveMime = attachment.contentType
+                    .substringBefore(';')
+                    .trim()
+                    .ifEmpty { headerMime }
+                val bytes = body.byteStream().use { stream ->
+                    DocumentStorageManager.readBytesBounded(
+                        stream = stream,
+                        maxBytes = DocumentStorageManager.MAX_MEDIA_INPUT_BYTES,
+                        oversizeMessage = DocumentStorageManager.MEDIA_OVERSIZE_MESSAGE,
+                    )
+                }
+                Result.success(bytes to effectiveMime)
+            }
+        } catch (e: IOException) {
+            Result.failure(e)
+        } catch (_: Exception) {
+            Result.failure(IOException("Failed to download Discord attachment."))
+        }
+    }
+
     private inner class GatewayListener : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (isStopped.get()) return
@@ -279,12 +322,14 @@ class DiscordGatewayClient(
                                 val authorObj = data["author"] as? Map<*, *>
                                 val authorId = (authorObj?.get("id") as? String).orEmpty()
                                 val content = (data["content"] as? String).orEmpty()
+                                val attachments = parseAttachments(data["attachments"])
                                 onMessageCreate(
                                     DiscordIncomingMessage(
                                         channelId = channelId,
                                         guildId = guildId,
                                         authorId = authorId,
                                         content = content,
+                                        attachments = attachments,
                                     )
                                 )
                             }
@@ -329,5 +374,30 @@ class DiscordGatewayClient(
         // GUILD_MESSAGES (1<<9 = 512) | DIRECT_MESSAGES (1<<12 = 4096) | MESSAGE_CONTENT (1<<15 = 32768)
         private const val GATEWAY_INTENTS = (1 shl 9) or (1 shl 12) or (1 shl 15)
         private const val RECONNECT_DELAY_MS = 5_000L
+        const val MAX_ATTACHMENTS_PER_MESSAGE = 4
+
+        fun parseAttachments(raw: Any?): List<DiscordAttachment> {
+            val items = raw as? List<*> ?: return emptyList()
+            val parsed = mutableListOf<DiscordAttachment>()
+            for (item in items) {
+                if (parsed.size >= MAX_ATTACHMENTS_PER_MESSAGE) break
+                val map = item as? Map<*, *> ?: continue
+                val url = (map["url"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: (map["proxy_url"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: continue
+                if (!DiscordBridgePolicy.isTrustedAttachmentUrl(url)) continue
+                val filename = (map["filename"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "attachment"
+                val contentType = (map["content_type"] as? String)?.trim().orEmpty()
+                val size = (map["size"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                parsed += DiscordAttachment(
+                    url = url,
+                    filename = filename,
+                    contentType = contentType,
+                    size = size,
+                )
+            }
+            return parsed
+        }
     }
 }

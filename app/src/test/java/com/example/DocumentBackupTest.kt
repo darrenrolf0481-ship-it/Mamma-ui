@@ -11,7 +11,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class DocumentBackupTest {
 
@@ -81,5 +84,29 @@ class DocumentBackupTest {
         )
         assertTrue(obsidian.any { it.folder == "Documents" && it.fileName == "Documents Index.md" })
         assertEquals("Blueprint-doc-1234.pdf", BackupSerializer.externalDocumentFileName(doc))
+    }
+
+    @Test
+    fun infersAudioFormatsAndExtractsDocxText() {
+        assertEquals("ogg", DocumentStorageManager.inferAudioFormat("audio/ogg", "voice-message.ogg"))
+        assertEquals("ogg", DocumentStorageManager.inferAudioFormat("audio/opus", "clip.opus"))
+        assertEquals("m4a", DocumentStorageManager.inferAudioFormat("audio/mp4", "memo.m4a"))
+        assertEquals("wav", DocumentStorageManager.inferAudioFormat("audio/wav", "sample"))
+        assertEquals("mp3", DocumentStorageManager.inferAudioFormat("audio/mpeg", "song.mp3"))
+        assertEquals(
+            DocumentStorageManager.CATEGORY_TEXT,
+            DocumentStorageManager.classifyCategory("application/octet-stream", "brief.docx"),
+        )
+
+        val zipOut = ByteArrayOutputStream()
+        ZipOutputStream(zipOut).use { zos ->
+            zos.putNextEntry(ZipEntry("word/document.xml"))
+            zos.write(
+                "<w:document><w:body><w:p><w:r><w:t>Hello &amp; welcome</w:t></w:r></w:p><w:p><w:r><w:t>Second line</w:t></w:r></w:p></w:body></w:document>"
+                    .toByteArray(Charsets.UTF_8)
+            )
+            zos.closeEntry()
+        }
+        assertEquals("Hello & welcome\nSecond line", DocumentStorageManager.extractDocxText(zipOut.toByteArray()))
     }
 }

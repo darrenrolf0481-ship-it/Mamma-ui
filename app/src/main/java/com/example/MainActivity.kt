@@ -149,6 +149,7 @@ fun MamaCompanionApp(
     val isSendingChat by viewModel.isSendingChat.collectAsStateWithLifecycle()
     val isTransferringSaf by viewModel.isTransferringSaf.collectAsStateWithLifecycle()
     val sensorState by viewModel.sensorState.collectAsStateWithLifecycle()
+    val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val discordConnectionState by viewModel.discordConnectionState.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lastSafSummary by viewModel.lastSafSummary.collectAsStateWithLifecycle()
@@ -210,6 +211,15 @@ fun MamaCompanionApp(
     ) { documentUri ->
         if (documentUri != null) {
             viewModel.uploadDocument(documentUri)
+        }
+    }
+
+    // SAF file picker for attaching audio, images, video, PDFs, or documents directly in Chat
+    val attachChatMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { mediaUri ->
+        if (mediaUri != null) {
+            viewModel.attachMediaUriToChat(mediaUri)
         }
     }
 
@@ -283,9 +293,12 @@ fun MamaCompanionApp(
                                         messages = chatMessages,
                                         settings = settings,
                                         sensorState = sensorState,
+                                        pendingAttachments = pendingAttachments,
                                         isSending = isSendingChat,
                                         avatarReaction = avatarReaction,
                                         onPromptDraftChanged = viewModel::onChatDraftChanged,
+                                        onAttachMedia = { attachChatMediaLauncher.launch(arrayOf("*/*")) },
+                                        onRemovePendingAttachment = viewModel::removePendingAttachment,
                                         onSend = viewModel::sendChatMessage,
                                         onClearChat = viewModel::clearChat,
                                         onOpenSettings = { viewModel.selectTab(CompanionTab.SETTINGS) },

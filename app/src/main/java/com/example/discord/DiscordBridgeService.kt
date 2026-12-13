@@ -16,8 +16,10 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.CompanionRepository
+import com.example.data.DocumentStorageManager
 import com.example.data.backup.SafBackupManager
 import com.example.data.local.AppDatabase
+import com.example.data.network.LlmAttachment
 import com.example.security.DiagnosticAction
 import com.example.security.EncryptedSettingsManager
 import com.example.sensors.PhoneSensorsManager
@@ -62,6 +64,7 @@ class DiscordBridgeService : Service() {
             settingsManager = settingsManager,
             safBackupManager = SafBackupManager(applicationContext),
             sensorsManager = PhoneSensorsManager(applicationContext),
+            documentStorageManager = DocumentStorageManager(applicationContext),
         )
         serviceScope.launch(Dispatchers.Main.immediate) {
             settingsManager.settings.collect { current ->
@@ -170,19 +173,30 @@ class DiscordBridgeService : Service() {
                     return@withLock
                 }
 
-                val replyResult = repository.generateReplyForDiscordBridge(incoming.content)
-                if (replyResult.isFailure) {
-                    repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
-                    return@withLock
+                val client = gatewayClient ?: return@withLock
+                val (promptText, mediaAttachments) = prepareIncomingForLlm(client, incoming)
+                val replyResult = repository.generateReplyForDiscordBridge(
+                    incomingText = promptText,
+                    attachments = mediaAttachments,
+                )
+                val rawReply = if (replyResult.isSuccess) {
+                    replyResult.getOrThrow()
+                } else {
+                    if (incoming.attachments.isNotEmpty()) {
+                        val reason = replyResult.exceptionOrNull()?.message ?: "request failed."
+                        "I couldn't process that attachment right now: $reason"
+                    } else {
+                        repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
+                        return@withLock
+                    }
                 }
 
-                val chunks = DiscordBridgePolicy.sanitizeAndChunk(replyResult.getOrThrow())
+                val chunks = DiscordBridgePolicy.sanitizeAndChunk(rawReply)
                 if (chunks.isEmpty()) {
                     // Empty after stripping reasoning blocks — post nothing
                     return@withLock
                 }
 
-                val client = gatewayClient ?: return@withLock
                 var allSent = true
                 for (chunk in chunks) {
                     val latest = settingsManager.current()
@@ -206,6 +220,60 @@ class DiscordBridgeService : Service() {
                 repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = allSent)
             }
         }
+    }
+
+    private suspend fun prepareIncomingForLlm(
+        client: DiscordGatewayClient,
+        incoming: DiscordIncomingMessage,
+    ): Pair<String, List<LlmAttachment>> {
+        val contextBlocks = mutableListOf<String>()
+        val llmAttachments = mutableListOf<LlmAttachment>()
+
+        incoming.attachments.take(MAX_PROCESSED_ATTACHMENTS).forEach { att ->
+            if (!DiscordBridgePolicy.isTrustedAttachmentUrl(att.url)) return@forEach
+            if (att.size > DocumentStorageManager.MAX_MEDIA_INPUT_BYTES) {
+                contextBlocks += "[Discord Attachment skipped: ${att.filename} exceeds 15 MB limit]"
+                return@forEach
+            }
+            client.downloadAttachment(att).fold(
+                onSuccess = { (bytes, effectiveMime) ->
+                    repository.prepareMediaBytesForLlm(
+                        bytes = bytes,
+                        fileName = att.filename,
+                        mimeType = effectiveMime,
+                    ).fold(
+                        onSuccess = { prepared ->
+                            if (prepared.textContext.isNotBlank()) {
+                                contextBlocks += prepared.textContext
+                            }
+                            llmAttachments += prepared.llmAttachments
+                        },
+                        onFailure = { err ->
+                            contextBlocks += "[Discord Attachment error for ${att.filename}: ${err.message ?: "could not process"}]"
+                        },
+                    )
+                },
+                onFailure = { err ->
+                    contextBlocks += "[Discord Attachment download failed for ${att.filename}: ${err.message ?: "network error"}]"
+                },
+            )
+        }
+
+        val baseText = incoming.content.trim().ifEmpty {
+            if (incoming.attachments.isNotEmpty()) "Please analyze the attached file(s)." else ""
+        }
+        val composed = if (contextBlocks.isEmpty()) {
+            baseText
+        } else {
+            buildString {
+                if (baseText.isNotEmpty()) {
+                    appendLine(baseText)
+                    appendLine()
+                }
+                append(contextBlocks.joinToString("\n\n"))
+            }.trim()
+        }
+        return composed to llmAttachments
     }
 
     private fun stopBridgeAndSelf(finalState: DiscordConnectionState) {
@@ -313,6 +381,7 @@ class DiscordBridgeService : Service() {
         const val ACTION_STOP = "com.example.discord.ACTION_STOP_BRIDGE"
         private const val CHANNEL_ID = "adhd_discord_bridge_channel"
         private const val NOTIFICATION_ID = 5042
+        private const val MAX_PROCESSED_ATTACHMENTS = 3
 
         fun start(context: Context) {
             val intent = Intent(context.applicationContext, DiscordBridgeService::class.java).apply {

@@ -10,6 +10,7 @@ import com.example.data.attempt
 import kotlinx.coroutines.flow.flatMapLatest
 import com.example.data.CompanionRepository
 import com.example.data.DocumentStorageManager
+import com.example.data.PreparedMediaPayload
 import com.example.data.backup.SafBackupManager
 import com.example.data.backup.SafTransferSummary
 import com.example.data.local.AppDatabase
@@ -141,6 +142,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     private val _sensorState = MutableStateFlow(SensorRuntimeState())
     val sensorState: StateFlow<SensorRuntimeState> = _sensorState.asStateFlow()
 
+    private val _pendingAttachments = MutableStateFlow<List<PreparedMediaPayload>>(emptyList())
+    val pendingAttachments: StateFlow<List<PreparedMediaPayload>> = _pendingAttachments.asStateFlow()
+
     val discordConnectionState: StateFlow<DiscordConnectionState> = DiscordBridgeStateHolder.state
 
     private val _notice = MutableStateFlow<BannerNotice?>(null)
@@ -224,7 +228,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     private fun submitMessage(text: String, fromComposer: Boolean) {
         if (_isSendingChat.value) return
         val (attachedSnapshot, location) = _sensorState.value.attachmentsForSend(fromComposer)
-        if (text.isBlank() && attachedSnapshot == null && location == null) return
+        val mediaAttachments = if (fromComposer) _pendingAttachments.value else emptyList()
+        if (text.isBlank() && attachedSnapshot == null && location == null && mediaAttachments.isEmpty()) return
         if (!settings.value.isLlmReady) {
             showNotice("Setup needed", "Configure the model and API key in Settings. Your draft is safe.", true)
             return
@@ -238,7 +243,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val result = attempt {
                 repository.sendUserMessage(
-                    text, attachedSnapshot?.jpegBytes, location, allowSensors = fromComposer,
+                    userText = text,
+                    attachedCameraJpeg = attachedSnapshot?.jpegBytes,
+                    location = location,
+                    allowSensors = fromComposer,
+                    attachments = mediaAttachments,
                 ).getOrThrow()
             }
             _isSendingChat.value = false
@@ -249,6 +258,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     pendingCameraSnapshot = current.pendingCameraSnapshot.takeUnless { it === attachedSnapshot },
                     pendingLocation = current.pendingLocation.takeUnless { it === location },
                 )
+                if (mediaAttachments.isNotEmpty()) {
+                    _pendingAttachments.value = _pendingAttachments.value.filterNot { candidate ->
+                        mediaAttachments.any { sent -> sent === candidate }
+                    }
+                }
             }
             result.fold(
                 onSuccess = {
@@ -352,35 +366,59 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun attachMediaUriToChat(uri: Uri) {
+        viewModelScope.launch {
+            if (_pendingAttachments.value.size >= MAX_PENDING_ATTACHMENTS) {
+                showNotice(
+                    "Attachment Limit",
+                    "You can attach up to $MAX_PENDING_ATTACHMENTS files per message.",
+                    isError = true,
+                )
+                return@launch
+            }
+            repository.prepareMediaFromSafUri(uri).fold(
+                onSuccess = { payload ->
+                    _pendingAttachments.value = (_pendingAttachments.value + payload).take(MAX_PENDING_ATTACHMENTS)
+                    showNotice("Attachment Ready", "${payload.displayName} (${payload.summaryLabel}) ready to send.")
+                },
+                onFailure = { err ->
+                    showNotice("Attachment Failed", err.message ?: "Could not process selected file.", isError = true)
+                },
+            )
+        }
+    }
+
+    fun removePendingAttachment(index: Int) {
+        val current = _pendingAttachments.value
+        if (index in current.indices) {
+            _pendingAttachments.value = current.filterIndexed { i, _ -> i != index }
+        }
+    }
+
+    fun clearPendingAttachments() {
+        _pendingAttachments.value = emptyList()
+    }
+
     fun attachDocumentToChat(document: DocumentEntity) {
         viewModelScope.launch {
-            if (document.category == DocumentStorageManager.CATEGORY_IMAGE) {
-                repository.decodeDocumentImageForChat(document).fold(
-                    onSuccess = { snap ->
-                        _sensorState.value = _sensorState.value.copy(pendingCameraSnapshot = snap)
-                        if (_draft.value.isBlank()) {
-                            onChatDraftChanged("Here is my saved image document: ${document.fileName}")
-                        }
-                        selectTab(CompanionTab.CHAT)
-                    },
-                    onFailure = { err ->
-                        showNotice("Attachment Failed", err.message ?: "Could not load image.", true)
-                    },
+            if (_pendingAttachments.value.size >= MAX_PENDING_ATTACHMENTS) {
+                showNotice(
+                    "Attachment Limit",
+                    "Chat composer already has $MAX_PENDING_ATTACHMENTS attached files.",
+                    isError = true,
                 )
-            } else {
-                val excerpt = buildString {
-                    append("[Document: ${document.fileName} (${document.category}, ${DocumentStorageManager.formatByteSize(document.byteSize)})]")
-                    if (document.notes.isNotBlank()) {
-                        append("\nNotes: ${document.notes}")
-                    }
-                    if (document.extractedText.isNotBlank()) {
-                        append("\n\n${document.extractedText.take(2500)}")
-                    }
-                }
-                val combined = if (_draft.value.isBlank()) excerpt else "${_draft.value}\n\n$excerpt"
-                onChatDraftChanged(combined)
-                selectTab(CompanionTab.CHAT)
+                return@launch
             }
+            repository.prepareDocumentForChat(document).fold(
+                onSuccess = { payload ->
+                    _pendingAttachments.value = (_pendingAttachments.value + payload).take(MAX_PENDING_ATTACHMENTS)
+                    showNotice("Attachment Ready", "${payload.displayName} (${payload.summaryLabel}) attached to Chat.")
+                    selectTab(CompanionTab.CHAT)
+                },
+                onFailure = { err ->
+                    showNotice("Attachment Failed", err.message ?: "Could not prepare document.", isError = true)
+                },
+            )
         }
     }
 
@@ -755,5 +793,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun discardCameraSnapshot() {
         _sensorState.value = _sensorState.value.copy(pendingCameraSnapshot = null)
+    }
+
+    companion object {
+        const val MAX_PENDING_ATTACHMENTS = 4
     }
 }

@@ -41,9 +41,24 @@ data class OpenAiToolDefinition(
     val function: OpenAiFunctionDefinition,
 )
 
+enum class LlmAttachmentType {
+    IMAGE,
+    AUDIO,
+    FILE,
+}
+
+data class LlmAttachment(
+    val type: LlmAttachmentType,
+    val fileName: String,
+    val mimeType: String,
+    val base64Data: String,
+    val audioFormat: String? = null,
+)
+
 data class OpenAiChatMessage(
     val role: String,
     val content: String? = null,
+    val attachments: List<LlmAttachment> = emptyList(),
     val toolCalls: List<OpenAiToolCall>? = null,
     val toolCallId: String? = null,
     val name: String? = null,
@@ -145,17 +160,53 @@ class LlmClient : ChatCompletionGateway {
         val serializedMessages = messages.mapIndexed { idx, msg ->
             buildMap<String, Any?> {
                 put("role", msg.role)
-                if (encodedImageDataUrl != null && idx == lastUserIdx) {
-                    put(
-                        "content",
-                        listOf(
-                            mapOf("type" to "text", "text" to (msg.content ?: "")),
-                            mapOf(
-                                "type" to "image_url",
-                                "image_url" to mapOf("url" to encodedImageDataUrl),
-                            ),
-                        ),
-                    )
+                val includeLegacyImage = encodedImageDataUrl != null && idx == lastUserIdx
+                val hasAttachments = msg.role == "user" && msg.attachments.isNotEmpty()
+                if (includeLegacyImage || hasAttachments) {
+                    val parts = mutableListOf<Map<String, Any?>>()
+                    if (!msg.content.isNullOrBlank()) {
+                        parts += mapOf("type" to "text", "text" to msg.content)
+                    } else if (includeLegacyImage && !hasAttachments) {
+                        parts += mapOf("type" to "text", "text" to "")
+                    }
+                    if (includeLegacyImage) {
+                        parts += mapOf(
+                            "type" to "image_url",
+                            "image_url" to mapOf("url" to encodedImageDataUrl),
+                        )
+                    }
+                    msg.attachments.forEach { attachment ->
+                        when (attachment.type) {
+                            LlmAttachmentType.IMAGE -> {
+                                val mime = attachment.mimeType.ifBlank { "image/jpeg" }
+                                parts += mapOf(
+                                    "type" to "image_url",
+                                    "image_url" to mapOf("url" to "data:$mime;base64,${attachment.base64Data}"),
+                                )
+                            }
+                            LlmAttachmentType.AUDIO -> {
+                                val format = attachment.audioFormat?.takeIf { it.isNotBlank() } ?: "mp3"
+                                parts += mapOf(
+                                    "type" to "input_audio",
+                                    "input_audio" to mapOf(
+                                        "data" to attachment.base64Data,
+                                        "format" to format,
+                                    ),
+                                )
+                            }
+                            LlmAttachmentType.FILE -> {
+                                val mime = attachment.mimeType.ifBlank { "application/octet-stream" }
+                                parts += mapOf(
+                                    "type" to "file",
+                                    "file" to mapOf(
+                                        "filename" to attachment.fileName.ifBlank { "document" },
+                                        "file_data" to "data:$mime;base64,${attachment.base64Data}",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    put("content", parts)
                 } else if (msg.content != null || msg.toolCalls.isNullOrEmpty()) {
                     put("content", msg.content ?: "")
                 }
@@ -225,10 +276,14 @@ class LlmClient : ChatCompletionGateway {
                     val safeDetail = parsedError
                         ?.let { DiagnosticRedactor.redactSecrets(it).take(160) }
                         ?: "HTTP ${response.code}"
+                    val hasMedia = encodedImageDataUrl != null || messages.any { it.attachments.isNotEmpty() }
+                    val retryToolOrMedia = (response.code == 400 || response.code == 415 || response.code == 422) &&
+                        (tools.isNotEmpty() || hasMedia)
                     return@withContext Result.failure(
                         LlmHttpException(
                             statusCode = response.code,
                             message = "Endpoint returned error: $safeDetail",
+                            forceRetryable = retryToolOrMedia,
                         )
                     )
                 }

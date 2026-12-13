@@ -10,6 +10,7 @@ import java.io.IOException
 class LlmHttpException(
     val statusCode: Int,
     message: String,
+    val forceRetryable: Boolean = false,
 ) : IOException(message)
 
 /**
@@ -47,6 +48,7 @@ object ModelFallbackRouter {
     fun isRetryableFailure(error: Throwable): Boolean {
         if (error is IllegalArgumentException) return false
         if (error is LlmHttpException) {
+            if (error.forceRetryable) return true
             return when (error.statusCode) {
                 401, 403 -> false
                 402, 404, 408, 429 -> true

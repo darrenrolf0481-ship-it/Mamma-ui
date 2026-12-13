@@ -19,6 +19,7 @@ import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
+import com.example.data.network.LlmAttachment
 import com.example.data.network.LlmClient
 import com.example.data.network.OpenAiChatMessage
 import androidx.lifecycle.LifecycleOwner
@@ -96,12 +97,19 @@ class CompanionRepository(
         attachedCameraJpeg: ByteArray? = null,
         location: CoarseLocationSnapshot? = null,
         allowSensors: Boolean = true,
+        attachments: List<PreparedMediaPayload> = emptyList(),
     ): Result<Unit> {
         val transient = TransientLocation()
         val trimmed = userText.trim()
-        if (trimmed.isEmpty() && attachedCameraJpeg == null && location == null) return Result.success(Unit)
+        if (trimmed.isEmpty() && attachedCameraJpeg == null && location == null && attachments.isEmpty()) {
+            return Result.success(Unit)
+        }
         val promptText = trimmed.ifEmpty {
-            if (attachedCameraJpeg != null) "Please describe this snapshot." else "Here is my coarse location."
+            when {
+                attachedCameraJpeg != null && attachments.isEmpty() -> "Please describe this snapshot."
+                attachments.isNotEmpty() -> "Please analyze the attached file(s)."
+                else -> "Here is my coarse location."
+            }
         }
 
         val saved = settingsManager.current()
@@ -126,23 +134,51 @@ class CompanionRepository(
             )
         }
 
-        // Persist user prompt text locally (never persists raw camera snapshot bytes)
-        val localDisplayText = if (attachedCameraJpeg != null) {
-            "$promptText\n[In-memory camera snapshot attached]"
-        } else {
-            promptText
+        // Persist user prompt text locally (never persists raw camera snapshot or raw media bytes)
+        val attachmentSummary = attachments.joinToString(", ") {
+            "${it.displayName} (${it.summaryLabel})"
+        }
+        val localDisplayText = buildString {
+            append(promptText)
+            if (attachedCameraJpeg != null) {
+                append("\n[In-memory camera snapshot attached]")
+            }
+            if (attachments.isNotEmpty()) {
+                append("\n[Attached: $attachmentSummary]")
+            }
         }
         val pending = ChatMessageEntity(role = "user", content = localDisplayText)
+
+        val contextBlocks = attachments.mapNotNull { it.textContext.takeIf { ctx -> ctx.isNotBlank() } }
+        val llmAttachments = attachments.flatMap { it.llmAttachments }
+        val llmUserText = buildString {
+            append(promptText)
+            if (location != null) {
+                append("\n")
+                append(transient.attach(location))
+            }
+            if (contextBlocks.isNotEmpty()) {
+                append("\n\n")
+                append(contextBlocks.joinToString("\n\n"))
+            }
+        }.trim()
 
         val relevantContext = buildLocalContextPrompt(promptText, currentSettings)
         val recentHistory = database.chatMessageDao().recentConversation(19).asReversed() + pending
         val outgoingMessages = buildList {
             add(OpenAiChatMessage(role = "system", content = relevantContext))
             recentHistory.forEachIndexed { index, msg ->
-                val text = if (index == recentHistory.lastIndex && location != null) {
-                    msg.content + "\n" + transient.attach(location)
-                } else msg.content
-                add(OpenAiChatMessage(role = msg.role, content = text))
+                if (index == recentHistory.lastIndex) {
+                    add(
+                        OpenAiChatMessage(
+                            role = msg.role,
+                            content = llmUserText,
+                            attachments = llmAttachments,
+                        )
+                    )
+                } else {
+                    add(OpenAiChatMessage(role = msg.role, content = msg.content))
+                }
             }
         }
 
@@ -191,9 +227,13 @@ class CompanionRepository(
      * Routes an allowlisted Discord bridge message through local Room memories/journal and
      * enabled v4 tools without logging Discord message text, usernames, or tokens.
      */
-    suspend fun generateReplyForDiscordBridge(incomingText: String): Result<String> {
+    suspend fun generateReplyForDiscordBridge(
+        incomingText: String,
+        attachments: List<LlmAttachment> = emptyList(),
+    ): Result<String> {
         val trimmed = incomingText.trim()
-        if (trimmed.isEmpty()) return Result.success("")
+        if (trimmed.isEmpty() && attachments.isEmpty()) return Result.success("")
+        val prompt = trimmed.ifEmpty { "Please analyze the attached file(s)." }
 
         val currentSettings = settingsManager.current()
         val endpointCheck = EndpointValidator.validateLlmEndpoint(currentSettings.llmEndpointUrl)
@@ -205,10 +245,10 @@ class CompanionRepository(
             return Result.failure(IllegalStateException("LLM Model ID and API Key must be configured."))
         }
 
-        val relevantContext = buildLocalContextPrompt(trimmed, currentSettings)
+        val relevantContext = buildLocalContextPrompt(prompt, currentSettings)
         val outgoingMessages = listOf(
             OpenAiChatMessage(role = "system", content = relevantContext),
-            OpenAiChatMessage(role = "user", content = trimmed),
+            OpenAiChatMessage(role = "user", content = prompt, attachments = attachments),
         )
 
         val orchestrator = ToolCallingOrchestrator(
@@ -341,6 +381,28 @@ class CompanionRepository(
         val storage = documentStorageManager
             ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
         return storage.decodeImageForChat(document)
+    }
+
+    suspend fun prepareMediaFromSafUri(uri: Uri): Result<PreparedMediaPayload> {
+        val storage = documentStorageManager
+            ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
+        return storage.prepareFromSafUri(uri)
+    }
+
+    suspend fun prepareDocumentForChat(document: DocumentEntity): Result<PreparedMediaPayload> {
+        val storage = documentStorageManager
+            ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
+        return storage.prepareDocumentForLlm(document)
+    }
+
+    suspend fun prepareMediaBytesForLlm(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String,
+    ): Result<PreparedMediaPayload> {
+        val storage = documentStorageManager
+            ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
+        return storage.prepareForLlm(bytes = bytes, fileName = fileName, mimeType = mimeType)
     }
 
     suspend fun exportToSafFolder(treeUri: Uri): Result<SafTransferSummary> {
@@ -762,6 +824,11 @@ class CompanionRepository(
         } else {
             emptyList()
         }
+        val uploadedDocuments = if (currentSettings.includeMemoryContext) {
+            database.documentDao().getAllOnce().take(10)
+        } else {
+            emptyList()
+        }
         val allJournals = if (currentSettings.includeJournalContext) {
             database.journalDao().getAllOnce()
         } else {
@@ -830,6 +897,15 @@ class CompanionRepository(
                 (pinned + matched).forEach { m ->
                     val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
                     appendLine("- ${m.title}$tagSuffix: ${m.body}")
+                }
+            }
+            if (uploadedDocuments.isNotEmpty()) {
+                appendLine()
+                appendLine("Uploaded documents in local Vault (readable with document_read):")
+                uploadedDocuments.forEach { doc ->
+                    val sizeLabel = DocumentStorageManager.formatByteSize(doc.byteSize)
+                    val noteSuffix = if (doc.notes.isNotBlank()) " — ${doc.notes.take(100)}" else ""
+                    appendLine("- [${doc.category}] ${doc.fileName} (id=${doc.id.take(8)}, $sizeLabel)$noteSuffix")
                 }
             }
             if (supermemoryHits.isNotEmpty()) {

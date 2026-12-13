@@ -1,10 +1,13 @@
 package com.example
 
+import com.example.discord.DiscordAttachment
 import com.example.discord.DiscordBridgeConfig
 import com.example.discord.DiscordBridgePolicy
 import com.example.discord.DiscordGateDecision
+import com.example.discord.DiscordGatewayClient
 import com.example.discord.DiscordIncomingMessage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -146,5 +149,52 @@ class DiscordBridgePolicyTest {
         assertEquals(1900, hardChunks[0].length)
         assertEquals(1900, hardChunks[1].length)
         assertEquals(200, hardChunks[2].length)
+    }
+
+    @Test
+    fun allowsAttachmentOnlyMessagesAndParsesTrustedDiscordAttachments() {
+        val policy = createPolicy()
+        val voice = DiscordAttachment(
+            url = "https://cdn.discordapp.com/attachments/1/2/voice-message.ogg",
+            filename = "voice-message.ogg",
+            contentType = "audio/ogg",
+            size = 18_500L,
+        )
+
+        assertTrue(
+            policy.evaluateIncoming(DiscordIncomingMessage("999000000000000009", null, ownerId, "   "))
+                is DiscordGateDecision.Ignore
+        )
+        assertEquals(
+            DiscordGateDecision.Allow(isOwner = true),
+            policy.evaluateIncoming(
+                DiscordIncomingMessage("999000000000000009", null, ownerId, "", listOf(voice))
+            ),
+        )
+
+        assertTrue(DiscordBridgePolicy.isTrustedAttachmentUrl("https://cdn.discordapp.com/attachments/1/2/a.png"))
+        assertTrue(DiscordBridgePolicy.isTrustedAttachmentUrl("https://media.discordapp.net/attachments/1/2/a.pdf"))
+        assertFalse(DiscordBridgePolicy.isTrustedAttachmentUrl("http://cdn.discordapp.com/attachments/1/2/a.png"))
+        assertFalse(DiscordBridgePolicy.isTrustedAttachmentUrl("https://evil.example.com/a.png"))
+
+        val parsed = DiscordGatewayClient.parseAttachments(
+            listOf(
+                mapOf(
+                    "url" to "https://cdn.discordapp.com/attachments/1/2/photo.png",
+                    "filename" to "photo.png",
+                    "content_type" to "image/png",
+                    "size" to 3200,
+                ),
+                mapOf(
+                    "url" to "https://evil.example.com/skip.png",
+                    "filename" to "skip.png",
+                    "content_type" to "image/png",
+                    "size" to 100,
+                ),
+            )
+        )
+        assertEquals(1, parsed.size)
+        assertEquals("photo.png", parsed.first().filename)
+        assertEquals("image/png", parsed.first().contentType)
     }
 }

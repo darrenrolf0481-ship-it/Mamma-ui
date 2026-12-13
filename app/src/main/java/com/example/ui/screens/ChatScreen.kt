@@ -47,15 +47,20 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -101,6 +106,8 @@ import com.example.R
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarReactionType
 import com.example.avatar.AvatarState
+import com.example.data.DocumentStorageManager
+import com.example.data.PreparedMediaPayload
 import com.example.data.local.ChatMessageEntity
 import com.example.security.AppSettings
 import com.example.sensors.SensorPolicy
@@ -135,10 +142,13 @@ fun ChatScreen(
     settings: AppSettings,
     retry: Boolean = false,
     sensorState: SensorRuntimeState,
+    pendingAttachments: List<PreparedMediaPayload> = emptyList(),
     isSending: Boolean,
     avatarReaction: AvatarReactionEvent = AvatarReactionEvent(),
     draft: String,
     onPromptDraftChanged: (String) -> Unit,
+    onAttachMedia: () -> Unit = {},
+    onRemovePendingAttachment: (Int) -> Unit = {},
     onLoadEarlier: () -> Unit,
     canLoadEarlier: Boolean,
     onDiscardLocation: () -> Unit,
@@ -648,16 +658,96 @@ fun ChatScreen(
             }
         }
 
+        // Pending audio, visual, and document attachments
+        if (pendingAttachments.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                pendingAttachments.forEachIndexed { index, attachment ->
+                    val attIcon = when (attachment.category) {
+                        DocumentStorageManager.CATEGORY_IMAGE -> Icons.Filled.Image
+                        DocumentStorageManager.CATEGORY_AUDIO -> Icons.Filled.AudioFile
+                        DocumentStorageManager.CATEGORY_VIDEO -> Icons.Filled.VideoFile
+                        else -> Icons.Filled.Description
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = attIcon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = attachment.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = attachment.summaryLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                enabled = !isSending,
+                                onClick = { onRemovePendingAttachment(index) },
+                                modifier = Modifier.testTag("chat_remove_attachment_$index"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Remove attachment",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Composer row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (anySensorEnabled) {
                 IconButton(enabled = !isSending, onClick = { showSensors = !showSensors }) {
                     Icon(if (showSensors) Icons.Filled.Close else Icons.Filled.Add, "Sensor tools")
                 }
+            }
+            IconButton(
+                enabled = !isSending,
+                onClick = onAttachMedia,
+                modifier = Modifier.testTag("chat_attach_media_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AttachFile,
+                    contentDescription = "Attach audio, image, video, or document",
+                    tint = if (pendingAttachments.isNotEmpty()) CyanPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             OutlinedTextField(
                 value = draft,
@@ -685,7 +775,8 @@ fun ChatScreen(
             FilledIconButton(
                 onClick = if (settings.isLlmReady) onSend else onOpenSettings,
                 enabled = (draft.isNotBlank() || sensorState.pendingCameraSnapshot != null ||
-                    sensorState.pendingLocation != null) && !isSending && sensorState.busySensor == null,
+                    sensorState.pendingLocation != null || pendingAttachments.isNotEmpty()) &&
+                    !isSending && sensorState.busySensor == null,
                 shape = RoundedCornerShape(16.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
