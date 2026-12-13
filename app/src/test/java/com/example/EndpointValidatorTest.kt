@@ -140,19 +140,19 @@ class EndpointValidatorTest {
     @Test
     fun supermemoryValidationStrictlyRequiresApiSupermemoryAiAndSafeTags() {
         assertTrue(
-            EndpointValidator.validateSupermemoryApiUrl("https://api.supermemory.ai/v3/search")
+            EndpointValidator.validateSupermemoryApiUrl("https://api.supermemory.ai/ns/darren-sage/search")
                 is UrlValidationResult.Valid
         )
         assertTrue(
-            EndpointValidator.validateSupermemoryApiUrl("https://api.supermemory.ai/v3/documents")
+            EndpointValidator.validateSupermemoryApiUrl("https://api.supermemory.ai/ns/darren-sage/document")
                 is UrlValidationResult.Valid
         )
         listOf(
-            "http://api.supermemory.ai/v3/search",
-            "https://evil.example.com/v3/search",
-            "https://api.supermemory.ai.evil.com/v3/search",
-            "http://127.0.0.1:8765/v3/search",
-            "https://user:pass@api.supermemory.ai/v3/search",
+            "http://api.supermemory.ai/ns/darren-sage/search",
+            "https://evil.example.com/ns/darren-sage/search",
+            "https://api.supermemory.ai.evil.com/ns/darren-sage/search",
+            "http://127.0.0.1:8765/ns/darren-sage/search",
+            "https://user:pass@api.supermemory.ai/ns/darren-sage/search",
         ).forEach { url ->
             assertTrue(
                 "Expected Supermemory URL invalid for $url",
@@ -160,9 +160,9 @@ class EndpointValidatorTest {
             )
         }
 
-        assertTrue(EndpointValidator.validateSupermemoryTag("adhd") is UrlValidationResult.Valid)
+        assertTrue(EndpointValidator.validateSupermemoryTag("darren-sage") is UrlValidationResult.Valid)
         assertTrue(EndpointValidator.validateSupermemoryTag("work_notes-2026.1") is UrlValidationResult.Valid)
-        listOf("", "   ", "bad tag", "../escape", "tag?q=1", "a".repeat(65)).forEach { tag ->
+        listOf("", "   ", ".", "..", "bad tag", "../escape", "tag?q=1", "a".repeat(65)).forEach { tag ->
             assertTrue(
                 "Expected Supermemory tag invalid for $tag",
                 EndpointValidator.validateSupermemoryTag(tag) is UrlValidationResult.Invalid,

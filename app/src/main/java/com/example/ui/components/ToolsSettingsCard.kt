@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -344,20 +345,28 @@ fun ToolsSettingsCard(
                 supportingText = {
                     when (supermemoryTagValidation) {
                         is UrlValidationResult.Valid -> Text(
-                            text = "Container tag: ${supermemoryTagValidation.normalizedUrl}",
+                            text = "Target: ${AppSettings.SUPERMEMORY_API_BASE_URL}/ns/${supermemoryTagValidation.normalizedUrl}/search (chunks, threshold 0.0)",
                             color = EmeraldOk,
                         )
                         is UrlValidationResult.Invalid -> Text(
                             text = supermemoryTagValidation.reason,
                             color = MaterialTheme.colorScheme.error,
                         )
-                        null -> Text("Optional namespace tag (defaults to '${AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG}').")
+                        null -> Text("Default isolated namespace: '${AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG}'.")
                     }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("tool_supermemory_tag_input"),
             )
+            if (supermemoryContainerTag.trim() != AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG) {
+                TextButton(
+                    onClick = { supermemoryContainerTag = AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG },
+                    modifier = Modifier.testTag("tool_supermemory_reset_tag_button"),
+                ) {
+                    Text("Reset namespace to ${AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG}")
+                }
+            }
 
             Button(
                 onClick = {

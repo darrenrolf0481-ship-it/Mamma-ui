@@ -638,6 +638,27 @@ class CompanionRepository(
 
         val recentJournals = allJournals.take(3)
 
+        val effectiveSupermemoryTag = currentSettings.supermemoryContainerTag
+            .trim()
+            .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
+        val supermemoryHits = if (
+            currentSettings.supermemoryEnabled &&
+            currentSettings.includeMemoryContext &&
+            currentSettings.supermemoryApiKey.isNotBlank() &&
+            EndpointValidator.validateSupermemoryTag(effectiveSupermemoryTag) is UrlValidationResult.Valid
+        ) {
+            val recallResult = supermemoryClient.searchForContext(
+                query = userPrompt,
+                apiKey = currentSettings.supermemoryApiKey,
+                containerTag = effectiveSupermemoryTag,
+                limit = 5,
+            )
+            recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = recallResult.isSuccess)
+            recallResult.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
         return buildString {
             appendLine("You are ADHD, a private, helpful personal assistant.")
             if (currentSettings.avatar.aiControlEnabled) {
@@ -650,6 +671,13 @@ class CompanionRepository(
                 (pinned + matched).forEach { m ->
                     val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
                     appendLine("- ${m.title}$tagSuffix: ${m.body}")
+                }
+            }
+            if (supermemoryHits.isNotEmpty()) {
+                appendLine()
+                appendLine("Recalled Supermemory cloud memories (namespace: $effectiveSupermemoryTag):")
+                supermemoryHits.forEach { hit ->
+                    appendLine("- ${hit.content.take(500)}")
                 }
             }
             if (recentJournals.isNotEmpty()) {

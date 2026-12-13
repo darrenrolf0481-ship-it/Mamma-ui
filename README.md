@@ -94,6 +94,26 @@ All unused template dependencies (including Firebase, Google Play Services, `pla
 
 ## Recent Changes
 
+### 2026-12-13 — Upgrade Supermemory Integration to v5 API & Isolated `darren-sage` Namespace
+- **Files changed:**
+  - `app/src/main/java/com/example/security/EncryptedSettingsManager.kt`
+  - `app/src/main/java/com/example/security/EndpointValidator.kt`
+  - `app/src/main/java/com/example/tools/SupermemoryClient.kt`
+  - `app/src/main/java/com/example/data/CompanionRepository.kt`
+  - `app/src/main/java/com/example/ui/components/ToolsSettingsCard.kt`
+  - `app/src/main/res/values/strings.xml`
+  - `app/src/test/java/com/example/EndpointValidatorTest.kt`
+  - `app/src/test/java/com/example/SupermemoryClientTest.kt` *(new)*
+  - `README.md`
+- **What changed:**
+  - Migrated `SupermemoryClient` from retired `/v3/search` & `/v3/documents` routes to Supermemory v5 namespace endpoints: `POST https://api.supermemory.ai/ns/{namespace}/search` (`searchMode = "chunks"`, `threshold = 0.0`, `rewriteQuery = false`) and `POST https://api.supermemory.ai/ns/{namespace}/document`.
+  - Updated default container tag from `"adhd"` to Mama's isolated `"darren-sage"` namespace with a one-tap Reset button in Settings and `"."`/`".."` traversal rejection in `EndpointValidator.validateSupermemoryTag`.
+  - Added fail-soft top-5 context recall (`searchForContext`, short 4 s/6 s timeout) in `CompanionRepository` when both Supermemory and `includeMemoryContext` are explicitly enabled with a user-supplied API key.
+  - Added JVM unit tests in `SupermemoryClientTest.kt` covering v5 URL building, direct + `data`-wrapped response parsing, default OFF/`darren-sage` state, and `sm_...` key redaction.
+- **Permissions added/removed:** none.
+- **Dependencies added/removed:** none.
+- **Security, network, storage, or logging changes:** Stays OFF by default, HTTPS-only `https://api.supermemory.ai`, redirects disabled, zero logging interceptors, existing `EncryptedSharedPreferences` key + `SUPERMEMORY_CALL` closed diagnostic code.
+
 ### 2026-12-12 — Portrait atelier options (cosmetic only)
 - **Files changed (cosmetic only):**
   - `app/src/main/java/com/example/avatar/AvatarState.kt`

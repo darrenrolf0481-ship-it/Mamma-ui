@@ -6,6 +6,7 @@ import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -13,52 +14,37 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
 internal data class SupermemorySearchRequest(
-    val q: String,
-    val containerTags: List<String>,
-    val limit: Int,
+    val query: String,
+    val searchMode: String = "chunks",
+    val limit: Int = 5,
+    val threshold: Double = 0.0,
+    val rewriteQuery: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)
 internal data class SupermemoryAddRequest(
     val content: String,
-    val containerTags: List<String>,
+    val metadata: Map<String, String> = emptyMap(),
 )
 
-@JsonClass(generateAdapter = true)
-internal data class SupermemoryChunk(
-    val content: String? = null,
-)
-
-@JsonClass(generateAdapter = true)
-internal data class SupermemorySearchHit(
-    val documentId: String? = null,
-    val title: String? = null,
-    val content: String? = null,
-    val chunks: List<SupermemoryChunk>? = null,
+data class SupermemoryHit(
+    val content: String,
     val score: Double? = null,
 )
 
-@JsonClass(generateAdapter = true)
-internal data class SupermemorySearchResponse(
-    val results: List<SupermemorySearchHit>? = null,
-    val error: String? = null,
-    val message: String? = null,
-)
-
-@JsonClass(generateAdapter = true)
-internal data class SupermemoryAddResponse(
-    val id: String? = null,
-    val status: String? = null,
-    val error: String? = null,
-    val message: String? = null,
-)
-
 /**
- * Minimal OkHttp client for optional Supermemory REST API (`https://api.supermemory.ai`).
+ * Minimal OkHttp client for optional Supermemory v5 REST API
+ * (`https://api.supermemory.ai/ns/{namespace}/search` and `/ns/{namespace}/document`).
+ *
+ * Pre-configured for Mama's isolated `darren-sage` container (`searchMode = "chunks"`,
+ * `threshold = 0.0`, `rewriteQuery = false`).
+ *
  * Strictly OFF by default, zero logging interceptors, no redirects, and strict host validation.
  * Local Room memories and journals are never synced automatically.
  */
@@ -66,18 +52,28 @@ class SupermemoryClient(
     private val baseUrl: String = AppSettings.SUPERMEMORY_API_BASE_URL,
 ) {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    // Shorter timeout client for fail-soft chat-turn recall so offline/errors never hang chat.
+    private val contextRecallClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(4, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
     private val moshi = Moshi.Builder().build()
     private val searchRequestAdapter = moshi.adapter(SupermemorySearchRequest::class.java)
-    private val searchResponseAdapter = moshi.adapter(SupermemorySearchResponse::class.java)
     private val addRequestAdapter = moshi.adapter(SupermemoryAddRequest::class.java)
-    private val addResponseAdapter = moshi.adapter(SupermemoryAddResponse::class.java)
+    private val mapAdapter = moshi.adapter<Map<String, Any?>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun searchMemories(
@@ -85,7 +81,44 @@ class SupermemoryClient(
         apiKey: String,
         containerTag: String = AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG,
         limit: Int = DEFAULT_LIMIT,
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = searchHits(
+        query = query,
+        apiKey = apiKey,
+        containerTag = containerTag,
+        limit = limit,
+        httpClient = client,
+    ).map { hits ->
+        val effectiveTag = containerTag.trim().ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
+        if (hits.isEmpty()) {
+            "No Supermemory results found in namespace '$effectiveTag'."
+        } else {
+            hits.take(MAX_LIMIT).mapIndexed { idx, hit ->
+                val scorePart = hit.score?.let { " (${String.format(Locale.US, "%.2f", it)})" } ?: ""
+                "[${idx + 1}]$scorePart ${hit.content.take(800)}"
+            }.joinToString("\n").take(MAX_RESULT_CHARS)
+        }
+    }
+
+    suspend fun searchForContext(
+        query: String,
+        apiKey: String,
+        containerTag: String = AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG,
+        limit: Int = DEFAULT_LIMIT,
+    ): Result<List<SupermemoryHit>> = searchHits(
+        query = query,
+        apiKey = apiKey,
+        containerTag = containerTag,
+        limit = limit,
+        httpClient = contextRecallClient,
+    )
+
+    private suspend fun searchHits(
+        query: String,
+        apiKey: String,
+        containerTag: String,
+        limit: Int,
+        httpClient: OkHttpClient,
+    ): Result<List<SupermemoryHit>> = withContext(Dispatchers.IO) {
         val trimmedQuery = query.trim()
         if (trimmedQuery.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Supermemory query cannot be empty."))
@@ -95,7 +128,7 @@ class SupermemoryClient(
             return@withContext Result.failure(IllegalStateException("Supermemory API key is not configured."))
         }
         val normalizedTag = resolveTag(containerTag).getOrElse { return@withContext Result.failure(it) }
-        val url = "${baseUrl.trimEnd('/')}/v3/search"
+        val url = buildSearchUrl(baseUrl = baseUrl, namespace = normalizedTag)
         val validation = EndpointValidator.validateSupermemoryApiUrl(url)
         if (validation !is UrlValidationResult.Valid) {
             return@withContext Result.failure(
@@ -105,9 +138,11 @@ class SupermemoryClient(
 
         val payload = searchRequestAdapter.toJson(
             SupermemorySearchRequest(
-                q = trimmedQuery.take(MAX_QUERY_CHARS),
-                containerTags = listOf(normalizedTag),
+                query = trimmedQuery.take(MAX_QUERY_CHARS),
+                searchMode = "chunks",
                 limit = limit.coerceIn(1, MAX_LIMIT),
+                threshold = 0.0,
+                rewriteQuery = false,
             )
         )
 
@@ -120,50 +155,15 @@ class SupermemoryClient(
             .build()
 
         try {
-            client.newCall(request).execute().use { response ->
+            httpClient.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val parsedErr = try {
-                        val parsed = searchResponseAdapter.fromJson(rawBody)
-                        parsed?.error ?: parsed?.message
-                    } catch (_: Exception) {
-                        null
-                    }
-                    val safeDetail = parsedErr
+                    val safeDetail = extractErrorDetail(rawBody)
                         ?.let { DiagnosticRedactor.redactSecrets(it).take(140) }
                         ?: "HTTP ${response.code}"
                     return@withContext Result.failure(IOException("Supermemory error: $safeDetail"))
                 }
-
-                val parsed = try {
-                    searchResponseAdapter.fromJson(rawBody)
-                } catch (_: Exception) {
-                    null
-                }
-                val hits = parsed?.results.orEmpty()
-                if (hits.isEmpty()) {
-                    return@withContext Result.success("No Supermemory results found in tag '$normalizedTag'.")
-                }
-
-                val formatted = buildString {
-                    hits.take(MAX_LIMIT).forEachIndexed { idx, hit ->
-                        val title = hit.title?.trim().orEmpty()
-                        val chunkText = hit.chunks
-                            .orEmpty()
-                            .mapNotNull { it.content?.trim()?.takeIf { c -> c.isNotEmpty() } }
-                            .joinToString(" ")
-                        val body = hit.content?.trim().orEmpty().ifEmpty { chunkText }
-                        if (body.isNotEmpty() || title.isNotEmpty()) {
-                            append("[${idx + 1}] ")
-                            if (title.isNotEmpty()) {
-                                append("$title: ")
-                            }
-                            appendLine(body.take(800))
-                        }
-                    }
-                }.trim().take(MAX_RESULT_CHARS)
-
-                Result.success(formatted.ifEmpty { "No Supermemory text matches found." })
+                Result.success(parseSearchResults(rawBody))
             }
         } catch (_: IOException) {
             Result.failure(IOException("Supermemory search failed. Check network connection."))
@@ -186,7 +186,7 @@ class SupermemoryClient(
             return@withContext Result.failure(IllegalStateException("Supermemory API key is not configured."))
         }
         val normalizedTag = resolveTag(containerTag).getOrElse { return@withContext Result.failure(it) }
-        val url = "${baseUrl.trimEnd('/')}/v3/documents"
+        val url = buildDocumentUrl(baseUrl = baseUrl, namespace = normalizedTag)
         val validation = EndpointValidator.validateSupermemoryApiUrl(url)
         if (validation !is UrlValidationResult.Valid) {
             return@withContext Result.failure(
@@ -197,7 +197,7 @@ class SupermemoryClient(
         val payload = addRequestAdapter.toJson(
             SupermemoryAddRequest(
                 content = trimmedContent.take(MAX_CONTENT_CHARS),
-                containerTags = listOf(normalizedTag),
+                metadata = mapOf("source" to "mama-apk"),
             )
         )
 
@@ -213,28 +213,16 @@ class SupermemoryClient(
             client.newCall(request).execute().use { response ->
                 val rawBody = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val parsedErr = try {
-                        val parsed = addResponseAdapter.fromJson(rawBody)
-                        parsed?.error ?: parsed?.message
-                    } catch (_: Exception) {
-                        null
-                    }
-                    val safeDetail = parsedErr
+                    val safeDetail = extractErrorDetail(rawBody)
                         ?.let { DiagnosticRedactor.redactSecrets(it).take(140) }
                         ?: "HTTP ${response.code}"
                     return@withContext Result.failure(IOException("Supermemory error: $safeDetail"))
                 }
-
-                val parsed = try {
-                    addResponseAdapter.fromJson(rawBody)
-                } catch (_: Exception) {
-                    null
-                }
-                val docId = parsed?.id?.trim().orEmpty()
-                val summary = if (docId.isNotEmpty()) {
-                    "Saved to Supermemory tag '$normalizedTag' (id: $docId)."
+                val docId = extractDocumentId(rawBody)
+                val summary = if (!docId.isNullOrBlank()) {
+                    "Saved to Supermemory namespace '$normalizedTag' (id: $docId)."
                 } else {
-                    "Saved to Supermemory tag '$normalizedTag'."
+                    "Saved to Supermemory namespace '$normalizedTag'."
                 }
                 Result.success(summary)
             }
@@ -253,11 +241,83 @@ class SupermemoryClient(
         }
     }
 
+    private fun extractErrorDetail(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        return try {
+            val root = mapAdapter.fromJson(rawBody) ?: return null
+            (root["message"] as? String)
+                ?: (root["error"] as? String)
+                ?: ((root["error"] as? Map<*, *>)?.get("message") as? String)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractDocumentId(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        return try {
+            val root = mapAdapter.fromJson(rawBody) ?: return null
+            val data = (root["data"] as? Map<*, *>) ?: root
+            (data["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     companion object {
         private const val DEFAULT_LIMIT = 5
         private const val MAX_LIMIT = 10
         private const val MAX_QUERY_CHARS = 1000
-        private const val MAX_CONTENT_CHARS = 8000
+        private const val MAX_CONTENT_CHARS = 7500
         private const val MAX_RESULT_CHARS = 8000
+
+        private val sharedMoshi = Moshi.Builder().build()
+        private val sharedMapAdapter = sharedMoshi.adapter<Map<String, Any?>>(
+            Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+        )
+
+        fun buildSearchUrl(
+            baseUrl: String = AppSettings.SUPERMEMORY_API_BASE_URL,
+            namespace: String,
+        ): String {
+            val encodedNs = URLEncoder.encode(namespace.trim(), "UTF-8").replace("+", "%20")
+            return "${baseUrl.trimEnd('/')}/ns/$encodedNs/search"
+        }
+
+        fun buildDocumentUrl(
+            baseUrl: String = AppSettings.SUPERMEMORY_API_BASE_URL,
+            namespace: String,
+        ): String {
+            val encodedNs = URLEncoder.encode(namespace.trim(), "UTF-8").replace("+", "%20")
+            return "${baseUrl.trimEnd('/')}/ns/$encodedNs/document"
+        }
+
+        /**
+         * Parses Supermemory v5 search responses whether wrapped in `{"data":{"results":[...]}}`
+         * or returned directly as `{"results":[...]}`.
+         */
+        fun parseSearchResults(rawJson: String): List<SupermemoryHit> {
+            if (rawJson.isBlank()) return emptyList()
+            val root = try {
+                sharedMapAdapter.fromJson(rawJson)
+            } catch (_: Exception) {
+                null
+            } ?: return emptyList()
+
+            @Suppress("UNCHECKED_CAST")
+            val body = (root["data"] as? Map<String, Any?>) ?: root
+            val results = body["results"] as? List<*> ?: return emptyList()
+
+            return results.mapNotNull { item ->
+                val map = item as? Map<*, *> ?: return@mapNotNull null
+                val text = (map["chunk"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: (map["memory"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: (map["content"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                val score = (map["similarity"] as? Number)?.toDouble()
+                    ?: (map["score"] as? Number)?.toDouble()
+                SupermemoryHit(content = text, score = score)
+            }
+        }
     }
 }

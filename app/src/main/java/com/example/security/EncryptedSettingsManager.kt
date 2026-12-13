@@ -74,7 +74,7 @@ data class AppSettings(
         const val DEFAULT_PERPLEXITY_MODEL = "sonar"
         const val GITHUB_API_BASE_URL = "https://api.github.com"
         const val SUPERMEMORY_API_BASE_URL = "https://api.supermemory.ai"
-        const val DEFAULT_SUPERMEMORY_CONTAINER_TAG = "adhd"
+        const val DEFAULT_SUPERMEMORY_CONTAINER_TAG = "darren-sage"
         const val DISCORD_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
         const val DISCORD_API_BASE_URL = "https://discord.com/api/v10"
         const val DEFAULT_MAX_CONTEXT_MEMORIES = 8

@@ -162,7 +162,7 @@ object EndpointValidator {
         if (trimmed.isEmpty()) {
             return UrlValidationResult.Invalid("Supermemory container tag cannot be empty.")
         }
-        if (!SUPERMEMORY_TAG_REGEX.matches(trimmed)) {
+        if (trimmed == "." || trimmed == ".." || !SUPERMEMORY_TAG_REGEX.matches(trimmed)) {
             return UrlValidationResult.Invalid(
                 "Supermemory tag must be 1–64 letters, digits, '.', '_', or '-'."
             )

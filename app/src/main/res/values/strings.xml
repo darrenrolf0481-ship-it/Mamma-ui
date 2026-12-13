@@ -96,8 +96,8 @@
     <string name="tool_mcp_desc">HTTP JSON-RPC tools/list &amp; tools/call over HTTPS or 127.0.0.1 only (no stdio).</string>
     <string name="tool_mcp_url_label">MCP Server URL (HTTPS or 127.0.0.1)</string>
     <string name="tool_mcp_token_label">MCP Bearer Token (Optional, Encrypted Keystore)</string>
-    <string name="tool_supermemory_title">Supermemory API</string>
-    <string name="tool_supermemory_desc">Optional cloud memory tools (supermemory_search &amp; supermemory_add) via https://api.supermemory.ai. Local Room vault is never auto-synced.</string>
+    <string name="tool_supermemory_title">Supermemory v5 (Cloud Vault)</string>
+    <string name="tool_supermemory_desc">OFF by default. When enabled with your own key, recalls and saves memories in isolated namespace darren-sage via https://api.supermemory.ai/ns/darren-sage. Local Room vault is never auto-synced.</string>
     <string name="tool_supermemory_key_label">Supermemory API Key (Encrypted Keystore)</string>
     <string name="tool_supermemory_tag_label">Supermemory Container Tag / Namespace</string>
     <string name="tools_save_button">Save Tool Settings</string>
