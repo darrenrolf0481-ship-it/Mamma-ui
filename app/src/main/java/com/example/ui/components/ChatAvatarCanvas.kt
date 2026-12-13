@@ -178,7 +178,7 @@ fun CompanionAvatar(
         if (highDetail) {
             clipPath(clipCircle) {
                 for (i in 0 until 7) {
-                    val angleRad = Math.toRadians((i * 51.4 + orbitAngle * 0.12).toDouble())
+                    val angleRad = Math.toRadians(i * 51.4 + orbitAngle * 0.12)
                     val dist = backdropRadius * (0.48f + (i % 3) * 0.14f)
                     val mx = cx + (cos(angleRad) * dist).toFloat()
                     val my = cy + (sin(angleRad) * dist * 0.85f).toFloat()

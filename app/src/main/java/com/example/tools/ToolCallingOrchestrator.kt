@@ -321,11 +321,12 @@ class ToolCallingOrchestrator(
             val acceptedCalls = turn.toolCalls.take(MAX_CALLS_PER_ROUND)
             val droppedCalls = turn.toolCalls.drop(MAX_CALLS_PER_ROUND)
 
-            // Record assistant tool_calls turn before appending tool responses
+            // Record all tool_calls on the assistant turn so every role="tool" response below
+            // (both executed calls and over-limit skipped stubs) has a matching tool_call_id.
             workingMessages += OpenAiChatMessage(
                 role = "assistant",
                 content = turn.content,
-                toolCalls = acceptedCalls,
+                toolCalls = turn.toolCalls,
             )
 
             for (call in acceptedCalls) {
@@ -348,7 +349,7 @@ class ToolCallingOrchestrator(
                     role = "tool",
                     toolCallId = call.id,
                     name = call.function.name,
-                    content = "Error: Tool call skipped — at most $MAX_CALLS_PER_ROUND calls per round are allowed. Re-issue it in the next round if still needed.",
+                    content = "Error: Tool call skipped — per-round limit of $MAX_CALLS_PER_ROUND calls exceeded. Re-issue it in the next round if still needed.",
                 )
             }
         }

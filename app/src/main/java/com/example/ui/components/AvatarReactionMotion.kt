@@ -104,7 +104,7 @@ fun rememberAvatarMotionFrame(
 
     // Blend sustained LISTENING or THINKING posture underneath/alongside any one-shot burst
     if (!activeBurst && thinkingBlend > 0.01f) {
-        val rad = Math.toRadians((orbitAngle * 2.0).toDouble())
+        val rad = Math.toRadians(orbitAngle * 2.0)
         val wave = sin(rad).toFloat()
         val lipPulse = (sin(rad * 2.5) * 0.5 + 0.5).toFloat()
         return AvatarMotionFrame(
@@ -124,7 +124,7 @@ fun rememberAvatarMotionFrame(
     }
 
     if (!activeBurst && listeningBlend > 0.01f) {
-        val subtleSweep = sin(Math.toRadians((orbitAngle * 1.4).toDouble())).toFloat()
+        val subtleSweep = sin(Math.toRadians(orbitAngle * 1.4)).toFloat()
         return AvatarMotionFrame(
             bodyBounceY = -0.010f * pulse * listeningBlend,
             bodyTiltDeg = -2.2f * listeningBlend,

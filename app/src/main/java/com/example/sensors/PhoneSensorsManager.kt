@@ -354,7 +354,7 @@ class PhoneSensorsManager(private val context: Context) {
                         }
                     }
                     cont.invokeOnCancellation {
-                        tts?.stop()
+                        tts.stop()
                     }
                 }
             } ?: false
