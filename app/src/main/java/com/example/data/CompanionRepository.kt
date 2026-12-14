@@ -783,6 +783,14 @@ class CompanionRepository(
         override suspend fun perplexitySearch(query: String, apiKey: String, model: String): Result<String> =
             perplexityClient.search(query = query, apiKey = apiKey, model = model)
 
+        override suspend fun webSearch(query: String, settings: AppSettings): Result<String> =
+            perplexityClient.search(
+                query = query,
+                provider = settings.webSearchProvider,
+                apiKey = settings.resolveWebSearchApiKey(),
+                model = settings.perplexityModel,
+            )
+
         override suspend fun githubListFiles(
             ownerRepo: String,
             path: String,

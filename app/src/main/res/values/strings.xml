@@ -84,10 +84,13 @@
     <!-- Tools & Integrations (v4, all OFF by default) -->
     <string name="tools_section_title">Tools &amp; Integrations</string>
     <string name="tools_section_subtitle">Choose which external services the assistant can use. Enabled tools can receive data from the conversation.</string>
-    <string name="tool_perplexity_title">Perplexity Web Search</string>
-    <string name="tool_perplexity_desc">Enables web_search via Perplexity Agent API https://api.perplexity.ai/v1/responses (effort: fast, low, medium, high — legacy sonar names auto-mapped).</string>
+    <string name="tool_perplexity_title">Web Search</string>
+    <string name="tool_perplexity_desc">Enables web_search via Free Web (DuckDuckGo + URL fetch), OpenRouter (perplexity/sonar), Perplexity Search API (/search), or Perplexity Agent API (/v1/responses).</string>
+    <string name="tool_web_search_provider_label">Web Search Provider</string>
     <string name="tool_perplexity_key_label">Perplexity API Key (Encrypted Keystore)</string>
+    <string name="tool_openrouter_key_optional_label">OpenRouter Key Override (Optional)</string>
     <string name="tool_perplexity_model_label">Perplexity Effort or Model (e.g. fast, low, medium)</string>
+    <string name="tool_openrouter_model_label">OpenRouter Search Model (default: perplexity/sonar)</string>
     <string name="tool_github_title">GitHub Read-Only</string>
     <string name="tool_github_desc">Enables github_list_files &amp; github_get_file against https://api.github.com only. Never uploads memories or journals.</string>
     <string name="tool_github_pat_label">GitHub PAT (Optional, Encrypted Keystore)</string>

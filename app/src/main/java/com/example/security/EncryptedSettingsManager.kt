@@ -20,6 +20,45 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.IOException
 import java.security.GeneralSecurityException
 
+enum class WebSearchProvider(
+    val wireName: String,
+    val displayLabel: String,
+    val shortLabel: String,
+    val requiresPerplexityKey: Boolean,
+) {
+    FREE_WEB(
+        wireName = "free_web",
+        displayLabel = "Free Web (DuckDuckGo + URL Fetch)",
+        shortLabel = "Free Web",
+        requiresPerplexityKey = false,
+    ),
+    OPENROUTER_SONAR(
+        wireName = "openrouter_sonar",
+        displayLabel = "OpenRouter (perplexity/sonar)",
+        shortLabel = "OpenRouter",
+        requiresPerplexityKey = false,
+    ),
+    PERPLEXITY_SEARCH(
+        wireName = "perplexity_search",
+        displayLabel = "Perplexity Search API (/search)",
+        shortLabel = "Pplx /search",
+        requiresPerplexityKey = true,
+    ),
+    PERPLEXITY_AGENT(
+        wireName = "perplexity_agent",
+        displayLabel = "Perplexity Agent API (/v1/responses)",
+        shortLabel = "Pplx Agent",
+        requiresPerplexityKey = true,
+    );
+
+    companion object {
+        fun fromWireOrDefault(raw: String?): WebSearchProvider {
+            val cleaned = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.wireName == cleaned } ?: FREE_WEB
+        }
+    }
+}
+
 data class AppSettings(
     val llmEndpointUrl: String = DEFAULT_LLM_ENDPOINT,
     val llmModelId: String = DEFAULT_LLM_MODEL,
@@ -38,6 +77,7 @@ data class AppSettings(
     val piperTtsLengthScalePct: Int = DEFAULT_PIPER_LENGTH_SCALE_PCT,
     val piperTtsFallbackToDevice: Boolean = true,
     val perplexityEnabled: Boolean = false,
+    val webSearchProvider: WebSearchProvider = DEFAULT_WEB_SEARCH_PROVIDER,
     val perplexityApiKey: String = "",
     val perplexityModel: String = DEFAULT_PERPLEXITY_MODEL,
     val githubEnabled: Boolean = false,
@@ -63,6 +103,31 @@ data class AppSettings(
             llmModelId.isNotBlank() &&
             llmApiKey.isNotBlank()
 
+    fun resolveWebSearchApiKey(): String = when (webSearchProvider) {
+        WebSearchProvider.FREE_WEB -> ""
+        WebSearchProvider.OPENROUTER_SONAR -> {
+            val searchKey = perplexityApiKey.trim()
+            val chatKey = llmApiKey.trim()
+            when {
+                searchKey.startsWith("sk-or-") -> searchKey
+                chatKey.isNotBlank() -> chatKey
+                else -> searchKey
+            }
+        }
+        WebSearchProvider.PERPLEXITY_SEARCH,
+        WebSearchProvider.PERPLEXITY_AGENT,
+        -> perplexityApiKey.trim()
+    }
+
+    val isWebSearchReady: Boolean
+        get() = perplexityEnabled && when (webSearchProvider) {
+            WebSearchProvider.FREE_WEB -> true
+            WebSearchProvider.OPENROUTER_SONAR -> resolveWebSearchApiKey().isNotBlank()
+            WebSearchProvider.PERPLEXITY_SEARCH,
+            WebSearchProvider.PERPLEXITY_AGENT,
+            -> perplexityApiKey.isNotBlank()
+        }
+
     val hasAnyStoredSecret: Boolean
         get() = llmApiKey.isNotBlank() ||
             perplexityApiKey.isNotBlank() ||
@@ -76,7 +141,11 @@ data class AppSettings(
         const val DEFAULT_LLM_MODEL = ModelFallbackRouter.DEFAULT_PRIMARY_MODEL
         val DEFAULT_LLM_FALLBACK_MODELS: String = ModelFallbackRouter.DEFAULT_FALLBACK_MODELS_TEXT
         const val DEFAULT_PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/v1/responses"
+        const val PERPLEXITY_SEARCH_ENDPOINT = "https://api.perplexity.ai/search"
+        const val OPENROUTER_CHAT_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+        const val DEFAULT_OPENROUTER_SEARCH_MODEL = "perplexity/sonar"
         const val DEFAULT_PERPLEXITY_MODEL = "fast"
+        val DEFAULT_WEB_SEARCH_PROVIDER = WebSearchProvider.FREE_WEB
         const val GITHUB_API_BASE_URL = "https://api.github.com"
         const val SUPERMEMORY_API_BASE_URL = "https://api.supermemory.ai"
         const val DEFAULT_SUPERMEMORY_CONTAINER_TAG = "darren-sage"
@@ -204,6 +273,7 @@ class EncryptedSettingsManager(
             )
             putBoolean(KEY_PIPER_TTS_FALLBACK_DEVICE, updated.piperTtsFallbackToDevice)
             putBoolean(KEY_PERPLEXITY_ENABLED, updated.perplexityEnabled)
+            putString(KEY_WEB_SEARCH_PROVIDER, updated.webSearchProvider.wireName)
             putString(KEY_PERPLEXITY_API_KEY, updated.perplexityApiKey.trim())
             putString(
                 KEY_PERPLEXITY_MODEL,
@@ -304,6 +374,9 @@ class EncryptedSettingsManager(
         ),
         piperTtsFallbackToDevice = backend.getBoolean(KEY_PIPER_TTS_FALLBACK_DEVICE, true),
         perplexityEnabled = backend.getBoolean(KEY_PERPLEXITY_ENABLED, false),
+        webSearchProvider = WebSearchProvider.fromWireOrDefault(
+            backend.getString(KEY_WEB_SEARCH_PROVIDER, AppSettings.DEFAULT_WEB_SEARCH_PROVIDER.wireName)
+        ),
         perplexityApiKey = backend.getString(KEY_PERPLEXITY_API_KEY, ""),
         perplexityModel = backend.getString(KEY_PERPLEXITY_MODEL, AppSettings.DEFAULT_PERPLEXITY_MODEL)
             .ifBlank { AppSettings.DEFAULT_PERPLEXITY_MODEL },
@@ -379,6 +452,7 @@ class EncryptedSettingsManager(
         private const val KEY_PIPER_TTS_LENGTH_SCALE_PCT = "piper_tts_length_scale_pct"
         private const val KEY_PIPER_TTS_FALLBACK_DEVICE = "piper_tts_fallback_device"
         private const val KEY_PERPLEXITY_ENABLED = "perplexity_enabled"
+        private const val KEY_WEB_SEARCH_PROVIDER = "web_search_provider"
         private const val KEY_PERPLEXITY_API_KEY = "perplexity_api_key"
         private const val KEY_PERPLEXITY_MODEL = "perplexity_model"
         private const val KEY_GITHUB_ENABLED = "github_enabled"

@@ -78,6 +78,63 @@ object EndpointValidator {
     }
 
     /**
+     * Validates OpenRouter API URL. Strictly requires https://openrouter.ai.
+     */
+    fun validateOpenRouterEndpoint(rawUrl: String): UrlValidationResult {
+        val base = validateLlmEndpoint(rawUrl)
+        if (base !is UrlValidationResult.Valid) return base
+        val uri = URI(base.normalizedUrl)
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()
+        if (scheme != "https" || host != "openrouter.ai") {
+            return UrlValidationResult.Invalid("OpenRouter endpoint must use https://openrouter.ai only.")
+        }
+        return base
+    }
+
+    /**
+     * Validates a public web URL for direct read-only HTTPS page fetching (Free Web provider).
+     * Strictly enforces https:// and rejects loopback, private RFC1918, link-local, and local domains.
+     */
+    fun validatePublicWebUrl(rawUrl: String): UrlValidationResult {
+        val base = validateLlmEndpoint(rawUrl)
+        if (base !is UrlValidationResult.Valid) return base
+        val uri = URI(base.normalizedUrl)
+        val scheme = uri.scheme?.lowercase()
+        val host = uri.host?.lowercase()?.trimEnd('.')
+            ?: return UrlValidationResult.Invalid("URL must include a valid host.")
+        if (scheme != "https") {
+            return UrlValidationResult.Invalid("Public web fetch requires https://.")
+        }
+        if (isPrivateOrLocalHost(host)) {
+            return UrlValidationResult.Invalid("Private or local addresses are not allowed for web fetch.")
+        }
+        return base
+    }
+
+    internal fun isPrivateOrLocalHost(rawHost: String): Boolean {
+        val host = rawHost.lowercase().trim().removePrefix("[").removeSuffix("]").trimEnd('.')
+        if (host.isEmpty()) return true
+        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+            return true
+        }
+        if (host == "::1" || host == "::" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+            return true
+        }
+        val ipv4Parts = host.split('.')
+        if (ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull() in 0..255 }) {
+            val a = ipv4Parts[0].toInt()
+            val b = ipv4Parts[1].toInt()
+            if (a == 0 || a == 10 || a == 127) return true
+            if (a == 169 && b == 254) return true
+            if (a == 172 && b in 16..31) return true
+            if (a == 192 && b == 168) return true
+            if (a == 100 && b in 64..127) return true
+        }
+        return false
+    }
+
+    /**
      * Validates GitHub REST API URL. Strictly requires https://api.github.com.
      */
     fun validateGitHubApiUrl(rawUrl: String): UrlValidationResult {

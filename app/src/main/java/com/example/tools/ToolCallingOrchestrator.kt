@@ -37,6 +37,12 @@ interface ToolExecutionEnvironment {
 
     // Switch-gated external HTTPS/loopback tools
     suspend fun perplexitySearch(query: String, apiKey: String, model: String): Result<String>
+    suspend fun webSearch(query: String, settings: AppSettings): Result<String> =
+        perplexitySearch(
+            query = query,
+            apiKey = settings.resolveWebSearchApiKey(),
+            model = settings.perplexityModel,
+        )
     suspend fun githubListFiles(ownerRepo: String, path: String, ref: String?, pat: String): Result<String>
     suspend fun githubGetFile(ownerRepo: String, path: String, ref: String?, pat: String): Result<String>
     suspend fun mcpListTools(serverUrl: String, bearerToken: String): Result<List<McpDiscoveredTool>>
@@ -185,12 +191,12 @@ class ToolCallingOrchestrator(
         }
 
         // 3. Switch-gated HTTPS tools
-        if (settings.perplexityEnabled && settings.perplexityApiKey.isNotBlank()) {
+        if (settings.isWebSearchReady) {
             definitions += functionTool(
                 name = TOOL_WEB_SEARCH,
-                description = "Search the live web or look up a specific URL/web page using Perplexity and return grounded answers with citations.",
+                description = "Search the live web or fetch a specific public HTTPS URL using ${settings.webSearchProvider.displayLabel} and return grounded results with citations.",
                 properties = mapOf(
-                    "query" to prop("string", "Web search query or URL/page topic to look up."),
+                    "query" to prop("string", "Web search query or public HTTPS URL/page topic to look up."),
                 ),
                 required = listOf("query"),
             )
@@ -540,16 +546,15 @@ class ToolCallingOrchestrator(
             }
 
             TOOL_WEB_SEARCH -> {
-                if (!settings.perplexityEnabled || settings.perplexityApiKey.isBlank()) {
+                if (!settings.isWebSearchReady) {
                     env.recordDiagnostic(DiagnosticAction.PERPLEXITY_SEARCH, ok = false)
                     env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
                     return disabledToolError(name)
                 }
                 val query = args.stringArg("query").orEmpty()
-                val res = env.perplexitySearch(
+                val res = env.webSearch(
                     query = query,
-                    apiKey = settings.perplexityApiKey,
-                    model = settings.perplexityModel,
+                    settings = settings,
                 )
                 env.recordDiagnostic(DiagnosticAction.PERPLEXITY_SEARCH, ok = res.isSuccess)
                 env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)

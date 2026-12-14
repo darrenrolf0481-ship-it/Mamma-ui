@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +41,7 @@ import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor
 import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
+import com.example.security.WebSearchProvider
 import com.example.ui.theme.EmeraldOk
 
 /**
@@ -54,6 +56,8 @@ fun ToolsSettingsCard(
 ) {
     val drafts = androidx.lifecycle.viewmodel.compose.viewModel<com.example.ui.SettingsDrafts>()
     var perplexityEnabled by drafts.field("perplexityEnabled", settings.perplexityEnabled)
+    var webSearchProviderWire by drafts.field("webSearchProvider", settings.webSearchProvider.wireName)
+    val webSearchProvider = WebSearchProvider.fromWireOrDefault(webSearchProviderWire)
     var perplexityApiKey by drafts.field("perplexityApiKey", settings.perplexityApiKey)
     var perplexityModel by drafts.field("perplexityModel", settings.perplexityModel)
     var showPerplexityKey by rememberSaveable { mutableStateOf(false) }
@@ -90,7 +94,7 @@ fun ToolsSettingsCard(
 
     val persistedActiveTools = remember(settings) {
         buildList {
-            if (settings.perplexityEnabled && settings.perplexityApiKey.isNotBlank()) add("web_search")
+            if (settings.isWebSearchReady) add("web_search")
             if (settings.githubEnabled) {
                 add("github_list_files")
                 add("github_get_file")
@@ -107,6 +111,7 @@ fun ToolsSettingsCard(
         }
     }
     val hasUnsavedToolChanges = perplexityEnabled != settings.perplexityEnabled ||
+        webSearchProvider != settings.webSearchProvider ||
         perplexityApiKey.trim() != settings.perplexityApiKey ||
         perplexityModel.trim().ifEmpty { AppSettings.DEFAULT_PERPLEXITY_MODEL } != settings.perplexityModel ||
         githubEnabled != settings.githubEnabled ||
@@ -195,7 +200,7 @@ fun ToolsSettingsCard(
                 }
             }
 
-            // 1. Perplexity Web Search (OFF by default)
+            // 1. Web Search (OFF by default — supports Free Web, OpenRouter Sonar, Perplexity /search & Agent)
             ToolToggleRow(
                 title = stringResource(R.string.tool_perplexity_title),
                 subtitle = stringResource(R.string.tool_perplexity_desc),
@@ -206,6 +211,7 @@ fun ToolsSettingsCard(
                     onSaveSettings(
                         settings.copy(
                             perplexityEnabled = enabled,
+                            webSearchProvider = webSearchProvider,
                             perplexityApiKey = perplexityApiKey.trim(),
                             perplexityModel = perplexityModel.trim().ifEmpty { AppSettings.DEFAULT_PERPLEXITY_MODEL },
                         )
@@ -213,60 +219,173 @@ fun ToolsSettingsCard(
                 },
             )
             Text(
+                text = stringResource(R.string.tool_web_search_provider_label),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val providerRows = WebSearchProvider.entries.chunked(2)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                providerRows.forEach { rowProviders ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowProviders.forEach { option ->
+                            FilterChip(
+                                selected = webSearchProvider == option,
+                                onClick = {
+                                    webSearchProviderWire = option.wireName
+                                    onSaveSettings(
+                                        settings.copy(
+                                            perplexityEnabled = perplexityEnabled,
+                                            webSearchProvider = option,
+                                            perplexityApiKey = perplexityApiKey.trim(),
+                                            perplexityModel = perplexityModel.trim()
+                                                .ifEmpty { AppSettings.DEFAULT_PERPLEXITY_MODEL },
+                                        )
+                                    )
+                                },
+                                label = { Text(option.shortLabel, maxLines = 1) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("tool_web_provider_${option.wireName}"),
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = when (webSearchProvider) {
+                    WebSearchProvider.FREE_WEB ->
+                        "No API key required — directly fetches public HTTPS links and searches DuckDuckGo."
+                    WebSearchProvider.OPENROUTER_SONAR ->
+                        "Routes web_search via OpenRouter (perplexity/sonar) using your saved LLM API key."
+                    WebSearchProvider.PERPLEXITY_SEARCH ->
+                        "Calls https://api.perplexity.ai/search (raw snippets; no Agent API paid-credit gate)."
+                    WebSearchProvider.PERPLEXITY_AGENT ->
+                        "Calls https://api.perplexity.ai/v1/responses (requires paid Perplexity API credits)."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
                 text = when {
-                    settings.perplexityEnabled && settings.perplexityApiKey.isNotBlank() ->
-                        "Live in chat: web_search active (${settings.perplexityModel})"
-                    settings.perplexityEnabled && settings.perplexityApiKey.isBlank() ->
-                        "Switch is ON, but no Perplexity API key is saved — web_search is NOT injected yet."
+                    settings.isWebSearchReady -> {
+                        val detail = when (settings.webSearchProvider) {
+                            WebSearchProvider.FREE_WEB -> settings.webSearchProvider.displayLabel
+                            WebSearchProvider.OPENROUTER_SONAR ->
+                                "${settings.webSearchProvider.shortLabel} (${com.example.tools.PerplexityClient.resolveOpenRouterModel(settings.perplexityModel)})"
+                            WebSearchProvider.PERPLEXITY_SEARCH -> settings.webSearchProvider.displayLabel
+                            WebSearchProvider.PERPLEXITY_AGENT ->
+                                "${settings.webSearchProvider.shortLabel} (${settings.perplexityModel})"
+                        }
+                        "Live in chat: web_search active — $detail"
+                    }
+                    settings.perplexityEnabled && settings.webSearchProvider == WebSearchProvider.OPENROUTER_SONAR ->
+                        "Switch is ON, but no OpenRouter key is saved in LLM or Web Search settings yet."
+                    settings.perplexityEnabled && settings.webSearchProvider.requiresPerplexityKey && settings.perplexityApiKey.isBlank() ->
+                        "Switch is ON, but no Perplexity API key is saved — switch to Free Web / OpenRouter or save a key."
                     perplexityEnabled && !settings.perplexityEnabled ->
                         "Unsaved toggle — tap Save Tools below to inject web_search."
                     else ->
-                        "Inactive — turn ON with a saved API key to inject web_search."
+                        "Inactive — turn ON to inject web_search (${webSearchProvider.shortLabel})."
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = when {
-                    settings.perplexityEnabled && settings.perplexityApiKey.isNotBlank() -> EmeraldOk
+                    settings.isWebSearchReady -> EmeraldOk
                     settings.perplexityEnabled || perplexityEnabled -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 modifier = Modifier.testTag("tool_perplexity_live_status"),
             )
-            OutlinedTextField(
-                value = perplexityApiKey,
-                onValueChange = { perplexityApiKey = it },
-                label = { Text(stringResource(R.string.tool_perplexity_key_label)) },
-                placeholder = { Text("pplx-… (Encrypted Keystore)") },
-                singleLine = true,
-                visualTransformation = if (showPerplexityKey) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                supportingText = {
-                    Text("Keystore: ${DiagnosticRedactor.maskSecret(settings.perplexityApiKey)} • ${AppSettings.DEFAULT_PERPLEXITY_ENDPOINT}")
-                },
-                trailingIcon = {
-                    IconButton(onClick = { showPerplexityKey = !showPerplexityKey }) {
-                        Icon(
-                            imageVector = if (showPerplexityKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = stringResource(R.string.settings_toggle_secret_cd),
+            if (webSearchProvider != WebSearchProvider.FREE_WEB) {
+                OutlinedTextField(
+                    value = perplexityApiKey,
+                    onValueChange = { perplexityApiKey = it },
+                    label = {
+                        Text(
+                            if (webSearchProvider == WebSearchProvider.OPENROUTER_SONAR) {
+                                stringResource(R.string.tool_openrouter_key_optional_label)
+                            } else {
+                                stringResource(R.string.tool_perplexity_key_label)
+                            }
                         )
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("tool_perplexity_key_input"),
-            )
-            OutlinedTextField(
-                value = perplexityModel,
-                onValueChange = { perplexityModel = it },
-                label = { Text(stringResource(R.string.tool_perplexity_model_label)) },
-                placeholder = { Text(AppSettings.DEFAULT_PERPLEXITY_MODEL) },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("tool_perplexity_model_input"),
-            )
+                    },
+                    placeholder = {
+                        Text(
+                            if (webSearchProvider == WebSearchProvider.OPENROUTER_SONAR) {
+                                "Optional override (reuses saved LLM key)"
+                            } else {
+                                "pplx-… (Encrypted Keystore)"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    visualTransformation = if (showPerplexityKey) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    supportingText = {
+                        val endpointHint = when (webSearchProvider) {
+                            WebSearchProvider.OPENROUTER_SONAR -> AppSettings.OPENROUTER_CHAT_ENDPOINT
+                            WebSearchProvider.PERPLEXITY_SEARCH -> AppSettings.PERPLEXITY_SEARCH_ENDPOINT
+                            WebSearchProvider.PERPLEXITY_AGENT -> AppSettings.DEFAULT_PERPLEXITY_ENDPOINT
+                            WebSearchProvider.FREE_WEB -> ""
+                        }
+                        val activeKeyMask = if (webSearchProvider == WebSearchProvider.OPENROUTER_SONAR &&
+                            settings.perplexityApiKey.isBlank() &&
+                            settings.llmApiKey.isNotBlank()
+                        ) {
+                            "Using LLM key (${DiagnosticRedactor.maskSecret(settings.llmApiKey)})"
+                        } else {
+                            "Keystore: ${DiagnosticRedactor.maskSecret(settings.perplexityApiKey)}"
+                        }
+                        Text("$activeKeyMask • $endpointHint")
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showPerplexityKey = !showPerplexityKey }) {
+                            Icon(
+                                imageVector = if (showPerplexityKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = stringResource(R.string.settings_toggle_secret_cd),
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tool_perplexity_key_input"),
+                )
+            }
+            if (webSearchProvider == WebSearchProvider.OPENROUTER_SONAR ||
+                webSearchProvider == WebSearchProvider.PERPLEXITY_AGENT
+            ) {
+                OutlinedTextField(
+                    value = perplexityModel,
+                    onValueChange = { perplexityModel = it },
+                    label = {
+                        Text(
+                            if (webSearchProvider == WebSearchProvider.OPENROUTER_SONAR) {
+                                stringResource(R.string.tool_openrouter_model_label)
+                            } else {
+                                stringResource(R.string.tool_perplexity_model_label)
+                            }
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            if (webSearchProvider == WebSearchProvider.OPENROUTER_SONAR) {
+                                AppSettings.DEFAULT_OPENROUTER_SEARCH_MODEL
+                            } else {
+                                AppSettings.DEFAULT_PERPLEXITY_MODEL
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tool_perplexity_model_input"),
+                )
+            }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -504,6 +623,7 @@ fun ToolsSettingsCard(
                     onSaveSettings(
                         settings.copy(
                             perplexityEnabled = perplexityEnabled,
+                            webSearchProvider = webSearchProvider,
                             perplexityApiKey = perplexityApiKey.trim(),
                             perplexityModel = perplexityModel.trim().ifEmpty { AppSettings.DEFAULT_PERPLEXITY_MODEL },
                             githubEnabled = githubEnabled,
