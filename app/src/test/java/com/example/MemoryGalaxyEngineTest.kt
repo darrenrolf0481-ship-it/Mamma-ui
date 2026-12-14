@@ -122,4 +122,88 @@ class MemoryGalaxyEngineTest {
         assertEquals(240f, panX, 0.01f)
         assertEquals(560f, panY, 0.01f)
     }
+
+    @Test
+    fun animatedNodeBloomBezierPulsesAndFocusPanAreAccurate() {
+        val galaxy = MemoryGalaxyEngine.buildGalaxy(
+            listOf(
+                memory("m1", "Core Routine", "focus", pinned = true),
+                memory("m2", "Deep Work", "focus, work", pinned = false),
+            )
+        )
+        val outer = galaxy.nodes.first { it.memory.id == "m2" }
+        val w = 1000f
+        val h = 1600f
+
+        // At bloomProgress = 0, every star starts at the galactic core
+        val (startX, startY) = MemoryGalaxyEngine.projectAnimatedNode(
+            node = outer,
+            width = w,
+            height = h,
+            zoom = 1f,
+            panX = 0f,
+            panY = 0f,
+            rotationRad = 0.5f,
+            clockSeconds = 3.2f,
+            bloomProgress = 0f,
+            animateDrift = true,
+        )
+        assertEquals(w * 0.5f, startX, 0.01f)
+        assertEquals(h * 0.5f, startY, 0.01f)
+
+        // With animateDrift = false and bloomProgress = 1, matches projectGalaxyPoint exactly
+        val (staticX, staticY) = MemoryGalaxyEngine.projectGalaxyPoint(
+            outer.normalizedX, outer.normalizedY, w, h, 1.3f, 20f, -15f, 0.4f,
+        )
+        val (animStaticX, animStaticY) = MemoryGalaxyEngine.projectAnimatedNode(
+            node = outer,
+            width = w,
+            height = h,
+            zoom = 1.3f,
+            panX = 20f,
+            panY = -15f,
+            rotationRad = 0.4f,
+            clockSeconds = 5f,
+            bloomProgress = 1f,
+            animateDrift = false,
+        )
+        assertEquals(staticX, animStaticX, 0.01f)
+        assertEquals(staticY, animStaticY, 0.01f)
+
+        // Quadratic Bezier endpoints & curved midpoint
+        val (b0x, b0y) = MemoryGalaxyEngine.quadraticBezierPoint(0f, 0f, 50f, 100f, 100f, 0f, 0f)
+        val (bMidX, bMidY) = MemoryGalaxyEngine.quadraticBezierPoint(0f, 0f, 50f, 100f, 100f, 0f, 0.5f)
+        val (b1x, b1y) = MemoryGalaxyEngine.quadraticBezierPoint(0f, 0f, 50f, 100f, 100f, 0f, 1f)
+        assertEquals(0f, b0x, 0.01f)
+        assertEquals(0f, b0y, 0.01f)
+        assertEquals(50f, bMidX, 0.01f)
+        assertEquals(50f, bMidY, 0.01f)
+        assertEquals(100f, b1x, 0.01f)
+        assertEquals(0f, b1y, 0.01f)
+
+        // Focus pan centers the target node in the viewport
+        val (focusPanX, focusPanY) = MemoryGalaxyEngine.computeFocusPan(
+            node = outer,
+            width = w,
+            height = h,
+            targetZoom = 1.5f,
+            rotationRad = 0.7f,
+            clockSeconds = 4.5f,
+            animateDrift = true,
+        )
+        val (focusedX, focusedY) = MemoryGalaxyEngine.projectAnimatedNode(
+            node = outer,
+            width = w,
+            height = h,
+            zoom = 1.5f,
+            panX = focusPanX,
+            panY = focusPanY,
+            rotationRad = 0.7f,
+            clockSeconds = 4.5f,
+            bloomProgress = 1f,
+            animateDrift = true,
+        )
+        assertEquals(w * 0.5f, focusedX, 0.05f)
+        assertEquals(h * 0.5f, focusedY, 0.05f)
+    }
 }

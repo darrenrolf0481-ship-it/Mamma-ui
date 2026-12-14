@@ -299,6 +299,103 @@ object MemoryGalaxyEngine {
         return newPanX to newPanY
     }
 
+    /**
+     * Projects a [MemoryGalaxyNode] with live organic micro-orbit drift and entrance bloom unfurling.
+     * Shared by rendering, selection rings, and tap hit-testing so moving stars stay pixel-accurate.
+     */
+    fun projectAnimatedNode(
+        node: MemoryGalaxyNode,
+        width: Float,
+        height: Float,
+        zoom: Float,
+        panX: Float,
+        panY: Float,
+        rotationRad: Float,
+        clockSeconds: Float,
+        bloomProgress: Float = 1f,
+        animateDrift: Boolean = true,
+    ): Pair<Float, Float> {
+        val clampedBloom = bloomProgress.coerceIn(0f, 1f)
+        // Smooth ease-out cubic so stars glide rapidly from the core and settle softly into arms
+        val inv = 1f - clampedBloom
+        val easedBloom = 1f - inv * inv * inv
+
+        var nx = 0.5f + (node.normalizedX - 0.5f) * easedBloom
+        var ny = 0.5f + (node.normalizedY - 0.5f) * easedBloom
+
+        if (animateDrift && clockSeconds != 0f) {
+            val phase = node.twinklePhase * (2.0 * PI).toFloat()
+            val speedA = 0.72f + (node.armIndex % 4) * 0.11f
+            val speedB = 0.53f + (node.degree.coerceAtMost(6)) * 0.04f
+            val amp = (if (node.memory.pinned) 0.0055f else 0.0095f) * easedBloom
+            nx += (cos((clockSeconds * speedA + phase).toDouble()) * amp).toFloat()
+            ny += (sin((clockSeconds * speedB + phase * 1.37f).toDouble()) * amp).toFloat()
+        }
+
+        // Gentle spiral unfurl swirl during entrance bloom
+        val bloomSwirl = (1f - easedBloom) * 0.72f
+        return projectGalaxyPoint(
+            normalizedX = nx,
+            normalizedY = ny,
+            width = width,
+            height = height,
+            zoom = zoom,
+            panX = panX,
+            panY = panY,
+            rotationRad = rotationRad - bloomSwirl,
+        )
+    }
+
+    /**
+     * Evaluates a point along a quadratic Bezier curve at parameter [t] in [0f..1f].
+     * Used to animate glowing synaptic starlight pulses traveling between linked memories.
+     */
+    fun quadraticBezierPoint(
+        x0: Float,
+        y0: Float,
+        cx: Float,
+        cy: Float,
+        x1: Float,
+        y1: Float,
+        t: Float,
+    ): Pair<Float, Float> {
+        val u = t.coerceIn(0f, 1f)
+        val oneMinusU = 1f - u
+        val px = oneMinusU * oneMinusU * x0 + 2f * oneMinusU * u * cx + u * u * x1
+        val py = oneMinusU * oneMinusU * y0 + 2f * oneMinusU * u * cy + u * u * y1
+        return px to py
+    }
+
+    /**
+     * Computes the pan offset needed to smoothly center a projected star inside the viewport.
+     */
+    fun computeFocusPan(
+        node: MemoryGalaxyNode,
+        width: Float,
+        height: Float,
+        targetZoom: Float,
+        rotationRad: Float,
+        clockSeconds: Float = 0f,
+        animateDrift: Boolean = false,
+    ): Pair<Float, Float> {
+        val (unpannedX, unpannedY) = projectAnimatedNode(
+            node = node,
+            width = width,
+            height = height,
+            zoom = targetZoom,
+            panX = 0f,
+            panY = 0f,
+            rotationRad = rotationRad,
+            clockSeconds = clockSeconds,
+            bloomProgress = 1f,
+            animateDrift = animateDrift,
+        )
+        val panLimit = maxOf(width, height).coerceAtLeast(1f) * 0.9f * targetZoom
+        val panX = (width * 0.5f - unpannedX).coerceIn(-panLimit, panLimit)
+        val panY = (height * 0.5f - unpannedY).coerceIn(-panLimit, panLimit)
+        return panX to panY
+    }
+
     private fun buildArmGuides(armCount: Int, armTags: List<String>): List<GalaxyArmGuide> =
         List(armCount) { arm ->
             val samples = 44

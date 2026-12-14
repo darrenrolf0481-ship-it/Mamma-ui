@@ -1,13 +1,18 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -22,7 +27,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -57,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -64,18 +70,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -83,22 +85,19 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.MemoryEntity
-import com.example.ui.theme.AmberOnContainer
-import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldOk
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.SignalStarlight
 import com.example.ui.theme.SignalWaveAqua
-import com.example.ui.theme.SignalWaveCobalt
-import com.example.ui.theme.SignalWaveCyan
-import com.example.ui.theme.SignalWaveIndigo
 import com.example.ui.theme.SignalWaveLavender
-import com.example.ui.visualization.GalaxyArmGuide
 import com.example.ui.visualization.MemoryGalaxyData
 import com.example.ui.visualization.MemoryGalaxyEdge
 import com.example.ui.visualization.MemoryGalaxyEngine
@@ -107,7 +106,7 @@ import com.example.ui.visualization.TagClusterStat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import kotlin.math.PI
+import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -116,64 +115,20 @@ import kotlin.math.sin
 private val GALAXY_DATE_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MMM d, yyyy • HH:mm").withZone(ZoneId.systemDefault())
 
-private val GalaxyVoid = Color(0xFF060A15)
-private val GalaxyCoreGold = AmberTertiary
-private val GalaxyCoreCream = AmberOnContainer
-private val GalaxyStarWhite = Color(0xFFF5F8FF)
-private val GalaxyMist = SignalStarlight
-private val GalaxyArmPalette = listOf(
-    SignalWaveAqua,
-    SignalWaveLavender,
-    SignalWaveCyan,
-    SignalWaveCobalt,
-)
-private val GalaxyOrbitDashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 12f))
 private const val MAX_IDLE_EDGES = 150
 private const val MAX_DIMMED_EDGES = 75
-private const val TWO_PI_F = (2.0 * PI).toFloat()
-
-private data class CosmicFieldStar(
-    val x: Float,
-    val y: Float,
-    val radiusDp: Float,
-    val phase: Float,
-    val speed: Float,
-    val brightness: Float,
-    val spiked: Boolean,
-    val white: Boolean,
-    val colorIndex: Int,
-)
-
-private val mamaFieldStars: List<CosmicFieldStar> = buildList {
-    val rng = kotlin.random.Random(0x4D414D41)
-    repeat(112) { index ->
-        add(
-            CosmicFieldStar(
-                x = rng.nextFloat(),
-                y = rng.nextFloat(),
-                radiusDp = if (index < 9) 1.3f + rng.nextFloat() * 0.7f else 0.35f + rng.nextFloat() * 0.85f,
-                phase = rng.nextFloat() * TWO_PI_F,
-                speed = 0.65f + rng.nextFloat() * 1.45f,
-                brightness = 0.38f + rng.nextFloat() * 0.62f,
-                spiked = index < 9,
-                white = rng.nextFloat() < 0.70f,
-                colorIndex = rng.nextInt(GalaxyArmPalette.size),
-            )
-        )
-    }
-}
-
-private fun galaxyArmColor(armIndex: Int): Color =
-    GalaxyArmPalette[armIndex.mod(GalaxyArmPalette.size)]
+private const val ORBIT_PERIOD_SECONDS = 48f
 
 /**
  * Galaxy-inspired animated visualization of Mamma's local Room Memory Vault.
  *
  * Performance & privacy invariants:
  * - Zero network calls, zero extra dependencies, zero logging of memory contents.
- * - Animation clock (`rotationRad`, `clockSeconds`) is read strictly inside Canvas draw scopes
- *   via lambda providers so parent composables and text layouts never recompose per frame.
- * - Honors `LocalReduceMotion.current` and provides a one-tap Play/Pause orbit control.
+ * - Animation clock (`rotationRad`, `clockSeconds`, `bloomProgress`) and camera animatables
+ *   are read strictly inside Canvas draw scopes via lambda providers so parent composables
+ *   and text layouts never recompose per frame.
+ * - Lifecycle-aware (pauses when backgrounded), honors `LocalReduceMotion.current`, and
+ *   provides a one-tap Play/Pause orbit control plus smooth spring camera focus & reset.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -184,21 +139,31 @@ fun MemoryGalaxyView(
     modifier: Modifier = Modifier,
 ) {
     val reduceMotion = LocalReduceMotion.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val isResumed = lifecycleState == Lifecycle.State.RESUMED
+    val scope = rememberCoroutineScope()
 
     var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
     var pinnedOnly by rememberSaveable { mutableStateOf(false) }
     var selectedNodeId by rememberSaveable { mutableStateOf<String?>(null) }
     var showArmPanel by rememberSaveable { mutableStateOf(false) }
     var driftPaused by rememberSaveable { mutableStateOf(false) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    // Smoothly animated camera state (read via providers in draw phase)
+    val zoomAnim = remember { Animatable(1f) }
+    val panXAnim = remember { Animatable(0f) }
+    val panYAnim = remember { Animatable(0f) }
+
+    // Entrance & filter-change spiral bloom animation (0 -> 1)
+    val bloomAnim = remember { Animatable(if (reduceMotion) 1f else 0f) }
 
     // Continuous draw-phase-only animation state (never read during composition)
     val rotationRadState = remember { mutableFloatStateOf(0f) }
     val clockSecondsState = remember { mutableFloatStateOf(0f) }
 
-    val animateGalaxy = !reduceMotion && !driftPaused
+    val animateGalaxy = isResumed && !reduceMotion && !driftPaused
     LaunchedEffect(animateGalaxy) {
         if (!animateGalaxy) return@LaunchedEffect
         var lastNanos = 0L
@@ -207,19 +172,13 @@ fun MemoryGalaxyView(
                 if (lastNanos != 0L) {
                     val dt = ((frameNanos - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.06f)
                     clockSecondsState.floatValue = (clockSecondsState.floatValue + dt) % 3600f
-                    // Gentle cosmic rotation (~1 full revolution every 140 seconds)
                     rotationRadState.floatValue =
-                        (rotationRadState.floatValue + dt * (TWO_PI_F / 140f)) % TWO_PI_F
+                        (rotationRadState.floatValue + dt * (GALAXY_TWO_PI_F / ORBIT_PERIOD_SECONDS)) % GALAXY_TWO_PI_F
                 }
                 lastNanos = frameNanos
             }
         }
     }
-
-    val zoomProvider = remember { { zoomScale } }
-    val panProvider = remember { { panOffset } }
-    val rotationProvider = remember { { rotationRadState.floatValue } }
-    val clockProvider = remember { { clockSecondsState.floatValue } }
 
     val galaxyData: MemoryGalaxyData = remember(memories, selectedTag, pinnedOnly) {
         MemoryGalaxyEngine.buildGalaxy(
@@ -229,14 +188,76 @@ fun MemoryGalaxyView(
         )
     }
 
+    // Smooth spiral unfurl bloom whenever the galaxy opens or active filters change
+    LaunchedEffect(selectedTag, pinnedOnly, galaxyData.nodes.size == 0, reduceMotion) {
+        if (reduceMotion) {
+            bloomAnim.snapTo(1f)
+        } else {
+            bloomAnim.snapTo(0f)
+            bloomAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+
+    val zoomProvider = remember { { zoomAnim.value } }
+    val panProvider = remember { { Offset(panXAnim.value, panYAnim.value) } }
+    val rotationProvider = remember { { rotationRadState.floatValue } }
+    val clockProvider = remember { { clockSecondsState.floatValue } }
+    val bloomProvider = remember { { bloomAnim.value } }
+
     val selectedNode = remember(galaxyData.nodes, selectedNodeId) {
         galaxyData.nodes.firstOrNull { it.memory.id == selectedNodeId }
     }
 
-    val resetViewport = {
-        zoomScale = 1f
-        panOffset = Offset.Zero
+    val smoothResetViewport: () -> Unit = {
         selectedNodeId = null
+        scope.launch {
+            if (reduceMotion) {
+                zoomAnim.snapTo(1f)
+                panXAnim.snapTo(0f)
+                panYAnim.snapTo(0f)
+            } else {
+                val spec = spring<Float>(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                )
+                launch { zoomAnim.animateTo(1f, spec) }
+                launch { panXAnim.animateTo(0f, spec) }
+                launch { panYAnim.animateTo(0f, spec) }
+            }
+        }
+    }
+
+    val smoothFocusNode: (MemoryGalaxyNode) -> Unit = { node ->
+        if (viewportSize.width > 0 && viewportSize.height > 0) {
+            val targetZoom = max(zoomAnim.value, 1.45f).coerceAtMost(2.2f)
+            val (targetPanX, targetPanY) = MemoryGalaxyEngine.computeFocusPan(
+                node = node,
+                width = viewportSize.width.toFloat(),
+                height = viewportSize.height.toFloat(),
+                targetZoom = targetZoom,
+                rotationRad = rotationRadState.floatValue,
+                clockSeconds = clockSecondsState.floatValue,
+                animateDrift = animateGalaxy,
+            )
+            scope.launch {
+                if (reduceMotion) {
+                    zoomAnim.snapTo(targetZoom)
+                    panXAnim.snapTo(targetPanX)
+                    panYAnim.snapTo(targetPanY)
+                } else {
+                    val spec = spring<Float>(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    )
+                    launch { zoomAnim.animateTo(targetZoom, spec) }
+                    launch { panXAnim.animateTo(targetPanX, spec) }
+                    launch { panYAnim.animateTo(targetPanY, spec) }
+                }
+            }
+        }
     }
 
     Column(
@@ -261,17 +282,17 @@ fun MemoryGalaxyView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    GalaxyStatPill("STARS", "${galaxyData.nodes.size}", SignalWaveAqua, Modifier.weight(1f))
-                    GalaxyStatPill("ARCS", "${galaxyData.edges.size}", SignalWaveLavender, Modifier.weight(1f))
-                    GalaxyStatPill("CORES", "${galaxyData.pinnedCount}", GalaxyCoreGold, Modifier.weight(1f))
-                    GalaxyStatPill("ARMS", "${galaxyData.tagStats.size}", EmeraldOk, Modifier.weight(1f))
+                    GalaxyStatPill("STARS", galaxyData.nodes.size, SignalWaveAqua, Modifier.weight(1f))
+                    GalaxyStatPill("ARCS", galaxyData.edges.size, SignalWaveLavender, Modifier.weight(1f))
+                    GalaxyStatPill("CORES", galaxyData.pinnedCount, GalaxyCoreGold, Modifier.weight(1f))
+                    GalaxyStatPill("ARMS", galaxyData.tagStats.size, EmeraldOk, Modifier.weight(1f))
                 }
 
                 // Filter chip row + motion/reset controls
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Row(
                         modifier = Modifier
@@ -333,29 +354,31 @@ fun MemoryGalaxyView(
                         IconButton(
                             onClick = { driftPaused = !driftPaused },
                             modifier = Modifier
-                                .size(34.dp)
+                                .minimumInteractiveComponentSize()
+                                .size(40.dp)
                                 .testTag("memory_galaxy_motion_toggle"),
                         ) {
                             Icon(
                                 imageVector = if (driftPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
                                 contentDescription = if (driftPaused) "Resume galaxy orbit" else "Pause galaxy orbit",
-                                tint = CyanPrimary,
-                                modifier = Modifier.size(18.dp),
+                                tint = if (driftPaused) MaterialTheme.colorScheme.onSurfaceVariant else CyanPrimary,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
 
                     IconButton(
-                        onClick = resetViewport,
+                        onClick = smoothResetViewport,
                         modifier = Modifier
-                            .size(34.dp)
+                            .minimumInteractiveComponentSize()
+                            .size(40.dp)
                             .testTag("memory_galaxy_reset_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.CenterFocusStrong,
                             contentDescription = "Reset galaxy view",
                             tint = CyanPrimary,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
@@ -367,14 +390,15 @@ fun MemoryGalaxyView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .onSizeChanged { viewportSize = it }
                 .clip(RoundedCornerShape(18.dp))
                 .border(
                     width = 1.dp,
                     brush = Brush.linearGradient(
                         listOf(
-                            SignalWaveAqua.copy(alpha = 0.75f),
-                            SignalWaveLavender.copy(alpha = 0.55f),
-                            GalaxyCoreGold.copy(alpha = 0.65f),
+                            SignalWaveAqua.copy(alpha = 0.78f),
+                            SignalWaveLavender.copy(alpha = 0.58f),
+                            GalaxyCoreGold.copy(alpha = 0.68f),
                         )
                     ),
                     shape = RoundedCornerShape(18.dp),
@@ -383,11 +407,18 @@ fun MemoryGalaxyView(
         ) {
             CosmicNebulaBackdrop(
                 clockProvider = clockProvider,
-                reduceMotion = reduceMotion || driftPaused,
+                panProvider = panProvider,
+                reduceMotion = !animateGalaxy,
                 modifier = Modifier.fillMaxSize(),
             )
 
             if (galaxyData.nodes.isEmpty()) {
+                AmbientEmptyGalaxyCanvas(
+                    rotationProvider = rotationProvider,
+                    clockProvider = clockProvider,
+                    reduceMotion = !animateGalaxy,
+                    modifier = Modifier.fillMaxSize(),
+                )
                 EmptyGalaxyState(
                     hasActiveFilter = pinnedOnly || selectedTag != null,
                     onClearFilters = {
@@ -405,6 +436,8 @@ fun MemoryGalaxyView(
                     panProvider = panProvider,
                     rotationProvider = rotationProvider,
                     clockProvider = clockProvider,
+                    bloomProvider = bloomProvider,
+                    reduceMotion = !animateGalaxy,
                     onTransform = { zoomDelta, panDelta, centroid, viewport ->
                         if (
                             zoomDelta.isFinite() &&
@@ -412,11 +445,12 @@ fun MemoryGalaxyView(
                             centroid.x.isFinite() && centroid.y.isFinite() &&
                             viewport.x > 0f && viewport.y > 0f
                         ) {
-                            val nextZoom = (zoomScale * zoomDelta).coerceIn(0.55f, 3.2f)
+                            val currentZoom = zoomAnim.value
+                            val nextZoom = (currentZoom * zoomDelta).coerceIn(0.55f, 3.2f)
                             val (nextPanX, nextPanY) = MemoryGalaxyEngine.panAfterGesture(
-                                panX = panOffset.x,
-                                panY = panOffset.y,
-                                zoom = zoomScale,
+                                panX = panXAnim.value,
+                                panY = panYAnim.value,
+                                zoom = currentZoom,
                                 nextZoom = nextZoom,
                                 centroidX = centroid.x,
                                 centroidY = centroid.y,
@@ -427,16 +461,27 @@ fun MemoryGalaxyView(
                             )
                             if (nextPanX.isFinite() && nextPanY.isFinite()) {
                                 val panLimit = max(viewport.x, viewport.y).coerceAtLeast(1f) * 0.9f * nextZoom
-                                zoomScale = nextZoom
-                                panOffset = Offset(
-                                    x = nextPanX.coerceIn(-panLimit, panLimit),
-                                    y = nextPanY.coerceIn(-panLimit, panLimit),
-                                )
+                                val clampedX = nextPanX.coerceIn(-panLimit, panLimit)
+                                val clampedY = nextPanY.coerceIn(-panLimit, panLimit)
+                                scope.launch {
+                                    zoomAnim.snapTo(nextZoom)
+                                    panXAnim.snapTo(clampedX)
+                                    panYAnim.snapTo(clampedY)
+                                }
                             }
                         }
                     },
                     onSelectNode = { nodeId ->
                         selectedNodeId = if (selectedNodeId == nodeId) null else nodeId
+                    },
+                    onDoubleTapNode = { nodeId ->
+                        val node = galaxyData.nodes.firstOrNull { it.memory.id == nodeId }
+                        if (node != null) {
+                            selectedNodeId = node.memory.id
+                            smoothFocusNode(node)
+                        } else {
+                            smoothResetViewport()
+                        }
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -448,7 +493,9 @@ fun MemoryGalaxyView(
                     zoomProvider = zoomProvider,
                     panProvider = panProvider,
                     rotationProvider = rotationProvider,
-                    reduceMotion = reduceMotion,
+                    clockProvider = clockProvider,
+                    bloomProvider = bloomProvider,
+                    reduceMotion = !animateGalaxy,
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -490,6 +537,7 @@ fun MemoryGalaxyView(
                     node = node,
                     onTogglePin = { onTogglePin(node.memory) },
                     onEdit = { onEditMemory(node.memory) },
+                    onFocus = { smoothFocusNode(node) },
                     onSelectTag = { tag ->
                         selectedTag = if (selectedTag == tag) null else tag
                     },
@@ -519,7 +567,7 @@ fun MemoryGalaxyView(
 @Composable
 private fun GalaxyStatPill(
     label: String,
-    value: String,
+    value: Int,
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
@@ -533,11 +581,17 @@ private fun GalaxyStatPill(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleSmall,
-                color = accent,
-            )
+            AnimatedContent(
+                targetState = value,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "galaxy_stat_$label",
+            ) { animatedValue ->
+                Text(
+                    text = "$animatedValue",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = accent,
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
@@ -593,145 +647,6 @@ private fun GalaxyLegendDot(color: Color, label: String) {
 }
 
 @Composable
-private fun CosmicNebulaBackdrop(
-    clockProvider: () -> Float,
-    reduceMotion: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Spacer(
-        modifier = modifier.drawWithCache {
-            val w = size.width
-            val h = size.height
-            val minDim = min(w, h)
-            if (w <= 0f || h <= 0f || minDim <= 0f) {
-                onDrawBehind { drawRect(GalaxyVoid) }
-            } else {
-                val centralNebula = Brush.radialGradient(
-                    colors = listOf(Color(0xFF1A2B55).copy(alpha = 0.85f), Color.Transparent),
-                    center = Offset(w * 0.5f, h * 0.46f),
-                    radius = (minDim * 0.82f).coerceAtLeast(1f),
-                )
-                val violetCenter = Offset(w * 0.22f, h * 0.24f)
-                val violetRadius = (minDim * 0.46f).coerceAtLeast(1f)
-                val violetNebula = Brush.radialGradient(
-                    colors = listOf(SignalWaveIndigo.copy(alpha = 0.30f), Color.Transparent),
-                    center = violetCenter,
-                    radius = violetRadius,
-                )
-                val cyanCenter = Offset(w * 0.80f, h * 0.76f)
-                val cyanRadius = (minDim * 0.50f).coerceAtLeast(1f)
-                val cyanNebula = Brush.radialGradient(
-                    colors = listOf(SignalWaveCyan.copy(alpha = 0.22f), Color.Transparent),
-                    center = cyanCenter,
-                    radius = cyanRadius,
-                )
-                val amberCenter = Offset(w * 0.74f, h * 0.22f)
-                val amberRadius = (minDim * 0.34f).coerceAtLeast(1f)
-                val amberNebula = Brush.radialGradient(
-                    colors = listOf(GalaxyCoreGold.copy(alpha = 0.14f), Color.Transparent),
-                    center = amberCenter,
-                    radius = amberRadius,
-                )
-
-                onDrawBehind {
-                    drawRect(GalaxyVoid)
-                    drawRect(brush = centralNebula)
-                    drawCircle(brush = violetNebula, radius = violetRadius, center = violetCenter)
-                    drawCircle(brush = cyanNebula, radius = cyanRadius, center = cyanCenter)
-                    drawCircle(brush = amberNebula, radius = amberRadius, center = amberCenter)
-
-                    val t = if (reduceMotion) 0f else clockProvider()
-                    mamaFieldStars.forEach { star ->
-                        val twinkle = if (reduceMotion) {
-                            0.72f
-                        } else {
-                            0.55f + 0.45f * sin((t * star.speed + star.phase).toDouble()).toFloat()
-                        }
-                        val alpha = (twinkle * star.brightness).coerceIn(0.12f, 1f)
-                        val center = Offset(star.x * w, star.y * h)
-                        val radius = star.radiusDp.dp.toPx()
-                        val tint = if (star.white) GalaxyStarWhite else galaxyArmColor(star.colorIndex)
-                        if (star.spiked) {
-                            val spike = radius * 5.2f
-                            val spikeColor = tint.copy(alpha = alpha * 0.72f)
-                            drawLine(
-                                spikeColor,
-                                Offset(center.x - spike, center.y),
-                                Offset(center.x + spike, center.y),
-                                strokeWidth = 1.05f,
-                                cap = StrokeCap.Round,
-                            )
-                            drawLine(
-                                spikeColor,
-                                Offset(center.x, center.y - spike),
-                                Offset(center.x, center.y + spike),
-                                strokeWidth = 1.05f,
-                                cap = StrokeCap.Round,
-                            )
-                        }
-                        drawCircle(color = tint.copy(alpha = alpha), radius = radius, center = center)
-                    }
-                }
-            }
-        }
-    )
-}
-
-@Composable
-private fun SelectedStarPulseRing(
-    selectedNode: MemoryGalaxyNode?,
-    zoomProvider: () -> Float,
-    panProvider: () -> Offset,
-    rotationProvider: () -> Float,
-    reduceMotion: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    if (selectedNode == null) return
-    val pulse = remember { Animatable(0f) }
-    LaunchedEffect(selectedNode.memory.id, reduceMotion) {
-        if (reduceMotion) {
-            pulse.snapTo(0.45f)
-            return@LaunchedEffect
-        }
-        while (true) {
-            pulse.snapTo(0f)
-            pulse.animateTo(1f, tween(durationMillis = 1700, easing = LinearEasing))
-        }
-    }
-    val accent = if (selectedNode.memory.pinned) GalaxyCoreGold else galaxyArmColor(selectedNode.armIndex)
-    val baseRadiusDp = 3.5f + selectedNode.degree.coerceAtMost(6) * 0.65f +
-        if (selectedNode.memory.pinned) 1.6f else 0f
-
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
-        val p = pulse.value
-        if (p <= 0f) return@Canvas
-        val zoom = zoomProvider()
-        val pan = panProvider()
-        val rot = rotationProvider()
-        val (x, y) = MemoryGalaxyEngine.projectGalaxyPoint(
-            normalizedX = selectedNode.normalizedX,
-            normalizedY = selectedNode.normalizedY,
-            width = w,
-            height = h,
-            zoom = zoom,
-            panX = pan.x,
-            panY = pan.y,
-            rotationRad = rot,
-        )
-        val radius = baseRadiusDp.dp.toPx() * zoom.coerceIn(0.8f, 1.55f)
-        drawCircle(
-            color = accent.copy(alpha = (1f - p) * 0.78f),
-            radius = radius + (18.dp.toPx() * p),
-            center = Offset(x, y),
-            style = Stroke(width = 1.6.dp.toPx()),
-        )
-    }
-}
-
-@Composable
 private fun AnimatedGalaxyCanvas(
     galaxyData: MemoryGalaxyData,
     selectedNodeId: String?,
@@ -739,8 +654,11 @@ private fun AnimatedGalaxyCanvas(
     panProvider: () -> Offset,
     rotationProvider: () -> Float,
     clockProvider: () -> Float,
+    bloomProvider: () -> Float,
+    reduceMotion: Boolean,
     onTransform: (zoomDelta: Float, panDelta: Offset, centroid: Offset, viewport: Offset) -> Unit,
     onSelectNode: (String?) -> Unit,
+    onDoubleTapNode: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -815,8 +733,44 @@ private fun AnimatedGalaxyCanvas(
     val latestZoomProvider = rememberUpdatedState(zoomProvider)
     val latestPanProvider = rememberUpdatedState(panProvider)
     val latestRotationProvider = rememberUpdatedState(rotationProvider)
+    val latestClockProvider = rememberUpdatedState(clockProvider)
+    val latestBloomProvider = rememberUpdatedState(bloomProvider)
+    val latestReduceMotion = rememberUpdatedState(reduceMotion)
     val latestOnTransform = rememberUpdatedState(onTransform)
     val latestOnSelectNode = rememberUpdatedState(onSelectNode)
+    val latestOnDoubleTapNode = rememberUpdatedState(onDoubleTapNode)
+
+    fun hitTestNode(tapOffset: Offset, width: Float, height: Float): String? {
+        val zoom = latestZoomProvider.value()
+        val pan = latestPanProvider.value()
+        val rot = latestRotationProvider.value()
+        val clock = latestClockProvider.value()
+        val bloom = latestBloomProvider.value()
+        val animateDrift = !latestReduceMotion.value
+        val hitRadiusPx = baseHitRadiusPx * zoom.coerceIn(0.85f, 1.45f)
+        var bestId: String? = null
+        var bestDist = hitRadiusPx
+        latestNodes.value.forEach { node ->
+            val (screenX, screenY) = MemoryGalaxyEngine.projectAnimatedNode(
+                node = node,
+                width = width,
+                height = height,
+                zoom = zoom,
+                panX = pan.x,
+                panY = pan.y,
+                rotationRad = rot,
+                clockSeconds = clock,
+                bloomProgress = bloom,
+                animateDrift = animateDrift,
+            )
+            val dist = hypot(tapOffset.x - screenX, tapOffset.y - screenY)
+            if (dist <= bestDist) {
+                bestDist = dist
+                bestId = node.memory.id
+            }
+        }
+        return bestId
+    }
 
     Canvas(
         modifier = modifier
@@ -831,34 +785,16 @@ private fun AnimatedGalaxyCanvas(
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures { tapOffset ->
-                    val zoom = latestZoomProvider.value()
-                    val pan = latestPanProvider.value()
-                    val rot = latestRotationProvider.value()
-                    val hitRadiusPx = baseHitRadiusPx * zoom.coerceIn(0.85f, 1.45f)
-                    var bestId: String? = null
-                    var bestDist = hitRadiusPx
-                    val width = size.width.toFloat()
-                    val height = size.height.toFloat()
-                    latestNodes.value.forEach { node ->
-                        val (screenX, screenY) = MemoryGalaxyEngine.projectGalaxyPoint(
-                            normalizedX = node.normalizedX,
-                            normalizedY = node.normalizedY,
-                            width = width,
-                            height = height,
-                            zoom = zoom,
-                            panX = pan.x,
-                            panY = pan.y,
-                            rotationRad = rot,
-                        )
-                        val dist = hypot(tapOffset.x - screenX, tapOffset.y - screenY)
-                        if (dist <= bestDist) {
-                            bestDist = dist
-                            bestId = node.memory.id
-                        }
-                    }
-                    latestOnSelectNode.value(bestId)
-                }
+                detectTapGestures(
+                    onTap = { tapOffset ->
+                        val hitId = hitTestNode(tapOffset, size.width.toFloat(), size.height.toFloat())
+                        latestOnSelectNode.value(hitId)
+                    },
+                    onDoubleTap = { tapOffset ->
+                        val hitId = hitTestNode(tapOffset, size.width.toFloat(), size.height.toFloat())
+                        latestOnDoubleTapNode.value(hitId)
+                    },
+                )
             }
     ) {
         val w = size.width
@@ -870,6 +806,7 @@ private fun AnimatedGalaxyCanvas(
         val panOffset = panProvider()
         val rotationRad = rotationProvider()
         val clock = clockProvider()
+        val bloom = bloomProvider()
 
         val project = { nx: Float, ny: Float ->
             val (x, y) = MemoryGalaxyEngine.projectGalaxyPoint(
@@ -886,81 +823,101 @@ private fun AnimatedGalaxyCanvas(
         }
 
         val core = project(0.5f, 0.5f)
-        val coreBreath = 0.94f + 0.08f * sin((clock * 1.15f).toDouble()).toFloat()
-        drawGalaxyCoreAndRings(core, minDim, zoomScale, coreBreath)
-        drawSpiralArms(galaxyData.arms, project, zoomScale, scratchPath)
-
-        // Cosmic spiral dust motes
-        galaxyData.dustMotes.forEach { mote ->
-            val pos = project(mote.normalizedX, mote.normalizedY)
-            if (pos.x in -12f..(w + 12f) && pos.y in -12f..(h + 12f)) {
-                drawCircle(
-                    color = galaxyArmColor(mote.armIndex).copy(alpha = mote.alpha),
-                    radius = mote.radiusDp.dp.toPx() * zoomScale.coerceIn(0.7f, 1.5f),
-                    center = pos,
-                )
-            }
+        val coreBreath = if (reduceMotion) {
+            1f
+        } else {
+            0.92f + 0.14f * sin((clock * 1.55f).toDouble()).toFloat()
         }
+
+        drawGalaxyCoreAndRings(
+            core = core,
+            minDim = minDim,
+            zoom = zoomScale,
+            coreBreath = coreBreath,
+            clock = clock,
+            reduceMotion = reduceMotion,
+        )
+        drawSpiralArms(
+            arms = galaxyData.arms,
+            project = project,
+            zoom = zoomScale,
+            clock = clock,
+            bloom = bloom,
+            reduceMotion = reduceMotion,
+            scratchPath = scratchPath,
+        )
+        drawDustMotes(
+            motes = galaxyData.dustMotes,
+            project = project,
+            width = w,
+            height = h,
+            zoom = zoomScale,
+            clock = clock,
+            bloom = bloom,
+            reduceMotion = reduceMotion,
+        )
 
         val projected = HashMap<String, Offset>(galaxyData.nodes.size)
         galaxyData.nodes.forEach { node ->
-            projected[node.memory.id] = project(node.normalizedX, node.normalizedY)
+            val (x, y) = MemoryGalaxyEngine.projectAnimatedNode(
+                node = node,
+                width = w,
+                height = h,
+                zoom = zoomScale,
+                panX = panOffset.x,
+                panY = panOffset.y,
+                rotationRad = rotationRad,
+                clockSeconds = clock,
+                bloomProgress = bloom,
+                animateDrift = !reduceMotion,
+            )
+            projected[node.memory.id] = Offset(x, y)
         }
 
-        // Curved constellation filament arcs
-        edgesToDraw.forEach { edge ->
-            val p1 = projected[edge.fromId] ?: return@forEach
-            val p2 = projected[edge.toId] ?: return@forEach
-            val isHighlighted = selectedNodeId != null &&
-                (edge.fromId == selectedNodeId || edge.toId == selectedNodeId)
-            val edgeAlpha = when {
-                isHighlighted -> 0.92f
-                selectedNodeId != null -> 0.08f
-                else -> 0.42f
-            }
-            val accent = if (isHighlighted) {
-                GalaxyCoreGold
-            } else {
-                galaxyArmColor(nodeById[edge.fromId]?.armIndex ?: 0)
-            }
-            val strokePx = ((1.05f + edge.weight.coerceAtMost(3) * 0.55f) *
-                (if (isHighlighted) 1.6f else 1f)).dp.toPx()
-            val midX = (p1.x + p2.x) / 2f
-            val midY = (p1.y + p2.y) / 2f
-            val controlX = midX + (core.x - midX) * 0.22f
-            val controlY = midY + (core.y - midY) * 0.22f
-            scratchPath.reset()
-            scratchPath.moveTo(p1.x, p1.y)
-            scratchPath.quadraticTo(controlX, controlY, p2.x, p2.y)
-            drawPath(
-                path = scratchPath,
-                color = accent.copy(alpha = edgeAlpha * 0.26f),
-                style = Stroke(width = strokePx * 3.4f, cap = StrokeCap.Round),
-            )
-            drawPath(
-                path = scratchPath,
-                color = accent.copy(alpha = edgeAlpha),
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
-        }
+        drawConstellationEdges(
+            edges = edgesToDraw,
+            projected = projected,
+            nodeById = nodeById,
+            selectedNodeId = selectedNodeId,
+            core = core,
+            clock = clock,
+            bloom = bloom,
+            reduceMotion = reduceMotion,
+            scratchPath = scratchPath,
+        )
 
         val labelPadH = 4.dp.toPx()
         val labelPadV = 1.5.dp.toPx()
         val labelCorner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
         val labelGap = 4.dp.toPx()
+        val labelBloomAlpha = ((bloom - 0.35f) / 0.65f).coerceIn(0f, 1f)
 
-        // Memory stars & crisp pill labels
+        // Alive memory stars & crisp pill labels
         galaxyData.nodes.forEach { node ->
             val pos = projected[node.memory.id] ?: return@forEach
             val isSelected = node.memory.id == selectedNodeId
             val isDimmed = selectedNodeId != null && node.memory.id !in selectedNeighbors
-            val shimmer = 0.88f + 0.12f * sin((clock * 1.8f + node.twinklePhase * TWO_PI_F).toDouble()).toFloat()
-            val alpha = (if (isDimmed) 0.26f else 1f) * shimmer
+            val shimmer = if (reduceMotion) {
+                1f
+            } else {
+                0.82f + 0.18f * sin((clock * 2.2f + node.twinklePhase * GALAXY_TWO_PI_F).toDouble()).toFloat()
+            }
+            val haloBreath = if (reduceMotion) {
+                1f
+            } else {
+                0.90f + 0.22f * sin((clock * 1.45f + node.twinklePhase * GALAXY_TWO_PI_F).toDouble()).toFloat()
+            }
+            val flareAngleRad = if (reduceMotion) {
+                0f
+            } else {
+                clock * (if (isSelected) 0.85f else 0.35f) + node.twinklePhase * GALAXY_TWO_PI_F
+            }
+            val alpha = (if (isDimmed) 0.26f else 1f) * shimmer * bloom.coerceIn(0.2f, 1f)
             val accent = if (node.memory.pinned) GalaxyCoreGold else galaxyArmColor(node.armIndex)
             val baseRadius = (
-                3.5f + node.degree.coerceAtMost(6) * 0.65f + if (node.memory.pinned) 1.6f else 0f
+                3.8f + node.degree.coerceAtMost(6) * 0.65f + if (node.memory.pinned) 1.7f else 0f
                 ).dp.toPx()
-            val radius = baseRadius * zoomScale.coerceIn(0.8f, 1.55f)
+            val radius = baseRadius * zoomScale.coerceIn(0.8f, 1.55f) * (0.65f + 0.35f * bloom)
 
             drawMemoryStar(
                 center = pos,
@@ -968,15 +925,18 @@ private fun AnimatedGalaxyCanvas(
                 accent = accent,
                 alpha = alpha,
                 spiked = node.memory.pinned || isSelected,
+                flareAngleRad = flareAngleRad,
+                haloBreath = haloBreath,
             )
 
             val layout = labelLayouts[node.memory.id]
-            if (!isDimmed && layout != null) {
+            if (!isDimmed && layout != null && labelBloomAlpha > 0.05f) {
+                val labelAlpha = (alpha * labelBloomAlpha).coerceIn(0f, 1f)
                 val labelX = pos.x - layout.size.width / 2f
                 val labelY = pos.y + radius + labelGap
                 if (labelX < w && labelX + layout.size.width > 0f && labelY < h && labelY + layout.size.height > 0f) {
                     drawRoundRect(
-                        color = GalaxyVoid.copy(alpha = 0.72f * alpha),
+                        color = GalaxyVoid.copy(alpha = 0.72f * labelAlpha),
                         topLeft = Offset(labelX - labelPadH, labelY - labelPadV),
                         size = Size(
                             layout.size.width + labelPadH * 2f,
@@ -986,7 +946,7 @@ private fun AnimatedGalaxyCanvas(
                     )
                     drawText(
                         textLayoutResult = layout,
-                        color = (if (isSelected) accent else GalaxyStarWhite).copy(alpha = alpha.coerceAtMost(1f)),
+                        color = (if (isSelected) accent else GalaxyStarWhite).copy(alpha = labelAlpha),
                         topLeft = Offset(labelX, labelY),
                     )
                 }
@@ -995,127 +955,13 @@ private fun AnimatedGalaxyCanvas(
     }
 }
 
-private fun DrawScope.drawGalaxyCoreAndRings(
-    core: Offset,
-    minDim: Float,
-    zoom: Float,
-    coreBreath: Float,
-) {
-    val disk = minDim * MemoryGalaxyEngine.GALAXY_DISK_FRACTION * zoom
-    val coreRadius = (disk * 0.21f * coreBreath).coerceAtLeast(1f)
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                GalaxyCoreCream.copy(alpha = 0.42f),
-                GalaxyCoreGold.copy(alpha = 0.28f),
-                SignalWaveLavender.copy(alpha = 0.14f),
-                Color.Transparent,
-            ),
-            center = core,
-            radius = coreRadius,
-        ),
-        radius = coreRadius,
-        center = core,
-    )
-    drawCircle(
-        color = SignalWaveAqua.copy(alpha = 0.14f),
-        radius = disk * 0.40f,
-        center = core,
-        style = Stroke(width = 1.dp.toPx()),
-    )
-    drawCircle(
-        color = SignalWaveLavender.copy(alpha = 0.13f),
-        radius = disk * 0.27f,
-        center = core,
-        style = Stroke(
-            width = 1.dp.toPx(),
-            pathEffect = GalaxyOrbitDashEffect,
-        ),
-    )
-    drawCircle(
-        color = GalaxyCoreGold.copy(alpha = 0.12f),
-        radius = disk * 0.15f,
-        center = core,
-        style = Stroke(width = 0.8.dp.toPx()),
-    )
-}
-
-private fun DrawScope.drawSpiralArms(
-    arms: List<GalaxyArmGuide>,
-    project: (Float, Float) -> Offset,
-    zoom: Float,
-    scratchPath: Path,
-) {
-    val outerGlowWidth = (11.5f * zoom.coerceIn(0.75f, 1.8f)).dp.toPx()
-    val midGlowWidth = (5.0f * zoom.coerceIn(0.75f, 1.8f)).dp.toPx()
-    val coreWidth = 1.25.dp.toPx()
-    arms.forEach { arm ->
-        if (arm.points.size < 2) return@forEach
-        scratchPath.reset()
-        arm.points.forEachIndexed { index, point ->
-            val projected = project(point.x, point.y)
-            if (index == 0) scratchPath.moveTo(projected.x, projected.y)
-            else scratchPath.lineTo(projected.x, projected.y)
-        }
-        val color = galaxyArmColor(arm.armIndex)
-        drawPath(
-            path = scratchPath,
-            color = color.copy(alpha = 0.06f),
-            style = Stroke(width = outerGlowWidth, cap = StrokeCap.Round),
-        )
-        drawPath(
-            path = scratchPath,
-            color = color.copy(alpha = 0.14f),
-            style = Stroke(width = midGlowWidth, cap = StrokeCap.Round),
-        )
-        drawPath(
-            path = scratchPath,
-            color = color.copy(alpha = 0.34f),
-            style = Stroke(width = coreWidth, cap = StrokeCap.Round),
-        )
-    }
-}
-
-private fun DrawScope.drawMemoryStar(
-    center: Offset,
-    radius: Float,
-    accent: Color,
-    alpha: Float,
-    spiked: Boolean,
-) {
-    val clampedAlpha = alpha.coerceIn(0f, 1f)
-    drawCircle(color = accent.copy(alpha = 0.09f * clampedAlpha), radius = radius * 3.8f, center = center)
-    drawCircle(color = accent.copy(alpha = 0.22f * clampedAlpha), radius = radius * 2.4f, center = center)
-    drawCircle(color = accent.copy(alpha = 0.42f * clampedAlpha), radius = radius * 1.55f, center = center)
-    if (spiked) {
-        val spike = radius * 3.6f
-        val spikeColor = GalaxyStarWhite.copy(alpha = 0.84f * clampedAlpha)
-        val stroke = 1.15.dp.toPx()
-        drawLine(
-            spikeColor,
-            Offset(center.x - spike, center.y),
-            Offset(center.x + spike, center.y),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            spikeColor,
-            Offset(center.x, center.y - spike),
-            Offset(center.x, center.y + spike),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
-    drawCircle(color = accent.copy(alpha = 0.96f * clampedAlpha), radius = radius, center = center)
-    drawCircle(color = GalaxyStarWhite.copy(alpha = 0.95f * clampedAlpha), radius = radius * 0.42f, center = center)
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SelectedStarInspectorCard(
     node: MemoryGalaxyNode,
     onTogglePin: () -> Unit,
     onEdit: () -> Unit,
+    onFocus: () -> Unit,
     onSelectTag: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1151,6 +997,17 @@ private fun SelectedStarInspectorCard(
                         text = "${node.degree} linked star(s) • $updatedText",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                IconButton(
+                    onClick = onFocus,
+                    modifier = Modifier.testTag("memory_galaxy_inspector_focus_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CenterFocusStrong,
+                        contentDescription = "Center star in galaxy",
+                        tint = accent,
                     )
                 }
 
@@ -1268,6 +1125,14 @@ private fun GalaxyTagArmPanel(
                     tagStats.forEachIndexed { idx, stat ->
                         val armAccent = galaxyArmColor(idx)
                         val isSelected = selectedTag == stat.tag
+                        val animatedFill by animateFloatAsState(
+                            targetValue = if (expanded) stat.ratio.coerceIn(0.08f, 1f) else 0.05f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = Spring.StiffnessLow,
+                            ),
+                            label = "galaxy_arm_bar_${stat.tag}",
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1297,7 +1162,7 @@ private fun GalaxyTagArmPanel(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(stat.ratio.coerceIn(0.08f, 1f))
+                                        .fillMaxWidth(animatedFill)
                                         .height(7.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(armAccent.copy(alpha = 0.85f)),
