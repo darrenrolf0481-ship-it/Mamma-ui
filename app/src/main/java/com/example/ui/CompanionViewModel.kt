@@ -105,7 +105,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val chatMessages: StateFlow<List<ChatMessageEntity>> = historyLimit.flatMapLatest(repository::chatMessages)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val canLoadEarlier = combine(chatMessages, historyLimit) { messages, limit -> messages.size >= limit }
+    val canLoadEarlier = combine(repository.chatMessageCount(), historyLimit) { count, limit -> count > limit }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val memories: StateFlow<List<MemoryEntity>> = repository.memories
@@ -462,12 +462,19 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             result.fold(
                 onSuccess = { summary ->
                     _lastSafSummary.value = summary
-                    val partial = summary.failedMirrors > 0
+                    val partial = summary.failedMirrors > 0 || summary.failedDocuments > 0
                     triggerTaskCompletionReaction(!partial, TaskCompletionKind.BACKUP_TRANSFERRED)
                     _notice.value = BannerNotice(
-                        title = if (partial) "Markdown export incomplete" else "Export complete",
+                        title = if (partial) "Export incomplete" else "Export complete",
                         message = "Saved ${summary.fileName}. " + if (partial) {
-                            "${summary.failedMirrors} external mirror files could not be written."
+                            buildString {
+                                if (summary.failedMirrors > 0) {
+                                    append("${summary.failedMirrors} external mirror files could not be written. ")
+                                }
+                                if (summary.failedDocuments > 0) {
+                                    append("${summary.failedDocuments} documents had no readable file data and were exported without their contents. ")
+                                }
+                            }.trim()
                         } else "${summary.bundleMemories} memories, ${summary.bundleJournals} journal days, and ${summary.bundleDocuments} documents.",
                         isError = partial,
                     )
@@ -507,10 +514,17 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             result.fold(
                 onSuccess = { summary ->
                     _lastSafSummary.value = summary
-                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.BACKUP_TRANSFERRED)
+                    val partial = summary.failedDocuments > 0
+                    triggerTaskCompletionReaction(!partial, TaskCompletionKind.BACKUP_TRANSFERRED)
                     _notice.value = BannerNotice(
-                        title = "Import Complete",
-                        message = "Restored ${summary.fileName} — Memories: ${summary.memoriesBefore} → ${summary.memoriesAfter}, Journal days: ${summary.journalsBefore} → ${summary.journalsAfter}, Documents: ${summary.documentsBefore} → ${summary.documentsAfter}.",
+                        title = if (partial) "Import incomplete" else "Import Complete",
+                        message = "Restored ${summary.fileName} — Memories: ${summary.memoriesBefore} → ${summary.memoriesAfter}, Journal days: ${summary.journalsBefore} → ${summary.journalsAfter}, Documents: ${summary.documentsBefore} → ${summary.documentsAfter}." +
+                            if (partial) {
+                                " ${summary.failedDocuments} document(s) could not be restored because their file data could not be written; existing local copies were kept."
+                            } else {
+                                ""
+                            },
+                        isError = partial,
                     )
                 },
                 onFailure = { err ->

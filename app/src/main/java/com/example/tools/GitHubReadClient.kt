@@ -61,7 +61,7 @@ class GitHubReadClient {
     ): Result<String> = withContext(Dispatchers.IO) {
         val urlResult = buildContentsUrl(ownerRepo = ownerRepo, path = path, ref = ref)
         if (urlResult.isFailure) {
-            return@withContext Result.failure(urlResult.exceptionOrNull()!!)
+            return@withContext Result.failure(urlResult.exceptionOrNull() ?: IllegalStateException("Invalid GitHub contents URL."))
         }
 
         val request = buildGetRequest(url = urlResult.getOrThrow(), pat = pat)
@@ -124,7 +124,7 @@ class GitHubReadClient {
         }
         val urlResult = buildContentsUrl(ownerRepo = ownerRepo, path = path, ref = ref)
         if (urlResult.isFailure) {
-            return@withContext Result.failure(urlResult.exceptionOrNull()!!)
+            return@withContext Result.failure(urlResult.exceptionOrNull() ?: IllegalStateException("Invalid GitHub contents URL."))
         }
 
         val request = buildGetRequest(url = urlResult.getOrThrow(), pat = pat)

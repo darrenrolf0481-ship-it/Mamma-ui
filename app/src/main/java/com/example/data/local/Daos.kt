@@ -27,6 +27,9 @@ interface ChatMessageDao {
     @Query("SELECT * FROM (SELECT * FROM chat_messages ORDER BY createdAt DESC, id DESC LIMIT :limit) ORDER BY createdAt, id")
     fun observeRecent(limit: Int): Flow<List<ChatMessageEntity>>
 
+    @Query("SELECT COUNT(*) FROM chat_messages")
+    fun observeTotalCount(): Flow<Int>
+
     @Query("SELECT * FROM chat_messages WHERE role IN ('user','assistant') ORDER BY createdAt DESC, id DESC LIMIT :limit")
     suspend fun recentConversation(limit: Int): List<ChatMessageEntity>
 

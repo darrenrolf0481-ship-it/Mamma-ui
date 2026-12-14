@@ -28,7 +28,10 @@ fun ParsedBackup.planRestore(
         .filter { item -> byId[item.id]?.let { it.updatedAt < item.updatedAt } ?: true }
     val keepJournals = journalEntries.groupBy { it.date }.values.map { group -> group.maxBy { it.updatedAt } }
         .filter { item -> byDate[item.date]?.let { it.updatedAt < item.updatedAt } ?: true }
-    val keepDocuments = documents.groupBy { it.entity.id }.values.map { group -> group.maxBy { it.entity.updatedAt } }
+    // Defense in depth: a document without payload bytes can never be restored to a usable
+    // file, so it must not enter the write set (it still counts as skipped below).
+    val eligibleDocuments = documents.filter { it.bytes != null }
+    val keepDocuments = eligibleDocuments.groupBy { it.entity.id }.values.map { group -> group.maxBy { it.entity.updatedAt } }
         .filter { item -> byDocId[item.entity.id]?.let { it.updatedAt < item.entity.updatedAt } ?: true }
     return RestorePlan(
         memories = keepMemories,

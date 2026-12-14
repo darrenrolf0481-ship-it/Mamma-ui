@@ -45,6 +45,11 @@ class DiscordBridgeService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val messageMutex = Mutex()
+    // Serializes connect/disconnect transitions. The settings collector and onStartCommand
+    // both drive the lifecycle; without this they can overlap and swap client/policy/token
+    // mid-teardown. A monotonically increasing generation lets superseded requests no-op.
+    private val lifecycleMutex = Mutex()
+    @Volatile private var lifecycleGeneration = 0L
 
     private lateinit var settingsManager: EncryptedSettingsManager
     private lateinit var repository: CompanionRepository
@@ -102,12 +107,24 @@ class DiscordBridgeService : Service() {
     }
 
     override fun onDestroy() {
-        disconnectResources(finalState = DiscordConnectionState.STOPPED)
+        lifecycleGeneration++
         serviceScope.cancel()
+        disconnectResources(finalState = DiscordConnectionState.STOPPED)
         super.onDestroy()
     }
 
     private fun startBridgeConnection() {
+        val generation = ++lifecycleGeneration
+        serviceScope.launch {
+            lifecycleMutex.withLock {
+                if (generation == lifecycleGeneration) {
+                    startBridgeConnectionLocked()
+                }
+            }
+        }
+    }
+
+    private fun startBridgeConnectionLocked() {
         hasRecordedDisconnect = false
         val currentSettings = settingsManager.current()
         if (!currentSettings.discordEnabled ||
@@ -119,7 +136,7 @@ class DiscordBridgeService : Service() {
                     repository.recordDiagnostic(DiagnosticAction.DISCORD_CONNECT, ok = false)
                 }
             }
-            stopBridgeAndSelf(finalState = DiscordConnectionState.DISCONNECTED)
+            stopBridgeAndSelfLocked(finalState = DiscordConnectionState.DISCONNECTED)
             return
         }
 
@@ -277,6 +294,17 @@ class DiscordBridgeService : Service() {
     }
 
     private fun stopBridgeAndSelf(finalState: DiscordConnectionState) {
+        val generation = ++lifecycleGeneration
+        serviceScope.launch {
+            lifecycleMutex.withLock {
+                if (generation == lifecycleGeneration) {
+                    stopBridgeAndSelfLocked(finalState)
+                }
+            }
+        }
+    }
+
+    private fun stopBridgeAndSelfLocked(finalState: DiscordConnectionState) {
         disconnectResources(finalState)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()

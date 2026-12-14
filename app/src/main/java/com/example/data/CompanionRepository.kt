@@ -74,6 +74,8 @@ class CompanionRepository(
     private val documentStorageManager: DocumentStorageManager? = null,
 ) {
     fun chatMessages(limit: Int) = database.chatMessageDao().observeRecent(limit)
+
+    fun chatMessageCount() = database.chatMessageDao().observeTotalCount()
     val memories: Flow<List<MemoryEntity>> = database.memoryDao().observeAll()
     val journalEntries: Flow<List<JournalEntryEntity>> = database.journalDao().observeAll()
     val documents: Flow<List<DocumentEntity>> = database.documentDao().observeAll()
@@ -451,13 +453,15 @@ class CompanionRepository(
             )
         }
 
+        val missingDocumentFiles = docPayloads.count { it.bytes == null }
         return safBackupManager.writeBundleToFolder(treeUri, parts, obsidianFiles, externalDocs).fold(
             onSuccess = { report ->
-                recordDiagnostic(DiagnosticAction.SAF_EXPORT, ok = report.failedMirrors == 0)
+                recordDiagnostic(DiagnosticAction.SAF_EXPORT, ok = report.failedMirrors == 0 && missingDocumentFiles == 0)
                 Result.success(
                     SafTransferSummary(
                         fileName = report.fileName,
                         failedMirrors = report.failedMirrors,
+                        failedDocuments = missingDocumentFiles,
                         memoriesBefore = memoriesSnapshot.size,
                         memoriesAfter = memoriesSnapshot.size,
                         journalsBefore = journalsSnapshot.size,
@@ -494,7 +498,25 @@ class CompanionRepository(
     }
 
     suspend fun restore(preview: RestorePreview): SafTransferSummary {
-        val summary = database.withTransaction {
+        // Write document payloads BEFORE committing metadata, and only upsert documents
+        // whose bytes actually landed. A failed write therefore leaves any existing local
+        // document (metadata + file) untouched instead of stranding a broken record.
+        // (Orphan files for documents in a transaction that later fails are harmless:
+        // storage names are derived from the document id and are reused/overwritten.)
+        val writableDocumentIds = mutableSetOf<String>()
+        var failedDocuments = 0
+        for (docPayload in preview.plan.documents) {
+            val bytes = docPayload.bytes
+            val storage = documentStorageManager
+            if (bytes != null && storage != null &&
+                storage.writeBytes(docPayload.entity.storageFileName, bytes)
+            ) {
+                writableDocumentIds += docPayload.entity.id
+            } else {
+                failedDocuments++
+            }
+        }
+        return database.withTransaction {
             val memories = database.memoryDao().getAllOnce()
             val journals = database.journalDao().getAllOnce()
             val docs = database.documentDao().getAllOnce()
@@ -502,10 +524,11 @@ class CompanionRepository(
             check(plan == preview.plan) { "Local data changed. Review the backup again." }
             database.memoryDao().upsertAll(plan.memories)
             database.journalDao().upsertAll(plan.journals)
-            if (plan.documents.isNotEmpty()) {
-                database.documentDao().upsertAll(plan.documents.map { it.entity })
+            val restorableDocuments = plan.documents.filter { it.entity.id in writableDocumentIds }
+            if (restorableDocuments.isNotEmpty()) {
+                database.documentDao().upsertAll(restorableDocuments.map { it.entity })
             }
-            recordDiagnostic(DiagnosticAction.SAF_IMPORT, ok = true)
+            recordDiagnostic(DiagnosticAction.SAF_IMPORT, ok = failedDocuments == 0)
             SafTransferSummary(
                 fileName = preview.fileName,
                 memoriesBefore = memories.size,
@@ -517,14 +540,9 @@ class CompanionRepository(
                 documentsBefore = docs.size,
                 documentsAfter = database.documentDao().getAllOnce().size,
                 bundleDocuments = plan.documents.size,
+                failedDocuments = failedDocuments,
             )
         }
-        // Write restored document binary payloads back to app-private filesDir/documents/
-        for (docPayload in preview.plan.documents) {
-            val bytes = docPayload.bytes ?: continue
-            documentStorageManager?.writeBytes(docPayload.entity.storageFileName, bytes)
-        }
-        return summary
     }
 
     suspend fun saveSettings(updated: AppSettings): Result<Unit> {

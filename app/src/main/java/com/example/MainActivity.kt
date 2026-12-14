@@ -212,7 +212,12 @@ fun MamaCompanionApp(
             text = {
                 Text("${restore.fileName}\n\nImport ${plan.memories.size} memories, ${plan.journals.size} journal days, and ${plan.documents.size} documents. " +
                     "${plan.replacements} existing records will be replaced with newer versions. " +
-                    "${plan.skipped} older or duplicate records will be skipped.")
+                    "${plan.skipped} older or duplicate records will be skipped." +
+                    if (restore.bundle.documents.any { it.bytes == null }) {
+                        "\n\nNote: some documents in this backup have no file data and will be skipped."
+                    } else {
+                        ""
+                    })
             },
             confirmButton = {
                 TextButton(
@@ -306,9 +311,9 @@ fun MamaCompanionApp(
                     .widthIn(max = 840.dp)
                     .fillMaxSize(),
                 ) {
-                if (notice?.isError == true) {
+                notice?.takeIf { it.isError }?.let { currentNotice ->
                         NoticeBanner(
-                            notice = notice!!,
+                            notice = currentNotice,
                             onDismiss = { viewModel.dismissNotice() },
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
                         )

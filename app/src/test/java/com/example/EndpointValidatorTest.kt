@@ -2,10 +2,32 @@ package com.example
 
 import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EndpointValidatorTest {
+
+    @Test
+    fun publicWebUrlRejectsPrivateHostsButNotFcFdPrefixedHostnames() {
+        // Hostnames merely starting with fc/fd are public names, not IPv6 ULA literals.
+        assertTrue(EndpointValidator.validatePublicWebUrl("https://fdroid.org/repo") is UrlValidationResult.Valid)
+        assertTrue(EndpointValidator.validatePublicWebUrl("https://fc.example.com/page") is UrlValidationResult.Valid)
+
+        listOf(
+            "https://[fd00::1]/page",
+            "https://[fc00::1]/page",
+            "https://[fe80::1]/page",
+            "https://[::1]/page",
+            "https://192.168.1.10/page",
+            "https://10.0.0.5/page",
+            "https://localhost/page",
+        ).forEach { url ->
+            assertTrue("Expected private-host rejected for $url", EndpointValidator.validatePublicWebUrl(url) is UrlValidationResult.Invalid)
+        }
+        assertFalse(EndpointValidator.isPrivateOrLocalHost("fdroid.org"))
+        assertTrue(EndpointValidator.isPrivateOrLocalHost("fd00::1"))
+    }
 
     @Test
     fun llmEndpointAcceptsValidHttpsAndExactLoopback() {

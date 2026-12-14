@@ -27,6 +27,8 @@ data class SafTransferSummary(
     val documentsBefore: Int = 0,
     val documentsAfter: Int = 0,
     val bundleDocuments: Int = 0,
+    /** Documents whose file bytes were missing/unreadable (export) or could not be written (restore). */
+    val failedDocuments: Int = 0,
 )
 
 data class ExportReport(val fileName: String, val failedMirrors: Int)

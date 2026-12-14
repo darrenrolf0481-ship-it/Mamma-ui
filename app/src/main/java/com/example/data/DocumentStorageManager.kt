@@ -136,8 +136,18 @@ class DocumentStorageManager(private val context: Context) {
         if (bytes.size > MAX_DOCUMENT_BYTES) return@withContext false
         runCatching {
             val file = resolveSafeFile(storageFileName)
-            file.writeBytes(bytes)
-            true
+            // Write to a temp sibling first and rename into place, so a failed/interrupted
+            // write never truncates a previously good file (e.g. during restore).
+            val tempFile = File(documentsDir, "${file.name}.tmp-${System.nanoTime()}")
+            try {
+                tempFile.writeBytes(bytes)
+                if (!tempFile.renameTo(file)) {
+                    tempFile.copyTo(file, overwrite = true)
+                }
+                true
+            } finally {
+                runCatching { if (tempFile.exists()) tempFile.delete() }
+            }
         }.getOrDefault(false)
     }
 

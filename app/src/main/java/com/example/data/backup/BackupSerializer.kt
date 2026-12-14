@@ -273,8 +273,8 @@ object BackupSerializer {
                     body = item.body,
                     tags = item.tags.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", "),
                     pinned = item.pinned,
-                    createdAt = if (item.createdAt > 0) item.createdAt else now,
-                    updatedAt = if (item.updatedAt > 0) item.updatedAt else now,
+                    createdAt = if (item.createdAt > 0) item.createdAt else item.updatedAt,
+                    updatedAt = item.updatedAt,
                 )
             }
             val journalEntities = bundle.journalEntries
@@ -287,17 +287,18 @@ object BackupSerializer {
                         updatedAt = if (item.updatedAt > 0) item.updatedAt else now,
                     )
                 }
-            val documentPayloads = bundle.documents.map { item ->
+            val documentPayloads = bundle.documents.mapNotNull { item ->
+                // A document without embedded file bytes (exports made while its stored file
+                // was missing, or hand-edited bundles) must not be restored: upserting its
+                // metadata would create a permanently broken record pointing at no file.
+                // Skip it here so it never enters the restore plan.
+                val encodedBytes = item.contentBase64?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val resolvedId = item.id.ifBlank { UUID.randomUUID().toString() }
-                val decodedBytes = item.contentBase64
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { encoded ->
-                        val bytes = Base64.getDecoder().decode(encoded)
-                        require(bytes.size <= DocumentStorageManager.MAX_DOCUMENT_BYTES) {
-                            "Document in backup exceeds size cap."
-                        }
-                        bytes
+                val decodedBytes: ByteArray = Base64.getDecoder().decode(encodedBytes).also { bytes ->
+                    require(bytes.size <= DocumentStorageManager.MAX_DOCUMENT_BYTES) {
+                        "Document in backup exceeds size cap."
                     }
+                }
                 val safeStorageName = DocumentStorageManager.safeStorageFileName(resolvedId)
                 BackupDocumentPayload(
                     entity = DocumentEntity(
@@ -314,8 +315,8 @@ object BackupSerializer {
                         tags = item.tags.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", "),
                         extractedText = item.extractedText,
                         storageFileName = safeStorageName,
-                        createdAt = if (item.createdAt > 0) item.createdAt else now,
-                        updatedAt = if (item.updatedAt > 0) item.updatedAt else now,
+                        createdAt = if (item.createdAt > 0) item.createdAt else item.updatedAt,
+                        updatedAt = item.updatedAt,
                     ),
                     bytes = decodedBytes,
                 )

@@ -519,10 +519,18 @@ class EncryptedSettingsManager(
 
         /**
          * If the Keystore keyset becomes unreadable (for example, after device security reset),
-         * remove only the broken encrypted file and recreate a new EncryptedSharedPreferences.
+         * preserve a copy of the broken encrypted file for possible manual recovery, then
+         * remove it and recreate a new EncryptedSharedPreferences.
          * Never falls back to unencrypted SharedPreferences.
          */
         private fun recoverCorruptedEncryptedPrefs(context: Context): SharedPreferences {
+            runCatching {
+                val prefsFile = java.io.File(context.dataDir, "shared_prefs/$PREFS_FILE_NAME.xml")
+                if (prefsFile.isFile) {
+                    val preserved = java.io.File(context.dataDir, "shared_prefs/$PREFS_FILE_NAME.corrupted-${System.currentTimeMillis()}.xml")
+                    prefsFile.copyTo(preserved, overwrite = false)
+                }
+            }
             context.deleteSharedPreferences(PREFS_FILE_NAME)
             return openEncryptedPrefs(context)
         }

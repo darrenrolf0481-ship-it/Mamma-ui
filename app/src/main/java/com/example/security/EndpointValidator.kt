@@ -118,7 +118,13 @@ object EndpointValidator {
         if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
             return true
         }
-        if (host == "::1" || host == "::" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+        // IPv6 ULA/link-local checks must only apply to IPv6 literals (hosts containing ':').
+        // Applying the fc/fd prefix test to hostnames would wrongly block public domains
+        // such as fdroid.org or fc* name hosts.
+        val isIpv6Literal = ':' in host
+        if (host == "::1" || host == "::" || host.startsWith("fe80:") ||
+            (isIpv6Literal && (host.startsWith("fc") || host.startsWith("fd")))
+        ) {
             return true
         }
         val ipv4Parts = host.split('.')

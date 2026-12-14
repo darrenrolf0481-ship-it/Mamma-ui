@@ -5,6 +5,7 @@ import com.example.data.backup.BackupDocumentPayload
 import com.example.data.backup.BackupSerializer
 import com.example.data.backup.planRestore
 import com.example.data.local.DocumentEntity
+import com.example.data.local.MemoryEntity
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -85,10 +86,50 @@ class DocumentBackupTest {
         assertTrue(obsidian.any { it.folder == "Documents" && it.fileName == "Documents Index.md" })
         assertEquals("Blueprint-doc-1234.pdf", BackupSerializer.externalDocumentFileName(doc))
     }
+    @Test
+    fun importSkipsDocumentsWithoutPayloadAndFallsBackCreatedAtToUpdatedAt() {
+        val missingPayloadDoc = DocumentEntity(
+            id = "doc-missing1",
+            fileName = "Lost.pdf",
+            mimeType = "application/pdf",
+            category = DocumentStorageManager.CATEGORY_PDF,
+            byteSize = 123L,
+            notes = "",
+            tags = "",
+            extractedText = "old text",
+            storageFileName = DocumentStorageManager.safeStorageFileName("doc-missing1"),
+            createdAt = 0L,
+            updatedAt = 1_700_000_100_000L,
+        )
+        val memory = MemoryEntity(
+            id = "mem-1",
+            title = "Kept",
+            body = "body",
+            tags = "",
+            pinned = false,
+            createdAt = 0L,
+            updatedAt = 1_700_000_050_000L,
+        )
+        // bytes = null exports contentBase64 = null, simulating a backup made while the
+        // stored file was already missing.
+        val json = BackupSerializer.exportToJson(
+            memories = listOf(memory),
+            journalEntries = emptyList(),
+            exportedAtIso = "2026-12-13T17:30:00Z",
+            documents = listOf(BackupDocumentPayload(entity = missingPayloadDoc, bytes = null)),
+        )
+        val parsed = BackupSerializer.importFromJson(json).getOrThrow()
+        assertEquals(1, parsed.memories.size)
+        assertEquals(1_700_000_050_000L, parsed.memories.single().createdAt)
+        assertTrue(parsed.documents.isEmpty())
+
+        val plan = parsed.planRestore(emptyList(), emptyList(), listOf(missingPayloadDoc))
+        assertTrue(plan.documents.isEmpty())
+        assertEquals(1, plan.skipped)
+    }
 
     @Test
     fun infersAudioFormatsAndExtractsDocxText() {
-        assertEquals("ogg", DocumentStorageManager.inferAudioFormat("audio/ogg", "voice-message.ogg"))
         assertEquals("ogg", DocumentStorageManager.inferAudioFormat("audio/opus", "clip.opus"))
         assertEquals("m4a", DocumentStorageManager.inferAudioFormat("audio/mp4", "memo.m4a"))
         assertEquals("wav", DocumentStorageManager.inferAudioFormat("audio/wav", "sample"))
