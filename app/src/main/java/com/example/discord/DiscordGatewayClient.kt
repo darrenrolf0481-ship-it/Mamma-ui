@@ -64,6 +64,10 @@ class DiscordGatewayClient(
     private val activeSocket = AtomicReference<WebSocket?>(null)
     private val lastSequence = AtomicReference<Long?>(null)
     @Volatile
+    private var sessionId: String? = null
+    @Volatile
+    private var heartbeatAckPending = false
+    @Volatile
     private var heartbeatJob: Job? = null
     @Volatile
     private var reconnectJob: Job? = null
@@ -95,6 +99,8 @@ class DiscordGatewayClient(
         reconnectJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
+        heartbeatAckPending = false
+        sessionId = null
         activeSocket.getAndSet(null)?.close(1000, "User stopped bridge")
         lastSequence.set(null)
         onStateChanged(finalState)
@@ -111,6 +117,7 @@ class DiscordGatewayClient(
 
         heartbeatJob?.cancel()
         activeSocket.getAndSet(null)?.cancel()
+        heartbeatAckPending = false
         onStateChanged(DiscordConnectionState.CONNECTING)
 
         val request = Request.Builder()
@@ -135,10 +142,16 @@ class DiscordGatewayClient(
 
     private fun startHeartbeat(intervalMs: Long) {
         heartbeatJob?.cancel()
+        heartbeatAckPending = false
         val safeInterval = intervalMs.coerceIn(5_000L, 120_000L)
         heartbeatJob = scope.launch(Dispatchers.IO) {
             delay((safeInterval * 0.25).toLong().coerceAtLeast(1_000L))
             while (isActive && !isStopped.get()) {
+                if (heartbeatAckPending) {
+                    // The previous heartbeat was never ACKed — the socket is silently dead.
+                    activeSocket.get()?.close(4000, "Heartbeat ACK timeout")
+                    return@launch
+                }
                 sendHeartbeat()
                 delay(safeInterval)
             }
@@ -152,7 +165,34 @@ class DiscordGatewayClient(
                 "d" to lastSequence.get(),
             )
         )
-        activeSocket.get()?.send(payload)
+        val ws = activeSocket.get()
+        if (ws != null && ws.send(payload)) {
+            heartbeatAckPending = true
+        }
+    }
+
+    /**
+     * After HELLO, resume the prior gateway session when possible (OP 6 RESUME with the stored
+     * session id + last sequence) instead of burning a fresh IDENTIFY on every reconnect.
+     */
+    private fun sendResumeOrIdentify() {
+        val sid = sessionId
+        val seq = lastSequence.get()
+        if (sid != null && seq != null) {
+            val payload = mapAdapter.toJson(
+                mapOf<String, Any?>(
+                    "op" to OP_RESUME,
+                    "d" to mapOf(
+                        "token" to currentToken,
+                        "session_id" to sid,
+                        "seq" to seq,
+                    ),
+                )
+            )
+            activeSocket.get()?.send(payload)
+        } else {
+            sendIdentify()
+        }
     }
 
     private fun sendIdentify() {
@@ -208,18 +248,61 @@ class DiscordGatewayClient(
             .post(bodyJson.toRequestBody(jsonMediaType))
             .build()
 
-        try {
-            restClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(IOException("Discord API returned HTTP ${response.code}."))
+        var attempt = 0
+        while (true) {
+            attempt++
+            val outcome = try {
+                restClient.newCall(request).execute().use { response ->
+                    when {
+                        response.code == 429 -> {
+                            val retryMs = parseRateLimitRetryMs(response)
+                            if (attempt < MAX_POST_ATTEMPTS && retryMs > 0) {
+                                PostOutcome.RateLimited(retryMs)
+                            } else {
+                                PostOutcome.Failure(
+                                    IOException("Discord API rate limited the reply.")
+                                )
+                            }
+                        }
+                        !response.isSuccessful -> PostOutcome.Failure(
+                            IOException("Discord API returned HTTP ${response.code}.")
+                        )
+                        else -> PostOutcome.Success
+                    }
                 }
-                Result.success(Unit)
+            } catch (_: IOException) {
+                PostOutcome.Failure(IOException("Discord REST post failed."))
+            } catch (_: Exception) {
+                PostOutcome.Failure(IOException("Unexpected Discord REST error."))
             }
-        } catch (_: IOException) {
-            Result.failure(IOException("Discord REST post failed."))
-        } catch (_: Exception) {
-            Result.failure(IOException("Unexpected Discord REST error."))
+
+            when (outcome) {
+                PostOutcome.Success -> return@withContext Result.success(Unit)
+                is PostOutcome.RateLimited -> delay(outcome.retryAfterMs)
+                is PostOutcome.Failure -> return@withContext Result.failure(outcome.error)
+            }
         }
+    }
+
+    /**
+     * Reads Discord's rate-limit hint: `Retry-After` header first, then the JSON body's
+     * `retry_after` field (float seconds). Clamped to [MIN_RETRY_DELAY_MS]..[MAX_RETRY_DELAY_MS].
+     */
+    private fun parseRateLimitRetryMs(response: Response): Long {
+        response.header("Retry-After")?.trim()?.toDoubleOrNull()?.let { seconds ->
+            return (seconds * 1000).toLong().coerceIn(MIN_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS)
+        }
+        val body = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+        val seconds = runCatching {
+            (mapAdapter.fromJson(body)?.get("retry_after") as? Number)?.toDouble()
+        }.getOrNull() ?: return DEFAULT_RETRY_DELAY_MS
+        return (seconds * 1000).toLong().coerceIn(MIN_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS)
+    }
+
+    private sealed interface PostOutcome {
+        data object Success : PostOutcome
+        data class RateLimited(val retryAfterMs: Long) : PostOutcome
+        data class Failure(val error: IOException) : PostOutcome
     }
 
     suspend fun downloadAttachment(
@@ -285,7 +368,11 @@ class DiscordGatewayClient(
                 OP_HELLO -> {
                     val interval = (data?.get("heartbeat_interval") as? Number)?.toLong() ?: 41_250L
                     startHeartbeat(interval)
-                    sendIdentify()
+                    sendResumeOrIdentify()
+                }
+
+                OP_HEARTBEAT_ACK -> {
+                    heartbeatAckPending = false
                 }
 
                 OP_HEARTBEAT -> {
@@ -300,6 +387,7 @@ class DiscordGatewayClient(
 
                 OP_INVALID_SESSION -> {
                     heartbeatJob?.cancel()
+                    sessionId = null
                     lastSequence.set(null)
                     webSocket.close(4000, "Invalid session")
                     scheduleReconnect(5_000L)
@@ -308,9 +396,15 @@ class DiscordGatewayClient(
                 OP_DISPATCH -> {
                     when (eventType) {
                         "READY" -> {
+                            sessionId = data?.get("session_id") as? String
                             val userObj = data?.get("user") as? Map<*, *>
                             val selfId = (userObj?.get("id") as? String).orEmpty()
                             onReady(selfId)
+                            onStateChanged(DiscordConnectionState.CONNECTED)
+                            reportConnectOutcome(true)
+                        }
+
+                        "RESUMED" -> {
                             onStateChanged(DiscordConnectionState.CONNECTED)
                             reportConnectOutcome(true)
                         }
@@ -367,13 +461,19 @@ class DiscordGatewayClient(
         private const val OP_DISPATCH = 0
         private const val OP_HEARTBEAT = 1
         private const val OP_IDENTIFY = 2
+        private const val OP_RESUME = 6
         private const val OP_RECONNECT = 7
         private const val OP_INVALID_SESSION = 9
         private const val OP_HELLO = 10
+        private const val OP_HEARTBEAT_ACK = 11
 
         // GUILD_MESSAGES (1<<9 = 512) | DIRECT_MESSAGES (1<<12 = 4096) | MESSAGE_CONTENT (1<<15 = 32768)
         private const val GATEWAY_INTENTS = (1 shl 9) or (1 shl 12) or (1 shl 15)
         private const val RECONNECT_DELAY_MS = 5_000L
+        private const val MAX_POST_ATTEMPTS = 3
+        private const val MIN_RETRY_DELAY_MS = 500L
+        private const val MAX_RETRY_DELAY_MS = 10_000L
+        private const val DEFAULT_RETRY_DELAY_MS = 2_000L
         const val MAX_ATTACHMENTS_PER_MESSAGE = 4
 
         fun parseAttachments(raw: Any?): List<DiscordAttachment> {

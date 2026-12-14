@@ -16,6 +16,7 @@ import com.example.data.backup.SafTransferSummary
 import com.example.data.local.AppDatabase
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DiagnosticLogEntity
+import com.example.data.local.DocumentContextSummary
 import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
@@ -167,7 +168,9 @@ class CompanionRepository(
             }
         }.trim()
 
-        val relevantContext = buildLocalContextPrompt(promptText, currentSettings)
+        val relevantContext = withContext(Dispatchers.Default) {
+            buildLocalContextPrompt(promptText, currentSettings)
+        }
         val recentHistory = database.chatMessageDao().recentConversation(19).asReversed() + pending
         val outgoingMessages = buildList {
             add(OpenAiChatMessage(role = "system", content = relevantContext))
@@ -249,7 +252,9 @@ class CompanionRepository(
             return Result.failure(IllegalStateException("LLM Model ID and API Key must be configured."))
         }
 
-        val relevantContext = buildLocalContextPrompt(prompt, currentSettings)
+        val relevantContext = withContext(Dispatchers.Default) {
+            buildLocalContextPrompt(prompt, currentSettings)
+        }
         val outgoingMessages = listOf(
             OpenAiChatMessage(role = "system", content = relevantContext),
             OpenAiChatMessage(role = "user", content = prompt, attachments = attachments),
@@ -751,7 +756,7 @@ class CompanionRepository(
         }
 
         override suspend fun documentList(query: String, limit: Int): String {
-            val all = database.documentDao().getAllOnce()
+            val all = database.documentDao().getContextSummariesOnce()
             if (all.isEmpty()) return "No uploaded documents stored yet."
             val q = query.trim().lowercase()
             val matches = if (q.isEmpty()) {
@@ -775,22 +780,23 @@ class CompanionRepository(
 
         override suspend fun documentRead(idOrName: String): String {
             val needle = idOrName.trim().lowercase()
-            val all = database.documentDao().getAllOnce()
-            val match = all.firstOrNull {
+            val match = database.documentDao().getContextSummariesOnce().firstOrNull {
                 it.id.equals(needle, ignoreCase = true) ||
                     it.id.lowercase().startsWith(needle) ||
                     it.fileName.equals(needle, ignoreCase = true) ||
                     it.fileName.lowercase().contains(needle)
             } ?: return "No uploaded document found matching '$idOrName'."
+            val full = database.documentDao().findById(match.id)
             val sizeLabel = DocumentStorageManager.formatByteSize(match.byteSize)
             return buildString {
                 appendLine("Document: ${match.fileName}")
                 appendLine("Category: ${match.category} | MIME: ${match.mimeType} | Size: $sizeLabel")
                 if (match.tags.isNotBlank()) appendLine("Tags: ${match.tags}")
                 if (match.notes.isNotBlank()) appendLine("Notes: ${match.notes}")
-                if (match.extractedText.isNotBlank()) {
+                val extracted = full?.extractedText.orEmpty()
+                if (extracted.isNotBlank()) {
                     appendLine()
-                    appendLine(match.extractedText.take(6000))
+                    appendLine(extracted.take(6000))
                 }
             }.trim()
         }
@@ -910,7 +916,7 @@ class CompanionRepository(
             emptyList()
         }
         val uploadedDocuments = if (currentSettings.includeMemoryContext) {
-            database.documentDao().getAllOnce().take(10)
+            database.documentDao().getContextSummariesOnce().take(10)
         } else {
             emptyList()
         }
@@ -979,6 +985,8 @@ class CompanionRepository(
     }
 
     companion object {
+        private const val MAX_MEMORY_PROMPT_BODY_CHARS = 600
+
         private fun normalizeMemoryKey(text: String): String =
             text.trim().replace(Regex("\\s+"), " ").lowercase()
 
@@ -1008,7 +1016,7 @@ class CompanionRepository(
             currentSettings: AppSettings,
             localMemories: List<MemoryEntity>,
             supermemoryHits: List<com.example.tools.SupermemoryHit>,
-            uploadedDocuments: List<DocumentEntity>,
+            uploadedDocuments: List<DocumentContextSummary>,
             recentJournals: List<JournalEntryEntity>,
             supermemoryReady: Boolean,
         ): String = buildString {
@@ -1029,7 +1037,8 @@ class CompanionRepository(
             val unifiedMemoryLines = buildList {
                 localMemories.forEach { m ->
                     val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
-                    val entry = "${m.title}$tagSuffix: ${m.body}"
+                    val bodySnippet = m.body.take(MAX_MEMORY_PROMPT_BODY_CHARS)
+                    val entry = "${m.title}$tagSuffix: $bodySnippet"
                     seen += normalizeMemoryKey(m.body)
                     seen += normalizeMemoryKey("${m.title}: ${m.body}")
                     seen += normalizeMemoryKey(entry)

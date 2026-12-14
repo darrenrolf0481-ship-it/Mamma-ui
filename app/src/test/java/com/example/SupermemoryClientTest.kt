@@ -1,7 +1,7 @@
 package com.example
 
 import com.example.data.CompanionRepository
-import com.example.data.local.DocumentEntity
+import com.example.data.local.DocumentContextSummary
 import com.example.data.local.MemoryEntity
 import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor
@@ -90,14 +90,12 @@ class SupermemoryClientTest {
             SupermemoryHit(content = "Mama remembers the sunset porch talk.", score = 0.85),
         )
         val docs = listOf(
-            DocumentEntity(
+            DocumentContextSummary(
                 id = "doc-12345678",
                 fileName = "notes.txt",
                 mimeType = "text/plain",
                 category = "text",
                 byteSize = 512L,
-                storageFileName = "doc-12345678.txt",
-                extractedText = "sample",
                 notes = "",
                 tags = "",
                 createdAt = 1L,

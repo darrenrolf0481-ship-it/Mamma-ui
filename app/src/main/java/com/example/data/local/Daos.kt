@@ -6,6 +6,22 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Lightweight projection of [DocumentEntity] that omits `extractedText` and `storageFileName`
+ * so context building and tool listings never load file payloads they don't need.
+ */
+data class DocumentContextSummary(
+    val id: String,
+    val fileName: String,
+    val mimeType: String,
+    val category: String,
+    val byteSize: Long,
+    val notes: String,
+    val tags: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
 @Dao
 interface ChatMessageDao {
     @Query("SELECT * FROM (SELECT * FROM chat_messages ORDER BY createdAt DESC, id DESC LIMIT :limit) ORDER BY createdAt, id")
@@ -75,6 +91,12 @@ interface DocumentDao {
 
     @Query("SELECT * FROM documents ORDER BY updatedAt DESC")
     suspend fun getAllOnce(): List<DocumentEntity>
+
+    @Query(
+        "SELECT id, fileName, mimeType, category, byteSize, notes, tags, createdAt, updatedAt " +
+            "FROM documents ORDER BY updatedAt DESC"
+    )
+    suspend fun getContextSummariesOnce(): List<DocumentContextSummary>
 
     @Query("SELECT * FROM documents WHERE id = :id LIMIT 1")
     suspend fun findById(id: String): DocumentEntity?

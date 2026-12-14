@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +55,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -61,6 +65,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -73,12 +78,15 @@ import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.JournalScreen
 import com.example.ui.screens.MemoryVaultScreen
 import com.example.ui.screens.SettingsStatusScreen
+import com.example.security.EncryptedSettingsManager
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.MamaCompanionTheme
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.WorkspaceVioletGlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,8 +97,37 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             MamaCompanionTheme {
-                MamaCompanionApp()
+                MamaCompanionRoot()
             }
+        }
+    }
+}
+
+/**
+ * Warms the Keystore-backed [EncryptedSettingsManager] singleton on [Dispatchers.IO] before the
+ * first composition, so [CompanionViewModel] construction never pays encrypted-prefs disk I/O
+ * on the main thread. The ViewModel's `create()` call then hits the already-open instance.
+ */
+@Composable
+private fun MamaCompanionRoot() {
+    val context = LocalContext.current
+    var settingsReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            EncryptedSettingsManager.create(context.applicationContext)
+        }
+        settingsReady = true
+    }
+    if (settingsReady) {
+        MamaCompanionApp()
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(color = CyanPrimary)
         }
     }
 }

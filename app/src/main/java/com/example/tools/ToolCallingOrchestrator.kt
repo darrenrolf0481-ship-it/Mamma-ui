@@ -12,6 +12,8 @@ import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.LocalDate
 
@@ -374,11 +376,15 @@ class ToolCallingOrchestrator(
             )
 
             for (call in acceptedCalls) {
-                val output = executeToolCall(
-                    call = call,
-                    settings = settings,
-                    mcpWireToRemoteName = mcpWireToRemoteName,
-                )
+                // Tool bodies do Room scans and argument parsing — keep that CPU work off Main.
+                // Network calls inside still hop to Dispatchers.IO via their own withContext.
+                val output = withContext(Dispatchers.Default) {
+                    executeToolCall(
+                        call = call,
+                        settings = settings,
+                        mcpWireToRemoteName = mcpWireToRemoteName,
+                    )
+                }
                 workingMessages += OpenAiChatMessage(
                     role = "tool",
                     toolCallId = call.id,

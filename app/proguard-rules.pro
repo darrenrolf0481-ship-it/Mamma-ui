@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Moshi: generated *JsonAdapter classes are resolved by name at runtime
+# (rawType.name + "JsonAdapter"), so adapter and model class names must survive R8.
+-keep class **JsonAdapter { *; }
+-keepnames class com.example.data.backup.**
+-keepnames class com.example.data.network.**
+-keepnames class com.example.tools.**
+-keepattributes Signature,*Annotation*

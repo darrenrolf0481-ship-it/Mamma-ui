@@ -4,7 +4,6 @@ import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -49,7 +48,7 @@ class PiperTtsClient(
     private val httpClient: OkHttpClient = defaultHttpClient(),
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val moshi = Moshi.Builder().build()
     private val mapAdapter = moshi.adapter<Map<String, Any?>>(
         Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
     )

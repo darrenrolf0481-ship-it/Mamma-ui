@@ -180,12 +180,18 @@ object BackupSerializer {
             days: List<JournalEntryEntity>,
             docs: List<BackupDocumentPayload>,
         ) {
-            val json = exportToJson(notes, days, time, docs)
-            if (json.toByteArray(Charsets.UTF_8).size <= limit) {
-                parts += json
-                return
-            }
             val total = notes.size + days.size + docs.size
+            // Estimate size before serializing: rendering the entire vault into one JSON string
+            // just to measure it can itself exhaust memory on large backups. Multi-record subsets
+            // whose estimate exceeds the limit are split without serializing; single records are
+            // always serialized once so borderline cases keep the old fit-or-throw semantics.
+            if (total == 1 || estimateBundleChars(notes, days, docs) <= limit) {
+                val json = exportToJson(notes, days, time, docs)
+                if (json.toByteArray(Charsets.UTF_8).size <= limit) {
+                    parts += json
+                    return
+                }
+            }
             if (total <= 1) {
                 throw BackupTooLargeException("One record exceeds the backup size limit. Shorten it before exporting.")
             }
@@ -198,6 +204,46 @@ object BackupSerializer {
         }
         encode(memories, journals, documents)
         return parts
+    }
+
+    /**
+     * Conservative size estimate (in chars) for one JSON string field, weighted ~2x for
+     * UTF-8 and escape headroom. Used only to gate serialization — the emitted part is
+     * always verified against the real byte limit afterwards.
+     */
+    private fun estimatedFieldChars(raw: String): Long = raw.length.toLong() * 2 + 4
+
+    private fun estimateMemoryChars(m: MemoryEntity): Long =
+        160L + estimatedFieldChars(m.id) + estimatedFieldChars(m.title) +
+            estimatedFieldChars(m.body) + estimatedFieldChars(m.tags) + 16L
+
+    private fun estimateJournalChars(j: JournalEntryEntity): Long =
+        128L + estimatedFieldChars(j.date) + estimatedFieldChars(j.title) +
+            estimatedFieldChars(j.body) + 16L
+
+    private fun estimateDocumentChars(p: BackupDocumentPayload): Long {
+        val e = p.entity
+        // Base64 expands payload bytes by ~4/3 plus padding.
+        val payloadChars = p.bytes?.let { bytes ->
+            4L * ((bytes.size.toLong() + 2L) / 3L) + 8L
+        } ?: 0L
+        return 256L + estimatedFieldChars(e.id) + estimatedFieldChars(e.fileName) +
+            estimatedFieldChars(e.mimeType) + estimatedFieldChars(e.category) +
+            estimatedFieldChars(e.notes) + estimatedFieldChars(e.tags) +
+            estimatedFieldChars(e.extractedText) + estimatedFieldChars(e.storageFileName) +
+            payloadChars + 24L
+    }
+
+    private fun estimateBundleChars(
+        notes: List<MemoryEntity>,
+        days: List<JournalEntryEntity>,
+        docs: List<BackupDocumentPayload>,
+    ): Long {
+        var total = 768L // bundle envelope: schemaVersion, exportedAt, counts, braces
+        notes.forEach { total += estimateMemoryChars(it) }
+        days.forEach { total += estimateJournalChars(it) }
+        docs.forEach { total += estimateDocumentChars(it) }
+        return total
     }
 
     fun importFromJson(rawJson: String): Result<ParsedBackup> {
