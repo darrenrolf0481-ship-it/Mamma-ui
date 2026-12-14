@@ -1,10 +1,14 @@
 package com.example
 
+import com.example.data.CompanionRepository
+import com.example.data.local.DocumentEntity
+import com.example.data.local.MemoryEntity
 import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor
 import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
 import com.example.tools.SupermemoryClient
+import com.example.tools.SupermemoryHit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,5 +70,121 @@ class SupermemoryClientTest {
         val safe = DiagnosticRedactor.redactSecrets("Auth failed for sm_live_MAMA1234567890")
         assertFalse(safe.contains("sm_live_MAMA1234567890"))
         assertTrue(safe.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun systemPromptUnifiesLocalAndSupermemoryIntoSingleMemoriesSection() {
+        val local = listOf(
+            MemoryEntity(
+                id = "m1",
+                title = "Favorite tea",
+                body = "Chamomile with honey",
+                tags = "preferences",
+                pinned = true,
+                createdAt = 1L,
+                updatedAt = 2L,
+            )
+        )
+        val cloudHits = listOf(
+            SupermemoryHit(content = "Chamomile with honey", score = 0.91), // duplicate of local body
+            SupermemoryHit(content = "Mama remembers the sunset porch talk.", score = 0.85),
+        )
+        val docs = listOf(
+            DocumentEntity(
+                id = "doc-12345678",
+                fileName = "notes.txt",
+                mimeType = "text/plain",
+                category = "text",
+                byteSize = 512L,
+                storageFileName = "doc-12345678.txt",
+                extractedText = "sample",
+                notes = "",
+                tags = "",
+                createdAt = 1L,
+                updatedAt = 2L,
+            )
+        )
+
+        val prompt = CompanionRepository.formatSystemContextPrompt(
+            currentSettings = AppSettings(
+                supermemoryEnabled = true,
+                supermemoryApiKey = "sm_test_key_1234",
+            ),
+            localMemories = local,
+            supermemoryHits = cloudHits,
+            uploadedDocuments = docs,
+            recentJournals = emptyList(),
+            supermemoryReady = true,
+        )
+
+        assertTrue(prompt.contains("one unified memory"))
+        assertTrue(prompt.contains("Your memories:"))
+        assertTrue(prompt.contains("Favorite tea [tags: preferences]: Chamomile with honey"))
+        assertTrue(prompt.contains("Mama remembers the sunset porch talk."))
+        // Must not split Supermemory into a separate "cloud memories" section
+        assertFalse(prompt.contains("Recalled Supermemory cloud memories"))
+        // Deduplicates exact match with local memory body
+        assertEquals(1, Regex("Chamomile with honey").findAll(prompt).count())
+        // Unified memories appear together before uploaded documents
+        assertTrue(prompt.indexOf("Mama remembers the sunset porch talk.") < prompt.indexOf("Uploaded documents in local Vault"))
+    }
+
+    @Test
+    fun unifiedMemorySearchIncludesSupermemoryEvenWhenLocalVaultIsEmpty() {
+        val result = CompanionRepository.formatUnifiedMemorySearchResults(
+            localMatches = emptyList(),
+            supermemoryHits = listOf(SupermemoryHit(content = "Porch talk at sunset.", score = 0.88)),
+            hasAnyLocalMemories = false,
+            supermemoryReady = true,
+        )
+        assertTrue(result.contains("- Porch talk at sunset."))
+        assertFalse(result.contains("No memories stored yet."))
+
+        val emptyWithSupermemory = CompanionRepository.formatUnifiedMemorySearchResults(
+            localMatches = emptyList(),
+            supermemoryHits = emptyList(),
+            hasAnyLocalMemories = false,
+            supermemoryReady = true,
+        )
+        assertEquals("No matching memories found.", emptyWithSupermemory)
+
+        val emptyLocalOnly = CompanionRepository.formatUnifiedMemorySearchResults(
+            localMatches = emptyList(),
+            supermemoryHits = emptyList(),
+            hasAnyLocalMemories = false,
+            supermemoryReady = false,
+        )
+        assertEquals("No memories stored yet.", emptyLocalOnly)
+    }
+
+    @Test
+    fun mirroredMemoryFormatDeduplicatesCleanlyAgainstLocalVault() {
+        val formatted = CompanionRepository.formatMemoryForSupermemory(
+            title = "Coffee order",
+            body = "Oat milk cortado",
+            tags = "preferences, drinks, preferences",
+        )
+        assertEquals("Coffee order [tags: preferences, drinks]: Oat milk cortado", formatted)
+
+        val local = listOf(
+            MemoryEntity(
+                id = "m-coffee",
+                title = "Coffee order",
+                body = "Oat milk cortado",
+                tags = "preferences, drinks",
+                pinned = false,
+                createdAt = 1L,
+                updatedAt = 2L,
+            )
+        )
+        val prompt = CompanionRepository.formatSystemContextPrompt(
+            currentSettings = AppSettings(supermemoryEnabled = true, supermemoryApiKey = "sm_test_key_1234"),
+            localMemories = local,
+            supermemoryHits = listOf(SupermemoryHit(content = formatted, score = 0.99)),
+            uploadedDocuments = emptyList(),
+            recentJournals = emptyList(),
+            supermemoryReady = true,
+        )
+        assertEquals(1, Regex("Oat milk cortado").findAll(prompt).count())
     }
 }

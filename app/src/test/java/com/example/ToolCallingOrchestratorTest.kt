@@ -582,5 +582,53 @@ class ToolCallingOrchestratorTest {
         )
         assertFalse(capturedSystem.contains("- web_search:"))
     }
+
+    @Test
+    fun supermemoryToolDescriptionsAndSummaryFrameUnifiedMemory() = runTest {
+        val env = RecordingEnv()
+        var capturedSystem = ""
+        var capturedTools: List<OpenAiToolDefinition> = emptyList()
+        val gateway = object : ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                capturedSystem = messages.firstOrNull { it.role == "system" }?.content.orEmpty()
+                capturedTools = tools
+                return Result.success(LlmTurnResponse(content = "OK"))
+            }
+        }
+
+        val settings = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "test/model",
+            llmApiKey = "sk-test-12345678",
+            supermemoryEnabled = true,
+            supermemoryApiKey = "sm_valid_key_123456",
+            supermemoryContainerTag = "darren-sage",
+        )
+        ToolCallingOrchestrator(gateway = gateway, env = env).runConversation(
+            settings = settings,
+            initialMessages = listOf(
+                OpenAiChatMessage(role = "system", content = "You are ADHD."),
+                OpenAiChatMessage(role = "user", content = "What do you remember?"),
+            ),
+        )
+
+        val memSearchDesc = capturedTools.first { it.function.name == ToolCallingOrchestrator.TOOL_MEMORY_SEARCH }.function.description
+        val memSaveDesc = capturedTools.first { it.function.name == ToolCallingOrchestrator.TOOL_MEMORY_SAVE }.function.description
+        val smSearchDesc = capturedTools.first { it.function.name == ToolCallingOrchestrator.TOOL_SUPERMEMORY_SEARCH }.function.description
+        val smAddDesc = capturedTools.first { it.function.name == ToolCallingOrchestrator.TOOL_SUPERMEMORY_ADD }.function.description
+
+        assertTrue(memSearchDesc.contains("Supermemory"))
+        assertTrue(memSaveDesc.contains("Supermemory"))
+        assertFalse(smSearchDesc.contains("optional cloud", ignoreCase = true))
+        assertFalse(smAddDesc.contains("when explicitly requested", ignoreCase = true))
+        assertTrue(capturedSystem.contains("one unified personal memory"))
+    }
 }
 

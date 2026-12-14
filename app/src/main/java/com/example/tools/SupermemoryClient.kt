@@ -88,9 +88,8 @@ class SupermemoryClient(
         limit = limit,
         httpClient = client,
     ).map { hits ->
-        val effectiveTag = containerTag.trim().ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
         if (hits.isEmpty()) {
-            "No Supermemory results found in namespace '$effectiveTag'."
+            "No matching memories found."
         } else {
             hits.take(MAX_LIMIT).mapIndexed { idx, hit ->
                 val scorePart = hit.score?.let { " (${String.format(Locale.US, "%.2f", it)})" } ?: ""
@@ -220,9 +219,9 @@ class SupermemoryClient(
                 }
                 val docId = extractDocumentId(rawBody)
                 val summary = if (!docId.isNullOrBlank()) {
-                    "Saved to Supermemory namespace '$normalizedTag' (id: $docId)."
+                    "Saved to your long-term memories (id: $docId)."
                 } else {
-                    "Saved to Supermemory namespace '$normalizedTag'."
+                    "Saved to your long-term memories."
                 }
                 Result.success(summary)
             }

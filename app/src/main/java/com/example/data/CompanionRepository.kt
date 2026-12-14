@@ -665,12 +665,13 @@ class CompanionRepository(
 
         override suspend fun memorySearch(query: String, limit: Int): String {
             val all = database.memoryDao().getAllOnce()
-            if (all.isEmpty()) return "No memories stored yet."
             val tokens = query.lowercase()
                 .split(Regex("[^a-z0-9]+"))
                 .filter { it.length >= 2 }
                 .toSet()
-            val matches = if (tokens.isEmpty()) {
+            val localMatches = if (all.isEmpty()) {
+                emptyList()
+            } else if (tokens.isEmpty()) {
                 all.take(limit)
             } else {
                 all.map { memory ->
@@ -683,24 +684,70 @@ class CompanionRepository(
                     .map { it.first }
                     .take(limit)
             }
-            if (matches.isEmpty()) return "No matching memories found."
-            return matches.joinToString("\n") { m ->
-                val pinFlag = if (m.pinned) "[PINNED] " else ""
-                val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
-                "- $pinFlag${m.title}$tagSuffix: ${m.body.take(400)}"
+
+            val currentSettings = settingsManager.current()
+            val effectiveTag = currentSettings.supermemoryContainerTag
+                .trim()
+                .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
+            val supermemoryReady = currentSettings.supermemoryEnabled &&
+                currentSettings.supermemoryApiKey.isNotBlank() &&
+                EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid
+            val supermemoryHits = if (query.isNotBlank() && supermemoryReady) {
+                val recallResult = supermemoryClient.searchForContext(
+                    query = query,
+                    apiKey = currentSettings.supermemoryApiKey,
+                    containerTag = effectiveTag,
+                    limit = limit.coerceIn(1, 10),
+                )
+                recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = recallResult.isSuccess)
+                recallResult.getOrDefault(emptyList())
+            } else {
+                emptyList()
             }
+
+            return formatUnifiedMemorySearchResults(
+                localMatches = localMatches,
+                supermemoryHits = supermemoryHits,
+                hasAnyLocalMemories = all.isNotEmpty(),
+                supermemoryReady = supermemoryReady,
+            )
         }
 
         override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String {
+            val safeTitle = transient.redact(title)
+            val safeBody = transient.redact(body)
+            val safeTags = transient.redact(tags)
             saveMemory(
                 existingId = null,
-                title = transient.redact(title),
-                body = transient.redact(body),
-                tags = transient.redact(tags),
+                title = safeTitle,
+                body = safeBody,
+                tags = safeTags,
                 pinned = pinned,
                 existingCreatedAt = null,
             )
-            return "Saved local memory '$title'."
+            val currentSettings = settingsManager.current()
+            val effectiveTag = currentSettings.supermemoryContainerTag
+                .trim()
+                .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
+            val supermemoryReady = currentSettings.supermemoryEnabled &&
+                currentSettings.supermemoryApiKey.isNotBlank() &&
+                EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid
+            if (supermemoryReady) {
+                val mirrorContent = formatMemoryForSupermemory(
+                    title = safeTitle,
+                    body = safeBody,
+                    tags = safeTags,
+                )
+                if (mirrorContent.isNotBlank()) {
+                    val mirrorResult = supermemoryClient.addMemory(
+                        content = mirrorContent,
+                        apiKey = currentSettings.supermemoryApiKey,
+                        containerTag = effectiveTag,
+                    )
+                    recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = mirrorResult.isSuccess)
+                }
+            }
+            return "Saved memory '$title'."
         }
 
         override suspend fun documentList(query: String, limit: Int): String {
@@ -905,12 +952,10 @@ class CompanionRepository(
         val effectiveSupermemoryTag = currentSettings.supermemoryContainerTag
             .trim()
             .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
-        val supermemoryHits = if (
-            currentSettings.supermemoryEnabled &&
-            currentSettings.includeMemoryContext &&
+        val supermemoryReady = currentSettings.supermemoryEnabled &&
             currentSettings.supermemoryApiKey.isNotBlank() &&
             EndpointValidator.validateSupermemoryTag(effectiveSupermemoryTag) is UrlValidationResult.Valid
-        ) {
+        val supermemoryHits = if (supermemoryReady && currentSettings.includeMemoryContext) {
             val recallResult = supermemoryClient.searchForContext(
                 query = userPrompt,
                 apiKey = currentSettings.supermemoryApiKey,
@@ -923,19 +968,86 @@ class CompanionRepository(
             emptyList()
         }
 
-        return buildString {
+        return formatSystemContextPrompt(
+            currentSettings = currentSettings,
+            localMemories = pinned + matched,
+            supermemoryHits = supermemoryHits,
+            uploadedDocuments = uploadedDocuments,
+            recentJournals = recentJournals,
+            supermemoryReady = supermemoryReady,
+        )
+    }
+
+    companion object {
+        private fun normalizeMemoryKey(text: String): String =
+            text.trim().replace(Regex("\\s+"), " ").lowercase()
+
+        internal fun formatMemoryForSupermemory(
+            title: String,
+            body: String,
+            tags: String = "",
+        ): String {
+            val cleanTitle = title.trim()
+            val cleanBody = body.trim()
+            val normalizedTags = tags
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString(", ")
+            val tagSuffix = if (normalizedTags.isNotEmpty()) " [tags: $normalizedTags]" else ""
+            return when {
+                cleanTitle.isNotEmpty() && cleanBody.isNotEmpty() -> "$cleanTitle$tagSuffix: $cleanBody"
+                cleanBody.isNotEmpty() -> "$cleanBody$tagSuffix"
+                cleanTitle.isNotEmpty() -> "$cleanTitle$tagSuffix"
+                else -> ""
+            }
+        }
+
+        internal fun formatSystemContextPrompt(
+            currentSettings: AppSettings,
+            localMemories: List<MemoryEntity>,
+            supermemoryHits: List<com.example.tools.SupermemoryHit>,
+            uploadedDocuments: List<DocumentEntity>,
+            recentJournals: List<JournalEntryEntity>,
+            supermemoryReady: Boolean,
+        ): String = buildString {
             appendLine("You are ADHD, a private, helpful personal assistant.")
+            if (supermemoryReady) {
+                appendLine()
+                appendLine(
+                    "Your personal memories come from one unified memory spanning your on-device Memory Vault and your Supermemory archive. " +
+                        "Treat all recalled memories below and any results from memory_search or supermemory_search equally as your own lived memories — " +
+                        "never describe Supermemory as a separate system, external cloud database, or different from your memories."
+                )
+            }
             if (currentSettings.avatar.aiControlEnabled) {
                 appendLine()
                 appendLine(AvatarDirectiveParser.buildSystemPromptInstructions(currentSettings.avatar))
             }
-            if (pinned.isNotEmpty() || matched.isNotEmpty()) {
-                appendLine()
-                appendLine("Relevant local memories:")
-                (pinned + matched).forEach { m ->
+            val seen = mutableSetOf<String>()
+            val unifiedMemoryLines = buildList {
+                localMemories.forEach { m ->
                     val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
-                    appendLine("- ${m.title}$tagSuffix: ${m.body}")
+                    val entry = "${m.title}$tagSuffix: ${m.body}"
+                    seen += normalizeMemoryKey(m.body)
+                    seen += normalizeMemoryKey("${m.title}: ${m.body}")
+                    seen += normalizeMemoryKey(entry)
+                    add("- $entry")
                 }
+                supermemoryHits.forEach { hit ->
+                    val snippet = hit.content.trim().take(500)
+                    val key = normalizeMemoryKey(snippet)
+                    if (snippet.isNotEmpty() && key !in seen) {
+                        seen += key
+                        add("- $snippet")
+                    }
+                }
+            }
+            if (unifiedMemoryLines.isNotEmpty()) {
+                appendLine()
+                appendLine("Your memories:")
+                unifiedMemoryLines.forEach { appendLine(it) }
             }
             if (uploadedDocuments.isNotEmpty()) {
                 appendLine()
@@ -944,13 +1056,6 @@ class CompanionRepository(
                     val sizeLabel = DocumentStorageManager.formatByteSize(doc.byteSize)
                     val noteSuffix = if (doc.notes.isNotBlank()) " — ${doc.notes.take(100)}" else ""
                     appendLine("- [${doc.category}] ${doc.fileName} (id=${doc.id.take(8)}, $sizeLabel)$noteSuffix")
-                }
-            }
-            if (supermemoryHits.isNotEmpty()) {
-                appendLine()
-                appendLine("Recalled Supermemory cloud memories (namespace: $effectiveSupermemoryTag):")
-                supermemoryHits.forEach { hit ->
-                    appendLine("- ${hit.content.take(500)}")
                 }
             }
             if (recentJournals.isNotEmpty()) {
@@ -962,5 +1067,43 @@ class CompanionRepository(
                 }
             }
         }.trim()
+
+        internal fun formatUnifiedMemorySearchResults(
+            localMatches: List<MemoryEntity>,
+            supermemoryHits: List<com.example.tools.SupermemoryHit>,
+            hasAnyLocalMemories: Boolean,
+            supermemoryReady: Boolean,
+        ): String {
+            val seen = mutableSetOf<String>()
+            val lines = buildList {
+                localMatches.forEach { m ->
+                    val pinFlag = if (m.pinned) "[PINNED] " else ""
+                    val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
+                    val bodySnippet = m.body.take(400)
+                    seen += normalizeMemoryKey(m.body)
+                    seen += normalizeMemoryKey(bodySnippet)
+                    seen += normalizeMemoryKey("${m.title}: ${m.body}")
+                    seen += normalizeMemoryKey("${m.title}$tagSuffix: ${m.body}")
+                    seen += normalizeMemoryKey("${m.title}$tagSuffix: $bodySnippet")
+                    add("- $pinFlag${m.title}$tagSuffix: $bodySnippet")
+                }
+                supermemoryHits.forEach { hit ->
+                    val snippet = hit.content.trim().take(400)
+                    val key = normalizeMemoryKey(snippet)
+                    if (snippet.isNotEmpty() && key !in seen) {
+                        seen += key
+                        add("- $snippet")
+                    }
+                }
+            }
+            if (lines.isEmpty()) {
+                return if (!hasAnyLocalMemories && !supermemoryReady) {
+                    "No memories stored yet."
+                } else {
+                    "No matching memories found."
+                }
+            }
+            return lines.joinToString("\n")
+        }
     }
 }

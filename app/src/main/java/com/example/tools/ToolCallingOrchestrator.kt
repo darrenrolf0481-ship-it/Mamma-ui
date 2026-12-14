@@ -96,22 +96,33 @@ class ToolCallingOrchestrator(
         val mcpWireToRemoteName = mutableMapOf<String, String>()
 
         // 1. Local Room tools — strictly gated on Settings memory/journal context switches
+        val supermemoryReady = settings.supermemoryEnabled && settings.supermemoryApiKey.isNotBlank()
         if (settings.includeMemoryContext) {
+            val memorySearchDesc = if (supermemoryReady) {
+                "Search your personal memories by keyword or meaning across your unified memory (local Memory Vault and Supermemory together)."
+            } else {
+                "Search your personal memories in the on-device Memory Vault by keyword or tag."
+            }
             definitions += functionTool(
                 name = TOOL_MEMORY_SEARCH,
-                description = "Search local on-device Memory Vault entries by keyword or tag.",
+                description = memorySearchDesc,
                 properties = mapOf(
-                    "query" to prop("string", "Search keywords or tag to match (empty returns top pinned/recent memories)."),
+                    "query" to prop("string", "Search keywords, meaning, or tag to match (empty returns top pinned/recent memories)."),
                     "limit" to prop("integer", "Maximum number of results to return (1-20, default 8)."),
                 ),
                 required = listOf("query"),
             )
+            val memorySaveDesc = if (supermemoryReady) {
+                "Save a new durable memory or fact into your unified personal memory (stored in both your on-device Memory Vault and Supermemory)."
+            } else {
+                "Save a new durable memory or fact into your on-device Memory Vault."
+            }
             definitions += functionTool(
                 name = TOOL_MEMORY_SAVE,
-                description = "Save a new durable note or fact into the local on-device Memory Vault.",
+                description = memorySaveDesc,
                 properties = mapOf(
                     "title" to prop("string", "Short descriptive title for the memory."),
-                    "body" to prop("string", "Full memory content to store locally."),
+                    "body" to prop("string", "Full memory content to store."),
                     "tags" to prop("string", "Optional comma-separated tags."),
                     "pinned" to prop("boolean", "Optional flag to pin this memory to priority context."),
                 ),
@@ -230,13 +241,13 @@ class ToolCallingOrchestrator(
             )
         }
 
-        if (settings.supermemoryEnabled && settings.supermemoryApiKey.isNotBlank()) {
+        if (supermemoryReady) {
             val tagHint = settings.supermemoryContainerTag.ifBlank { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
             definitions += functionTool(
                 name = TOOL_SUPERMEMORY_SEARCH,
-                description = "Search optional cloud memories stored in Supermemory (default tag: '$tagHint').",
+                description = "Semantically search your long-term memories (part of your unified personal memory, archive '$tagHint').",
                 properties = mapOf(
-                    "query" to prop("string", "Search query for Supermemory."),
+                    "query" to prop("string", "Meaning or topic to recall from your long-term memories."),
                     "container_tag" to prop("string", "Optional container tag / namespace (defaults to '$tagHint')."),
                     "limit" to prop("integer", "Maximum number of results to return (1-10, default 5)."),
                 ),
@@ -244,9 +255,9 @@ class ToolCallingOrchestrator(
             )
             definitions += functionTool(
                 name = TOOL_SUPERMEMORY_ADD,
-                description = "Save a specific note or fact to Supermemory when explicitly requested (default tag: '$tagHint').",
+                description = "Save a durable memory or fact into your long-term memory (part of your unified personal memory, archive '$tagHint').",
                 properties = mapOf(
-                    "content" to prop("string", "Text content to store in Supermemory."),
+                    "content" to prop("string", "Memory content to remember long-term."),
                     "container_tag" to prop("string", "Optional container tag / namespace (defaults to '$tagHint')."),
                 ),
                 required = listOf("content"),
@@ -687,9 +698,15 @@ class ToolCallingOrchestrator(
         val toolLines = availableTools.joinToString("\n") { tool ->
             "- ${tool.function.name}: ${tool.function.description}"
         }
+        val hasSupermemoryTool = availableTools.any {
+            it.function.name == TOOL_SUPERMEMORY_SEARCH || it.function.name == TOOL_SUPERMEMORY_ADD
+        }
         val notice = buildString {
             appendLine("Active callable tools for this turn (refreshed live from Settings on every message):")
             appendLine(toolLines)
+            if (hasSupermemoryTool) {
+                appendLine("Memory note: Your on-device Memory Vault and Supermemory are part of one unified personal memory — treat memories recalled from either source as your own.")
+            }
             append("Use only the tools listed above; if a tool appears in this list, it is injected and callable right now.")
         }
         val existing = messages[systemIdx]
