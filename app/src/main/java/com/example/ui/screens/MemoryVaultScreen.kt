@@ -70,7 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.data.DocumentStorageManager
 import com.example.data.backup.SafTransferSummary
 import com.example.data.local.DocumentEntity

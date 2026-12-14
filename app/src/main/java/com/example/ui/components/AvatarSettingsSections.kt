@@ -49,7 +49,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.avatar.AvatarAttire
 import com.example.avatar.AvatarAura
 import com.example.avatar.AvatarDirectiveParser

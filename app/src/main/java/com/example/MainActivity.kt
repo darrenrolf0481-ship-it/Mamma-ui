@@ -71,6 +71,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.ui.BannerNotice
 import com.example.ui.CompanionTab
 import com.example.ui.CompanionViewModel

@@ -14,7 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
-import com.example.R
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.data.CompanionRepository
 import com.example.data.DocumentStorageManager
 import com.example.data.backup.SafBackupManager

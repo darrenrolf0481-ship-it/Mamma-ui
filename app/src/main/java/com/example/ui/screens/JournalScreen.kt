@@ -59,7 +59,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.data.local.JournalEntryEntity
 import com.example.ui.components.StabilityAccentBar
 import java.time.Instant

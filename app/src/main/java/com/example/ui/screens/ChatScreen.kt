@@ -101,7 +101,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
-import com.example.R
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarReactionType
 import com.example.avatar.AvatarState

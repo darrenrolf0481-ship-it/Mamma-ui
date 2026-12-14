@@ -44,7 +44,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.avatar.AvatarAttire
 import com.example.avatar.AvatarAura
 import com.example.avatar.AvatarForm

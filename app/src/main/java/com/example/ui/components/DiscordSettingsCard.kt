@@ -47,7 +47,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import com.example.R
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.discord.DiscordConnectionState
 import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor

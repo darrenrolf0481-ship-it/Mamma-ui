@@ -80,7 +80,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
-import com.example.R
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarState
 import com.example.data.local.DiagnosticLogEntity
