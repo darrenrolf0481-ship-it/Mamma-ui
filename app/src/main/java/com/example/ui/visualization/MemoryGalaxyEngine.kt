@@ -2,6 +2,7 @@ package com.example.ui.visualization
 
 import com.example.data.local.MemoryEntity
 import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.ln
@@ -470,8 +471,8 @@ object MemoryGalaxyEngine {
 
         val cp = cos(pitchRad.toDouble()).toFloat()
         val sp = sin(pitchRad.toDouble()).toFloat()
-        val ry = y * cp - rz1 * sp
-        val rz = y * sp + rz1 * cp
+        val ry = y * cp + rz1 * sp
+        val rz = -y * sp + rz1 * cp
 
         val cameraDist = 2.75f
         val depth = cameraDist + rz
@@ -490,6 +491,16 @@ object MemoryGalaxyEngine {
             scale = relativeScale,
             visible = visible,
         )
+    }
+
+    /**
+     * Computes the yaw angle (radians) that rotates a local 3D point ([lx], _, [lz])
+     * horizontally onto the center line (rx = 0) on the near/front side facing the camera
+     * (rz1 = -hypot(lx, lz) <= 0).
+     */
+    fun compute3DFocusYaw(lx: Float, lz: Float, fallbackYaw: Float = 0f): Float {
+        if (hypot(lx.toDouble(), lz.toDouble()) < 1e-4) return fallbackYaw
+        return atan2((-lx).toDouble(), (-lz).toDouble()).toFloat()
     }
 
     /**

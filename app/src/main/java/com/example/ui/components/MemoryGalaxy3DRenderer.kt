@@ -236,7 +236,7 @@ internal fun Galaxy3DCanvas(
         modifier = modifier
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    val yawDelta = -pan.x * 0.0068f
+                    val yawDelta = pan.x * 0.0068f
                     val pitchDelta = pan.y * 0.0056f
                     latestOnOrbit.value(yawDelta, pitchDelta, zoom)
                 }
@@ -501,8 +501,8 @@ private fun DrawScope.draw3DSphericalStarfield(
     cosmicSphereStars3D.forEach { star ->
         val rx = star.x * cy - star.z * sy
         val rz1 = star.x * sy + star.z * cy
-        val ry = star.y * cp - rz1 * sp
-        val rz = star.y * sp + rz1 * cp + 3.4f
+        val ry = star.y * cp + rz1 * sp
+        val rz = -star.y * sp + rz1 * cp + 3.4f
         if (rz <= 0.4f) return@forEach
         val sx = w * 0.5f + (rx / rz) * fov
         val syPx = h * 0.5f - (ry / rz) * fov

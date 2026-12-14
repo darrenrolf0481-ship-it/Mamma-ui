@@ -229,10 +229,33 @@ class MemoryGalaxyEngineTest {
         assertTrue("Expected near depth (${near.depth}) < far depth (${far.depth})", near.depth < far.depth)
         assertTrue("Expected near scale (${near.scale}) > far scale (${far.scale})", near.scale > far.scale)
 
-        // Elevated point projects higher (smaller screenY) than plane point at same (x, z)
+        // Elevated point projects higher (smaller screenY) and closer (smaller depth) when looking down from above
         val high = MemoryGalaxyEngine.project3DPoint(0.2f, 0.4f, 0f, 1080f, 1920f, yawRad = 0f, pitchRad = 0.4f, zoom = 1f)
         val plane = MemoryGalaxyEngine.project3DPoint(0.2f, 0f, 0f, 1080f, 1920f, yawRad = 0f, pitchRad = 0.4f, zoom = 1f)
         assertTrue("Expected elevated 3D star higher on screen (${high.screenY} < ${plane.screenY})", high.screenY < plane.screenY)
+        assertTrue("Expected elevated 3D star closer to camera (${high.depth} < ${plane.depth})", high.depth < plane.depth)
+
+        // Looking down at a tilted disk (pitch > 0): near edge (z < 0) sits lower on screen than far edge (z > 0)
+        val frontEdge = MemoryGalaxyEngine.project3DPoint(0f, 0f, -0.8f, 1080f, 1920f, yawRad = 0f, pitchRad = 0.58f, zoom = 1f)
+        val backEdge = MemoryGalaxyEngine.project3DPoint(0f, 0f, 0.8f, 1080f, 1920f, yawRad = 0f, pitchRad = 0.58f, zoom = 1f)
+        assertTrue("Expected near edge closer (${frontEdge.depth} < ${backEdge.depth})", frontEdge.depth < backEdge.depth)
+        assertTrue("Expected near edge lower on screen (${frontEdge.screenY} > ${backEdge.screenY})", frontEdge.screenY > backEdge.screenY)
+
+        // 3D focus yaw centers any point across all four quadrants horizontally and brings it to the near/front side
+        val originDepth = MemoryGalaxyEngine.project3DPoint(0f, 0f, 0f, 1080f, 1920f, yawRad = 0f, pitchRad = 0.58f, zoom = 1f).depth
+        listOf(
+            0.6f to 0.5f,
+            -0.6f to 0.5f,
+            0.6f to -0.5f,
+            -0.6f to -0.5f,
+            0f to 0.7f,
+        ).forEach { (lx, lz) ->
+            val yaw = MemoryGalaxyEngine.compute3DFocusYaw(lx, lz)
+            val focused = MemoryGalaxyEngine.project3DPoint(lx, 0f, lz, 1080f, 1920f, yawRad = yaw, pitchRad = 0.58f, zoom = 1f)
+            assertEquals("Expected centered screenX for ($lx, $lz)", 540f, focused.screenX, 0.1f)
+            assertTrue("Expected focused star on front side of core (${focused.depth} < $originDepth) for ($lx, $lz)", focused.depth < originDepth)
+        }
+        assertEquals(1.23f, MemoryGalaxyEngine.compute3DFocusYaw(0f, 0f, fallbackYaw = 1.23f), 0.001f)
 
         // 3D Bezier curve midpoint lifts cleanly along control Y
         val (mx, my, mz) = MemoryGalaxyEngine.quadraticBezierPoint3D(

@@ -94,7 +94,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.MemoryEntity
 import com.example.ui.theme.CyanPrimary
-import com.example.ui.theme.EmeraldOk
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.SignalWaveAqua
@@ -107,9 +106,9 @@ import com.example.ui.visualization.TagClusterStat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.PI
-import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -180,6 +179,14 @@ fun MemoryGalaxyView(
     val yaw3DState = remember { mutableFloatStateOf(DEFAULT_3D_YAW) }
     val pitch3DAnim = remember { Animatable(DEFAULT_3D_PITCH) }
     val zoom3DAnim = remember { Animatable(1.05f) }
+    var camera3DAnimJob by remember { mutableStateOf<Job?>(null) }
+
+    fun shortestYawDelta(fromRad: Float, toRad: Float): Float {
+        var delta = (toRad - fromRad) % GALAXY_TWO_PI_F
+        if (delta > PI.toFloat()) delta -= GALAXY_TWO_PI_F
+        if (delta < -PI.toFloat()) delta += GALAXY_TWO_PI_F
+        return delta
+    }
 
     // Entrance & filter-change spiral bloom animation (0 -> 1)
     val bloomAnim = remember { Animatable(if (reduceMotion) 1f else 0f) }
@@ -198,8 +205,10 @@ fun MemoryGalaxyView(
                     val dt = ((frameNanos - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.06f)
                     clockSecondsState.floatValue = (clockSecondsState.floatValue + dt) % 3600f
                     if (is3DMode) {
-                        yaw3DState.floatValue =
-                            (yaw3DState.floatValue + dt * (GALAXY_TWO_PI_F / ORBIT_3D_PERIOD_SECONDS)) % GALAXY_TWO_PI_F
+                        if (camera3DAnimJob?.isActive != true) {
+                            yaw3DState.floatValue =
+                                (yaw3DState.floatValue + dt * (GALAXY_TWO_PI_F / ORBIT_3D_PERIOD_SECONDS)) % GALAXY_TWO_PI_F
+                        }
                     } else {
                         rotationRadState.floatValue =
                             (rotationRadState.floatValue + dt * (GALAXY_TWO_PI_F / ORBIT_PERIOD_SECONDS)) % GALAXY_TWO_PI_F
@@ -246,7 +255,8 @@ fun MemoryGalaxyView(
 
     val apply3DPreset: (Camera3DPreset) -> Unit = { preset ->
         active3DPreset = preset.name
-        scope.launch {
+        camera3DAnimJob?.cancel()
+        camera3DAnimJob = scope.launch {
             if (reduceMotion) {
                 pitch3DAnim.snapTo(preset.pitchRad)
                 zoom3DAnim.snapTo(preset.zoom)
@@ -265,7 +275,8 @@ fun MemoryGalaxyView(
         selectedNodeId = null
         if (is3DMode) {
             active3DPreset = Camera3DPreset.ISO.name
-            scope.launch {
+            camera3DAnimJob?.cancel()
+            camera3DAnimJob = scope.launch {
                 if (reduceMotion) {
                     yaw3DState.floatValue = DEFAULT_3D_YAW
                     pitch3DAnim.snapTo(DEFAULT_3D_PITCH)
@@ -275,9 +286,11 @@ fun MemoryGalaxyView(
                         dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = Spring.StiffnessMediumLow,
                     )
-                    val yawAnim = Animatable(yaw3DState.floatValue)
+                    val startYaw = yaw3DState.floatValue
+                    val deltaYaw = shortestYawDelta(startYaw, DEFAULT_3D_YAW)
+                    val yawAnim = Animatable(startYaw)
                     launch {
-                        yawAnim.animateTo(DEFAULT_3D_YAW, spec) {
+                        yawAnim.animateTo(startYaw + deltaYaw, spec) {
                             yaw3DState.floatValue = value
                         }
                     }
@@ -310,13 +323,18 @@ fun MemoryGalaxyView(
                 node = node,
                 clockSeconds = clockSecondsState.floatValue,
                 bloomProgress = 1f,
-                animateDrift = animateGalaxy,
+                animateDrift = !reduceMotion,
             )
-            val targetYaw = (-atan2(lx.toDouble(), lz.toDouble())).toFloat()
+            val targetYaw = MemoryGalaxyEngine.compute3DFocusYaw(
+                lx = lx,
+                lz = lz,
+                fallbackYaw = yaw3DState.floatValue,
+            )
             val targetPitch = if (node.memory.pinned) 0.44f else 0.56f
             val targetZoom = max(zoom3DAnim.value, 1.55f).coerceAtMost(2.25f)
             active3DPreset = ""
-            scope.launch {
+            camera3DAnimJob?.cancel()
+            camera3DAnimJob = scope.launch {
                 if (reduceMotion) {
                     yaw3DState.floatValue = targetYaw
                     pitch3DAnim.snapTo(targetPitch)
@@ -327,9 +345,7 @@ fun MemoryGalaxyView(
                         stiffness = Spring.StiffnessMediumLow,
                     )
                     val startYaw = yaw3DState.floatValue
-                    var deltaYaw = (targetYaw - startYaw) % GALAXY_TWO_PI_F
-                    if (deltaYaw > PI.toFloat()) deltaYaw -= GALAXY_TWO_PI_F
-                    if (deltaYaw < -PI.toFloat()) deltaYaw += GALAXY_TWO_PI_F
+                    val deltaYaw = shortestYawDelta(startYaw, targetYaw)
                     val yawAnim = Animatable(startYaw)
                     launch {
                         yawAnim.animateTo(startYaw + deltaYaw, spec) {
@@ -349,7 +365,7 @@ fun MemoryGalaxyView(
                 targetZoom = targetZoom,
                 rotationRad = rotationRadState.floatValue,
                 clockSeconds = clockSecondsState.floatValue,
-                animateDrift = animateGalaxy,
+                animateDrift = !reduceMotion,
             )
             scope.launch {
                 if (reduceMotion) {
@@ -522,13 +538,6 @@ fun MemoryGalaxyView(
                 .background(GalaxyVoid),
         ) {
             if (is3DMode) {
-                CosmicNebulaBackdrop(
-                    clockProvider = clockProvider,
-                    panProvider = { Offset.Zero },
-                    reduceMotion = !animateGalaxy,
-                    modifier = Modifier.fillMaxSize(),
-                )
-
                 Galaxy3DCanvas(
                     galaxyData = galaxyData,
                     selectedNodeId = selectedNodeId,
@@ -537,9 +546,10 @@ fun MemoryGalaxyView(
                     zoomProvider = zoom3DProvider,
                     clockProvider = clockProvider,
                     bloomProvider = bloomProvider,
-                    reduceMotion = !animateGalaxy,
+                    reduceMotion = reduceMotion,
                     onOrbitGesture = { yawDeltaRad, pitchDeltaRad, zoomDelta ->
                         if (yawDeltaRad.isFinite() && pitchDeltaRad.isFinite() && zoomDelta.isFinite()) {
+                            camera3DAnimJob?.cancel()
                             active3DPreset = ""
                             yaw3DState.floatValue = (yaw3DState.floatValue + yawDeltaRad) % GALAXY_TWO_PI_F
                             val nextPitch = (pitch3DAnim.value + pitchDeltaRad).coerceIn(MIN_3D_PITCH, MAX_3D_PITCH)
@@ -644,7 +654,7 @@ fun MemoryGalaxyView(
                 CosmicNebulaBackdrop(
                     clockProvider = clockProvider,
                     panProvider = panProvider,
-                    reduceMotion = !animateGalaxy,
+                    reduceMotion = reduceMotion,
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -652,7 +662,7 @@ fun MemoryGalaxyView(
                     AmbientEmptyGalaxyCanvas(
                         rotationProvider = rotationProvider,
                         clockProvider = clockProvider,
-                        reduceMotion = !animateGalaxy,
+                        reduceMotion = reduceMotion,
                         modifier = Modifier.fillMaxSize(),
                     )
                     EmptyGalaxyState(
@@ -673,7 +683,7 @@ fun MemoryGalaxyView(
                     rotationProvider = rotationProvider,
                     clockProvider = clockProvider,
                     bloomProvider = bloomProvider,
-                    reduceMotion = !animateGalaxy,
+                    reduceMotion = reduceMotion,
                     onTransform = { zoomDelta, panDelta, centroid, viewport ->
                         if (
                             zoomDelta.isFinite() &&
@@ -731,7 +741,7 @@ fun MemoryGalaxyView(
                     rotationProvider = rotationProvider,
                     clockProvider = clockProvider,
                     bloomProvider = bloomProvider,
-                    reduceMotion = !animateGalaxy,
+                    reduceMotion = reduceMotion,
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -1537,7 +1547,7 @@ private fun Galaxy3DHudPill(
     zoomProvider: () -> Float,
     modifier: Modifier = Modifier,
 ) {
-    val hudText by remember {
+    val hudText by remember(pitchProvider, zoomProvider) {
         derivedStateOf {
             val tiltDeg = (pitchProvider() * (180.0 / PI)).roundToInt()
             val zoomPct = (zoomProvider() * 100f).roundToInt()
