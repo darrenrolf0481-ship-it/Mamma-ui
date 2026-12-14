@@ -219,14 +219,16 @@ object MemoryGalaxyEngine {
             for (arm in 0 until armCount) {
                 val placed = members[arm]
                 val count = placed.size
+                val pinnedInArm = placed.count { visibleMemories[it].pinned }
                 // Scale perpendicular arm band width smoothly for dense galaxies (hundreds of stars)
-                val densityFactor = ((count - 8).coerceAtLeast(0).toDouble() / 45.0).coerceIn(0.0, 1.0)
+                val densityFactor = ((count - 8).coerceAtLeast(0).toDouble() / 42.0).coerceIn(0.0, 1.0)
+                val coreDensity = ((pinnedInArm - 4).coerceAtLeast(0).toDouble() / 12.0).coerceIn(0.0, 1.0)
                 placed.forEachIndexed { order, idx ->
                     val mem = visibleMemories[idx]
                     val linearT = if (count <= 1) 0.45 else order.toDouble() / (count - 1).toDouble()
-                    // Area-weight radial placement when arm has many memories so outer arms naturally hold more stars
+                    // Gentle area-weighted radial placement so busy arms stay evenly spread instead of piling at the tip
                     val t = if (count > 12) {
-                        0.32 * linearT + 0.68 * sqrt(linearT)
+                        0.52 * linearT + 0.48 * sqrt(linearT)
                     } else {
                         linearT
                     }
@@ -240,15 +242,19 @@ object MemoryGalaxyEngine {
                     // Deterministic Gaussian-like transverse spread across the spiral arm band
                     val spreadNormal = stableCenteredGaussian(mem.id, 31L)
                     val armHalfWidth = if (mem.pinned) {
-                        0.006 + 0.018 * densityFactor
+                        0.010 + 0.032 * coreDensity
                     } else {
-                        (0.008 + 0.036 * densityFactor) * (0.65 + 0.75 * t)
+                        (0.012 + 0.050 * densityFactor) * (0.65 + 0.75 * t)
                     }
-                    // Angular jitter along the arm so dense regions look organic, not grid-aligned
-                    val angularJitter = stableCenteredGaussian(mem.id, 53L) * (0.04 + 0.16 * densityFactor)
+                    // Angular jitter along the arm so dense clusters separate into distinct individual stars
+                    val angularJitter = stableCenteredGaussian(mem.id, 53L) * if (mem.pinned) {
+                        0.08 + 0.28 * coreDensity
+                    } else {
+                        0.06 + 0.22 * densityFactor
+                    }
                     val finalR = (baseR + spreadNormal * armHalfWidth).coerceIn(
-                        if (mem.pinned) 0.04 else 0.095,
-                        if (mem.pinned) 0.20 else 0.39,
+                        if (mem.pinned) 0.045 else 0.105,
+                        if (mem.pinned) (0.19 + 0.045 * coreDensity) else 0.39,
                     )
                     val finalTheta = baseTheta + angularJitter
 
@@ -646,12 +652,12 @@ object MemoryGalaxyEngine {
         val minDist = if (n <= 24) {
             0.052
         } else {
-            (0.052 * sqrt(24.0 / n.toDouble())).coerceAtLeast(0.011)
+            (0.054 * sqrt(28.0 / n.toDouble())).coerceAtLeast(0.013)
         }
         val minDistSq = minDist * minDist
         val passes = when {
             n <= 80 -> 12
-            n <= 300 -> 6
+            n <= 260 -> 8
             else -> 4
         }
 

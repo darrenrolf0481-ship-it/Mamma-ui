@@ -105,10 +105,10 @@ private val GALAXY_DATE_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MMM d, yyyy • HH:mm").withZone(ZoneId.systemDefault())
 
 private enum class Camera3DPreset(val label: String, val tiltDegrees: Float, val zoom: Float) {
-    ISO("Iso", GalaxyProjection.DEFAULT_TILT_DEGREES, 1.0f),
-    EDGE("Edge", 78f, 1.12f),
-    TOP("Top", 16f, 1.0f),
-    CORE("Core", 44f, 1.85f),
+    ISO("Iso", GalaxyProjection.DEFAULT_TILT_DEGREES, 0.92f),
+    EDGE("Edge", 78f, 0.84f),
+    TOP("Top", 16f, 0.90f),
+    CORE("Core", 44f, 1.75f),
 }
 
 /**
@@ -146,7 +146,7 @@ fun MemoryGalaxyView(
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
     // Camera & animation states read strictly inside Canvas draw / derivedStateOf (zero recompositions)
-    val zoomAnim = remember { Animatable(1f) }
+    val zoomAnim = remember { Animatable(0.92f) }
     val panXAnim = remember { Animatable(0f) }
     val panYAnim = remember { Animatable(0f) }
     val tiltDegAnim = remember { Animatable(GalaxyProjection.DEFAULT_TILT_DEGREES) }
@@ -243,7 +243,7 @@ fun MemoryGalaxyView(
         cameraAnimJob?.cancel()
         cameraAnimJob = scope.launch {
             if (reduceMotion) {
-                zoomAnim.snapTo(1f)
+                zoomAnim.snapTo(0.92f)
                 panXAnim.snapTo(0f)
                 panYAnim.snapTo(0f)
                 tiltDegAnim.snapTo(GalaxyProjection.DEFAULT_TILT_DEGREES)
@@ -261,7 +261,7 @@ fun MemoryGalaxyView(
                         orbitYawDegState.floatValue = value
                     }
                 }
-                launch { zoomAnim.animateTo(1f, spec) }
+                launch { zoomAnim.animateTo(0.92f, spec) }
                 launch { panXAnim.animateTo(0f, spec) }
                 launch { panYAnim.animateTo(0f, spec) }
                 launch { tiltDegAnim.animateTo(GalaxyProjection.DEFAULT_TILT_DEGREES, spec) }

@@ -140,6 +140,7 @@ private class GalaxyFrameScratch {
 
     // Reusable AABB slots for screen-space label collision culling (x0, y0, x1, y1 per drawn label)
     val labelBoxes: FloatArray = FloatArray(40 * 4)
+    val drawnArmCounts: IntArray = IntArray(4)
 
     fun ensureCapacity(n: Int) {
         if (n <= capacity) return
@@ -349,13 +350,28 @@ internal fun GalaxySwirlCanvas(
         }
     }
 
-    // Pre-rank label candidates once per graph update (pinned cores + highest-degree hubs first)
+    // Pre-rank label candidates once per graph update (recency + connectivity, balanced across regions)
     val rankedLabelIndices = remember(galaxyData.nodes) {
         galaxyData.nodes.indices.sortedWith(
             compareByDescending<Int> { if (galaxyData.nodes[it].memory.pinned) 1 else 0 }
                 .thenByDescending { galaxyData.nodes[it].degree }
                 .thenByDescending { galaxyData.nodes[it].memory.updatedAt }
         )
+    }
+
+    // Only spotlight the top 4 pinned cores with 4-point diffraction spikes so dense vaults
+    // with 30–50+ pinned cores never produce crossing spike scaffold/barcode grids in the core.
+    val spotlightSpikeIds = remember(galaxyData.nodes) {
+        galaxyData.nodes
+            .asSequence()
+            .filter { it.memory.pinned }
+            .sortedWith(
+                compareByDescending<com.example.ui.visualization.MemoryGalaxyNode> { it.degree }
+                    .thenByDescending { it.memory.updatedAt }
+            )
+            .take(4)
+            .map { it.memory.id }
+            .toSet()
     }
 
     val scratch = remember { GalaxyFrameScratch() }
@@ -372,11 +388,15 @@ internal fun GalaxySwirlCanvas(
                 val edgeGlowThin = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
                 val edgeGlowHighlight = Stroke(width = 6.2.dp.toPx(), cap = StrokeCap.Round)
                 val pulseRing = Stroke(width = 1.6.dp.toPx())
+                val labelBorder = Stroke(width = 0.75.dp.toPx())
                 val spikeStrokeWidth = 1.15.dp.toPx()
-                val labelPadH = 4.5.dp.toPx()
-                val labelPadV = 1.5.dp.toPx()
-                val labelCorner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                val labelGap = 4.dp.toPx()
+                val labelPadH = 5.5.dp.toPx()
+                val labelPadV = 2.25.dp.toPx()
+                val labelCorner = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                val labelGap = 4.5.dp.toPx()
+                val labelMinSepX = 12.dp.toPx()
+                val labelMinSepY = 8.dp.toPx()
+                val labelEdgeMargin = 8.dp.toPx()
                 val baseHitRadius = 28.dp.toPx()
                 val doubleTapSlop = 44.dp.toPx()
             }
@@ -729,14 +749,22 @@ internal fun GalaxySwirlCanvas(
                     (if (isSelected) 1.4f else 0f)
                 val radius = (baseRadiusDp.dp.toPx() * zoomRadiusFactor * persp).coerceAtLeast(1.8f)
 
-                val detailedStar = !denseGraph || node.memory.pinned || isSelected || zoomScale >= 1.7f
+                val detailedStar = !denseGraph || isSelected || (node.memory.id in spotlightSpikeIds) || zoomScale >= 1.9f
+                val showSpikes = isSelected || (node.memory.id in spotlightSpikeIds)
+                val haloScale = when {
+                    isSelected -> 1.0f
+                    n > 180 -> 0.58f
+                    n > 80 -> 0.70f
+                    else -> 0.92f
+                }
                 drawMemoryStar(
                     center = Offset(sx, sy),
                     radius = radius,
                     accent = accent,
                     alpha = alpha,
-                    spiked = node.memory.pinned || isSelected,
+                    spiked = showSpikes,
                     detailed = detailedStar,
+                    haloScale = haloScale,
                     spikeStrokeWidth = strokePx.spikeStrokeWidth,
                 )
 
@@ -771,14 +799,19 @@ internal fun GalaxySwirlCanvas(
                 scratch = scratch,
             )
 
-            // 9. Smart LOD & Screen-Space Overlap-Culled Star Labels (scales smoothly to 1,000+ stars)
+            // 9. Smart LOD, Per-Region Budget & dp-Spaced Overlap-Culled Star Labels
             val maxLabels = when {
-                zoomScale >= 2.1f -> 30
-                zoomScale >= 1.4f -> 22
-                n > 200 -> 12
-                else -> 16
+                zoomScale >= 2.1f -> 22
+                zoomScale >= 1.4f -> 16
+                n > 180 -> 10
+                else -> 12
             }
+            val maxCoreLabels = if (zoomScale >= 1.8f) 4 else 3
+            val maxPerArmLabels = if (zoomScale >= 1.6f) 6 else 4
             var drawnLabels = 0
+            var drawnCoreLabels = 0
+            val drawnArmCounts = scratch.drawnArmCounts
+            drawnArmCounts.fill(0)
             val labelBoxes = scratch.labelBoxes
 
             fun tryDrawLabel(nodeIdx: Int, forceDraw: Boolean) {
@@ -788,10 +821,19 @@ internal fun GalaxySwirlCanvas(
                 val isDimmed = selectedNodeId != null && node.memory.id !in selectedNeighbors
                 if (isDimmed && !forceDraw) return
 
+                // Enforce per-region budget so dense golden cores never crowd out spiral arms
+                val inCoreRegion = node.radialFraction < 0.30f || node.memory.pinned
+                val armSlot = node.armIndex.mod(4)
+                if (!forceDraw) {
+                    if (inCoreRegion && drawnCoreLabels >= maxCoreLabels) return
+                    if (!inCoreRegion && drawnArmCounts[armSlot] >= maxPerArmLabels) return
+                }
+
                 val sx = scratch.projX[nodeIdx]
                 val sy = scratch.projY[nodeIdx]
                 val persp = if (is3DMode) scratch.projScale[nodeIdx].coerceIn(0.70f, 1.55f) else 1f
-                if (sx < 12f || sx > w - 12f || sy < 12f || sy > h - 20f) return
+                val edgeM = strokePx.labelEdgeMargin
+                if (sx < edgeM || sx > w - edgeM || sy < edgeM || sy > h - edgeM * 2f) return
 
                 val layout = labelCache[node.memory.id] ?: run {
                     if (labelCache.size >= MAX_CACHED_LABELS) {
@@ -814,24 +856,36 @@ internal fun GalaxySwirlCanvas(
 
                 val labelW = layout.size.width.toFloat()
                 val labelH = layout.size.height.toFloat()
-                val labelX = sx - labelW / 2f
-                val labelY = sy + radius + strokePx.labelGap
-                val boxX0 = labelX - strokePx.labelPadH
-                val boxY0 = labelY - strokePx.labelPadV
-                val boxX1 = labelX + labelW + strokePx.labelPadH
-                val boxY1 = labelY + labelH + strokePx.labelPadV
+                val pillW = labelW + strokePx.labelPadH * 2f
+                val pillH = labelH + strokePx.labelPadV * 2f
 
-                if (boxX1 < 0f || boxX0 > w || boxY1 < 0f || boxY0 > h) return
+                var boxX0 = sx - pillW / 2f
+                val boxY0 = sy + radius + strokePx.labelGap - strokePx.labelPadV
+                if (forceDraw) {
+                    // Keep selected star label fully inside the viewport without clipping characters
+                    boxX0 = boxX0.coerceIn(edgeM, (w - pillW - edgeM).coerceAtLeast(edgeM))
+                }
+                val boxX1 = boxX0 + pillW
+                val boxY1 = boxY0 + pillH
+                val labelX = boxX0 + strokePx.labelPadH
+                val labelY = boxY0 + strokePx.labelPadV
+
+                // Never draw partially clipped non-selected labels at viewport edges (no "ode #14")
+                if (!forceDraw && (boxX0 < edgeM || boxX1 > w - edgeM || boxY0 < edgeM || boxY1 > h - edgeM)) {
+                    return
+                }
 
                 if (!forceDraw) {
+                    val sepX = strokePx.labelMinSepX
+                    val sepY = strokePx.labelMinSepY
                     for (b in 0 until drawnLabels) {
                         val base = b * 4
-                        if (boxX0 < labelBoxes[base + 2] + 4f &&
-                            boxX1 > labelBoxes[base] - 4f &&
-                            boxY0 < labelBoxes[base + 3] + 3f &&
-                            boxY1 > labelBoxes[base + 1] - 3f
+                        if (boxX0 < labelBoxes[base + 2] + sepX &&
+                            boxX1 > labelBoxes[base] - sepX &&
+                            boxY0 < labelBoxes[base + 3] + sepY &&
+                            boxY1 > labelBoxes[base + 1] - sepY
                         ) {
-                            return // overlaps a higher-priority label
+                            return // overlaps or crowds a higher-priority label
                         }
                     }
                 }
@@ -843,19 +897,29 @@ internal fun GalaxySwirlCanvas(
                     labelBoxes[base + 2] = boxX1
                     labelBoxes[base + 3] = boxY1
                     drawnLabels++
+                    if (inCoreRegion) drawnCoreLabels++ else drawnArmCounts[armSlot]++
                 }
 
                 val depthAlpha = if (is3DMode) {
-                    GalaxyProjection.depthBrightness(scratch.projZ[nodeIdx]).coerceIn(0.62f, 1f)
+                    GalaxyProjection.depthBrightness(scratch.projZ[nodeIdx]).coerceIn(0.72f, 1f)
                 } else {
-                    0.96f
+                    0.98f
                 }
                 val accent = if (node.memory.pinned) GalaxyCoreGold else galaxyArmColor(node.armIndex)
+                val pillSize = Size(pillW, pillH)
+                val pillTopLeft = Offset(boxX0, boxY0)
                 drawRoundRect(
-                    color = GalaxyVoid.copy(alpha = 0.72f * depthAlpha),
-                    topLeft = Offset(boxX0, boxY0),
-                    size = Size(boxX1 - boxX0, boxY1 - boxY0),
+                    color = Color(0xFF050812).copy(alpha = 0.88f * depthAlpha),
+                    topLeft = pillTopLeft,
+                    size = pillSize,
                     cornerRadius = strokePx.labelCorner,
+                )
+                drawRoundRect(
+                    color = accent.copy(alpha = (if (isSelected) 0.82f else 0.48f) * depthAlpha),
+                    topLeft = pillTopLeft,
+                    size = pillSize,
+                    cornerRadius = strokePx.labelCorner,
+                    style = strokePx.labelBorder,
                 )
                 drawText(
                     textLayoutResult = layout,
@@ -876,7 +940,7 @@ internal fun GalaxySwirlCanvas(
                     }
                 }
             }
-            // Priority 3: Top pinned cores & highest-degree hubs
+            // Priority 3: Balanced core + spiral arm spotlight hubs (strictly obeying per-region budgets)
             for (i in rankedLabelIndices.indices) {
                 if (drawnLabels >= maxLabels) break
                 val idx = rankedLabelIndices[i]
@@ -1055,18 +1119,19 @@ private fun DrawScope.drawMemoryStar(
     alpha: Float,
     spiked: Boolean,
     detailed: Boolean,
+    haloScale: Float,
     spikeStrokeWidth: Float,
 ) {
     if (detailed) {
-        drawCircle(color = accent.copy(alpha = 0.09f * alpha), radius = radius * 3.6f, center = center)
-        drawCircle(color = accent.copy(alpha = 0.22f * alpha), radius = radius * 2.25f, center = center)
-        drawCircle(color = accent.copy(alpha = 0.42f * alpha), radius = radius * 1.48f, center = center)
+        drawCircle(color = accent.copy(alpha = 0.08f * alpha * haloScale), radius = radius * (1.8f + 1.6f * haloScale), center = center)
+        drawCircle(color = accent.copy(alpha = 0.19f * alpha * haloScale), radius = radius * (1.45f + 0.75f * haloScale), center = center)
+        drawCircle(color = accent.copy(alpha = 0.36f * alpha), radius = radius * 1.42f, center = center)
     } else {
-        drawCircle(color = accent.copy(alpha = 0.22f * alpha), radius = radius * 2.15f, center = center)
+        drawCircle(color = accent.copy(alpha = 0.16f * alpha * haloScale), radius = radius * (1.35f + 0.65f * haloScale), center = center)
     }
     if (spiked) {
-        val spike = radius * 3.5f
-        val spikeColor = GalaxyStarWhite.copy(alpha = 0.84f * alpha)
+        val spike = radius * 3.1f
+        val spikeColor = GalaxyStarWhite.copy(alpha = 0.80f * alpha)
         drawLine(
             spikeColor,
             Offset(center.x - spike, center.y),
