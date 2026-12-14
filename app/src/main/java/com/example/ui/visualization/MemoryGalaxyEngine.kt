@@ -4,10 +4,14 @@ import com.example.data.local.MemoryEntity
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.ln
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class MemoryGalaxyNode(
     val memory: MemoryEntity,
@@ -16,26 +20,19 @@ data class MemoryGalaxyNode(
     val normalizedY: Float, // [0.10f..0.90f]
     val degree: Int,
     val armIndex: Int = 0,
-    val twinklePhase: Float = 0f,
+    val normalizedZ: Float = 0f,      // 3D galactic altitude [-0.14f..+0.14f]
+    val radialFraction: Float = 0.5f, // 0f = galactic core, 1f = outer rim
+    val phaseOffset: Float = 0f,      // deterministic [0..2π) phase for twinkle & epicyclic drift
 )
 
-/** A point in the galaxy's normalized disk, centered at (0.5, 0.5). */
-data class GalaxyPoint(val x: Float, val y: Float)
+/** A point in the galaxy's normalized 3D disk, centered at (0.5, 0.5, 0). */
+data class GalaxyPoint(val x: Float, val y: Float, val z: Float = 0f)
 
 /** Ideal logarithmic spiral curve for one tag arm, before star overlap nudging. */
 data class GalaxyArmGuide(
     val armIndex: Int,
     val tag: String?,
     val points: List<GalaxyPoint>,
-)
-
-/** Faint cosmic dust speck along a spiral arm for depth and rotation readability. */
-data class GalaxyDustMote(
-    val normalizedX: Float,
-    val normalizedY: Float,
-    val armIndex: Int,
-    val radiusDp: Float,
-    val alpha: Float,
 )
 
 data class MemoryGalaxyEdge(
@@ -59,21 +56,44 @@ data class MemoryGalaxyData(
     val totalMemoryCount: Int,
     val pinnedCount: Int,
     val arms: List<GalaxyArmGuide> = emptyList(),
-    val dustMotes: List<GalaxyDustMote> = emptyList(),
+    val visiblePinnedCount: Int = pinnedCount,
+    val armCount: Int = arms.size.coerceIn(2, 4),
 )
 
 /**
- * Pure, deterministic in-memory spiral galaxy layout & projection engine for Mamma's Memory Vault.
+ * Structure-of-arrays container for lightweight 3D ambient cosmic star/dust particles
+ * that swirl differentially around the galactic core alongside memory stars.
+ */
+class AmbientGalaxyField(
+    val count: Int,
+    val radius: FloatArray,
+    val baseTheta: FloatArray,
+    val z: FloatArray,
+    val sizeFactor: FloatArray,
+    val colorIndex: IntArray,
+    val differentialDegPerSec: FloatArray,
+    val baseAlpha: FloatArray,
+)
+
+/**
+ * Pure, deterministic in-memory 2D & 3D spiral galaxy layout engine for Mamma's Memory Vault.
+ * Scales cleanly from 1 to 1,000+ memories in milliseconds with O(N) spatial-grid separation
+ * and bounded inverted-index constellation edge construction.
  * Zero Android dependencies, zero disk I/O, zero logging of memory contents.
  */
 object MemoryGalaxyEngine {
 
-    /** Outer dust disk radius fraction relative to the shorter viewport edge. */
-    const val GALAXY_DISK_FRACTION = 1.18f
+    /** Outer dust fades to black; memory stars stay within ~0.39 of the galactic center. */
+    const val GALAXY_DISK_FRACTION = 1.2f
 
     private const val MAX_ARMS = 4
     private const val BOUND_MIN = 0.10
     private const val BOUND_MAX = 0.90
+    private const val MAX_Z = 0.14
+    private const val EXACT_PAIRWISE_THRESHOLD = 40
+    private const val LARGE_BUCKET_THRESHOLD = 32
+    private const val MAX_EDGES_PER_NODE = 6
+    private const val MAX_TOTAL_EDGES = 480
 
     fun parseTags(rawTags: String): List<String> {
         if (rawTags.isBlank()) return emptyList()
@@ -93,6 +113,7 @@ object MemoryGalaxyEngine {
         pinnedOnly: Boolean = false,
         searchQuery: String = "",
     ): MemoryGalaxyData {
+        // Compute global tag distribution across all memories (for filter chips & arm panel)
         val tagCounts = HashMap<String, Int>()
         val parsedById = HashMap<String, List<String>>(memories.size)
         var totalPinned = 0
@@ -145,49 +166,41 @@ object MemoryGalaxyEngine {
                 totalMemoryCount = memories.size,
                 pinnedCount = totalPinned,
                 arms = emptyList(),
-                dustMotes = emptyList(),
+                visiblePinnedCount = 0,
+                armCount = 2,
             )
         }
 
-        // Build shared-tag constellation edges
-        val edges = ArrayList<MemoryGalaxyEdge>()
-        val degreeMap = HashMap<String, Int>(visibleMemories.size)
-        val tagSets = visibleMemories.associate { it.id to (parsedById[it.id]?.toSet() ?: emptySet()) }
-
-        for (i in visibleMemories.indices) {
-            val a = visibleMemories[i]
-            val tagsA = tagSets[a.id].orEmpty()
-            if (tagsA.isEmpty()) continue
-            for (j in (i + 1) until visibleMemories.size) {
-                val b = visibleMemories[j]
-                val tagsB = tagSets[b.id].orEmpty()
-                if (tagsB.isEmpty()) continue
-                val shared = tagsA.intersect(tagsB).sorted()
-                if (shared.isNotEmpty()) {
-                    edges.add(MemoryGalaxyEdge(fromId = a.id, toId = b.id, sharedTags = shared))
-                    degreeMap[a.id] = (degreeMap[a.id] ?: 0) + 1
-                    degreeMap[b.id] = (degreeMap[b.id] ?: 0) + 1
-                }
-            }
-        }
-
+        val visiblePinned = visibleMemories.count { it.pinned }
         val n = visibleMemories.size
         val xs = DoubleArray(n)
         val ys = DoubleArray(n)
+        val zs = DoubleArray(n)
         val armOf = IntArray(n)
+        val radialFractions = FloatArray(n)
+        val phases = FloatArray(n)
         val arms: List<GalaxyArmGuide>
         val armCount: Int
 
         if (n == 1) {
             xs[0] = 0.5
             ys[0] = 0.5
+            zs[0] = 0.0
+            radialFractions[0] = 0f
+            phases[0] = (stableUnitHash(visibleMemories[0].id, 17L) * 2.0 * PI).toFloat()
+            arms = emptyList()
             armCount = 2
-            arms = buildArmGuides(armCount = 2, armTags = emptyList())
         } else {
+            val visibleTagCounts = HashMap<String, Int>()
+            visibleMemories.forEach { mem ->
+                parsedById[mem.id].orEmpty().forEach { tag ->
+                    visibleTagCounts[tag] = (visibleTagCounts[tag] ?: 0) + 1
+                }
+            }
             val armTags = visibleMemories
-                .mapNotNull { dominantTag(parsedById[it.id].orEmpty(), tagCounts) }
+                .mapNotNull { dominantTag(parsedById[it.id].orEmpty(), tagCounts, visibleTagCounts, n) }
                 .distinct()
-                .sortedWith(compareByDescending<String> { tagCounts[it] ?: 0 }.thenBy { it })
+                .sortedWith(compareByDescending<String> { visibleTagCounts[it] ?: 0 }.thenBy { it })
             armCount = when {
                 armTags.isEmpty() -> 2
                 armTags.size == 1 -> 2
@@ -195,32 +208,99 @@ object MemoryGalaxyEngine {
             }
 
             visibleMemories.forEachIndexed { idx, mem ->
-                armOf[idx] = armIndexFor(mem, idx, armTags, armCount, parsedById, tagCounts)
+                armOf[idx] = armIndexFor(mem, idx, armTags, armCount, parsedById, tagCounts, visibleTagCounts, n)
             }
 
             val members = Array(armCount) { ArrayList<Int>() }
             for (idx in 0 until n) {
                 members[armOf[idx]].add(idx)
             }
+
             for (arm in 0 until armCount) {
                 val placed = members[arm]
+                val count = placed.size
+                // Scale perpendicular arm band width smoothly for dense galaxies (hundreds of stars)
+                val densityFactor = ((count - 8).coerceAtLeast(0).toDouble() / 45.0).coerceIn(0.0, 1.0)
                 placed.forEachIndexed { order, idx ->
-                    val count = placed.size
-                    val t = if (count <= 1) 0.45 else order.toDouble() / (count - 1).toDouble()
-                    val (x, y) = spiralPoint(arm, armCount, t, visibleMemories[idx].pinned)
-                    xs[idx] = x
-                    ys[idx] = y
+                    val mem = visibleMemories[idx]
+                    val linearT = if (count <= 1) 0.45 else order.toDouble() / (count - 1).toDouble()
+                    // Area-weight radial placement when arm has many memories so outer arms naturally hold more stars
+                    val t = if (count > 12) {
+                        0.32 * linearT + 0.68 * sqrt(linearT)
+                    } else {
+                        linearT
+                    }
+
+                    val (baseX, baseY) = spiralPoint(arm, armCount, t, mem.pinned)
+                    val dxCenter = baseX - 0.5
+                    val dyCenter = baseY - 0.5
+                    val baseR = hypot(dxCenter, dyCenter).coerceAtLeast(0.001)
+                    val baseTheta = atan2(dyCenter, dxCenter)
+
+                    // Deterministic Gaussian-like transverse spread across the spiral arm band
+                    val spreadNormal = stableCenteredGaussian(mem.id, 31L)
+                    val armHalfWidth = if (mem.pinned) {
+                        0.006 + 0.018 * densityFactor
+                    } else {
+                        (0.008 + 0.036 * densityFactor) * (0.65 + 0.75 * t)
+                    }
+                    // Angular jitter along the arm so dense regions look organic, not grid-aligned
+                    val angularJitter = stableCenteredGaussian(mem.id, 53L) * (0.04 + 0.16 * densityFactor)
+                    val finalR = (baseR + spreadNormal * armHalfWidth).coerceIn(
+                        if (mem.pinned) 0.04 else 0.095,
+                        if (mem.pinned) 0.20 else 0.39,
+                    )
+                    val finalTheta = baseTheta + angularJitter
+
+                    xs[idx] = (0.5 + cos(finalTheta) * finalR).coerceIn(BOUND_MIN, BOUND_MAX)
+                    ys[idx] = (0.5 + sin(finalTheta) * finalR).coerceIn(BOUND_MIN, BOUND_MAX)
+
+                    // 3D galactic bulge + disk + outer flare vertical profile
+                    val zNormal = stableCenteredGaussian(mem.id, 97L)
+                    val bulgeWeight = exp(-finalR * finalR / 0.018) // spherical bulge near core
+                    val diskSigma = if (mem.pinned) {
+                        0.045 + 0.045 * bulgeWeight
+                    } else {
+                        0.022 + 0.038 * bulgeWeight + 0.018 * t
+                    }
+                    // ~6% of outer stars sit slightly higher in the galactic halo for rich 3D parallax
+                    val haloBoost = if (!mem.pinned && stableUnitHash(mem.id, 131L) < 0.06) 1.75 else 1.0
+                    zs[idx] = (zNormal * diskSigma * haloBoost).coerceIn(-MAX_Z, MAX_Z)
+
+                    radialFractions[idx] = ((finalR - 0.04) / 0.35).toFloat().coerceIn(0f, 1f)
+                    phases[idx] = (stableUnitHash(mem.id, 17L) * 2.0 * PI).toFloat()
                 }
             }
 
-            separateOverlappingStars(xs, ys)
-            arms = buildArmGuides(armCount = armCount, armTags = armTags)
+            separateOverlappingStars(xs, ys, zs)
+
+            arms = List(armCount) { arm ->
+                val samples = 42
+                GalaxyArmGuide(
+                    armIndex = arm,
+                    tag = armTags.getOrNull(arm),
+                    points = List(samples) { step ->
+                        val t = step.toDouble() / (samples - 1).toDouble()
+                        val (x, y) = spiralPoint(arm, armCount, t, pinned = false)
+                        GalaxyPoint(
+                            x = x.toFloat().coerceIn(BOUND_MIN.toFloat(), BOUND_MAX.toFloat()),
+                            y = y.toFloat().coerceIn(BOUND_MIN.toFloat(), BOUND_MAX.toFloat()),
+                            z = 0f,
+                        )
+                    },
+                )
+            }
         }
 
-        val dustMotes = buildDustMotes(armCount)
+        // Build shared-tag edges cleanly without O(N^2) blowup for hundreds of memories
+        val (edges, degreeMap) = buildEdgesScalable(
+            visibleMemories = visibleMemories,
+            parsedById = parsedById,
+            xs = xs,
+            ys = ys,
+        )
 
         val nodes = visibleMemories.mapIndexed { idx, mem ->
-            val phaseSeed = ((mem.id.hashCode().toLong() and 0x7FFFFFFFL) % 1000L) / 1000f
             MemoryGalaxyNode(
                 memory = mem,
                 tags = parsedById[mem.id].orEmpty(),
@@ -228,7 +308,9 @@ object MemoryGalaxyEngine {
                 normalizedY = ys[idx].toFloat().coerceIn(BOUND_MIN.toFloat(), BOUND_MAX.toFloat()),
                 degree = degreeMap[mem.id] ?: 0,
                 armIndex = armOf[idx],
-                twinklePhase = phaseSeed,
+                normalizedZ = zs[idx].toFloat().coerceIn(-MAX_Z.toFloat(), MAX_Z.toFloat()),
+                radialFraction = radialFractions[idx],
+                phaseOffset = phases[idx],
             )
         }
 
@@ -239,14 +321,96 @@ object MemoryGalaxyEngine {
             totalMemoryCount = memories.size,
             pinnedCount = totalPinned,
             arms = arms,
-            dustMotes = dustMotes,
+            visiblePinnedCount = visiblePinned,
+            armCount = armCount,
         )
     }
 
     /**
-     * Projects a normalized galaxy coordinate [normalizedX], [normalizedY] (centered at 0.5, 0.5)
-     * onto screen pixels, applying live orbital [rotationRad], [zoom], and [panX]/[panY].
-     * Uses the shorter viewport side so wide screens keep the spiral disk circular.
+     * Generates a deterministic 3D field of ambient cosmic micro-stars and dust motes distributed
+     * along the spiral arms, central bulge, and sparse galactic halo so both 2D and 3D views have
+     * rich depth and visible slow differential Keplerian swirling motion.
+     */
+    fun buildAmbientField(armCount: Int, particleCount: Int = 260): AmbientGalaxyField {
+        val arms = armCount.coerceIn(2, MAX_ARMS)
+        val count = particleCount.coerceAtLeast(0)
+        val radius = FloatArray(count)
+        val baseTheta = FloatArray(count)
+        val z = FloatArray(count)
+        val sizeFactor = FloatArray(count)
+        val colorIndex = IntArray(count)
+        val diffSpeed = FloatArray(count)
+        val baseAlpha = FloatArray(count)
+
+        val pitch = spiralPitchFor(arms)
+        for (i in 0 until count) {
+            val u1 = stableUnitHash("amb_$i", 11L)
+            val u2 = stableUnitHash("amb_$i", 29L)
+            val u3 = stableUnitHash("amb_$i", 47L)
+            val u4 = stableUnitHash("amb_$i", 71L)
+            val g1 = stableCenteredGaussian("amb_$i", 89L)
+            val g2 = stableCenteredGaussian("amb_$i", 107L)
+
+            val region = u1
+            val r: Double
+            val theta: Double
+            val zz: Double
+            val arm: Int
+
+            when {
+                region < 0.26 -> {
+                    // Luminous 3D galactic bulge
+                    r = 0.015 + 0.115 * u2 * u2
+                    theta = u3 * 2.0 * PI
+                    zz = (g1 * (0.075 * (1.0 - r / 0.16).coerceAtLeast(0.25))).coerceIn(-0.12, 0.12)
+                    arm = 2 // warm gold tint bias in core
+                }
+                region < 0.88 -> {
+                    // Swirling 3D logarithmic spiral arm dust & star clusters
+                    arm = i % arms
+                    val t = 0.15 * u2 + 0.85 * sqrt(u2)
+                    val baseR = 0.08 + 0.36 * t
+                    val idealTheta = -PI / 2.0 + 2.0 * PI * arm / arms.toDouble() +
+                        pitch * ln((baseR + 0.025) / 0.1)
+                    r = (baseR + g1 * (0.022 + 0.035 * t)).coerceIn(0.06, 0.46)
+                    theta = idealTheta + g2 * (0.14 + 0.20 * t)
+                    zz = (g1 * (0.018 + 0.025 * t)).coerceIn(-0.08, 0.08)
+                }
+                else -> {
+                    // Outer globular halo motes for unmistakable 3D parallax when tilting edge-on
+                    arm = i % arms
+                    r = 0.16 + 0.30 * sqrt(u2)
+                    theta = u3 * 2.0 * PI
+                    zz = (g2 * 0.095).coerceIn(-0.15, 0.15)
+                }
+            }
+
+            radius[i] = r.toFloat()
+            baseTheta[i] = theta.toFloat()
+            z[i] = zz.toFloat()
+            sizeFactor[i] = (0.55 + u4 * 1.15).toFloat()
+            colorIndex[i] = arm
+            // True differential Keplerian vortex: inner dust swirls gently faster than outer rim
+            val invR = (0.14 / (r + 0.06)).coerceIn(0.25, 1.9)
+            diffSpeed[i] = (0.9 + 2.8 * invR).toFloat()
+            baseAlpha[i] = (0.22 + 0.50 * (1.0 - (r / 0.52).coerceIn(0.0, 0.82)) * (0.5 + 0.5 * u4)).toFloat()
+        }
+
+        return AmbientGalaxyField(
+            count = count,
+            radius = radius,
+            baseTheta = baseTheta,
+            z = z,
+            sizeFactor = sizeFactor,
+            colorIndex = colorIndex,
+            differentialDegPerSec = diffSpeed,
+            baseAlpha = baseAlpha,
+        )
+    }
+
+    /**
+     * Maps a normalized galaxy coordinate onto the canvas using 2D face-on orthographic projection.
+     * The disk stays circular in the shorter viewport side so wide viewports never stretch it.
      */
     fun projectGalaxyPoint(
         normalizedX: Float,
@@ -256,25 +420,17 @@ object MemoryGalaxyEngine {
         zoom: Float,
         panX: Float,
         panY: Float,
-        rotationRad: Float = 0f,
+        rotationDegrees: Float = 0f,
     ): Pair<Float, Float> {
-        val dx = normalizedX - 0.5f
-        val dy = normalizedY - 0.5f
-        val rx: Float
-        val ry: Float
-        if (rotationRad == 0f) {
-            rx = dx
-            ry = dy
-        } else {
-            val c = cos(rotationRad.toDouble()).toFloat()
-            val s = sin(rotationRad.toDouble()).toFloat()
-            rx = dx * c - dy * s
-            ry = dx * s + dy * c
-        }
-        val scale = min(width, height) * zoom
-        val screenX = width * 0.5f + panX + rx * scale
-        val screenY = height * 0.5f + panY + ry * scale
-        return screenX to screenY
+        val faceOn = GalaxyProjection.faceOnOrthographic(
+            width = width,
+            height = height,
+            zoom = zoom,
+            panX = panX,
+            panY = panY,
+            rotationDegrees = rotationDegrees,
+        )
+        return faceOn.screenX(normalizedX, normalizedY) to faceOn.screenY(normalizedX, normalizedY)
     }
 
     /**
@@ -300,277 +456,145 @@ object MemoryGalaxyEngine {
         return newPanX to newPanY
     }
 
-    /**
-     * Projects a [MemoryGalaxyNode] with live organic micro-orbit drift and entrance bloom unfurling.
-     * Shared by rendering, selection rings, and tap hit-testing so moving stars stay pixel-accurate.
-     */
-    fun projectAnimatedNode(
-        node: MemoryGalaxyNode,
-        width: Float,
-        height: Float,
-        zoom: Float,
-        panX: Float,
-        panY: Float,
-        rotationRad: Float,
-        clockSeconds: Float,
-        bloomProgress: Float = 1f,
-        animateDrift: Boolean = true,
-    ): Pair<Float, Float> {
-        val clampedBloom = bloomProgress.coerceIn(0f, 1f)
-        // Smooth ease-out cubic so stars glide rapidly from the core and settle softly into arms
-        val inv = 1f - clampedBloom
-        val easedBloom = 1f - inv * inv * inv
+    private fun buildEdgesScalable(
+        visibleMemories: List<MemoryEntity>,
+        parsedById: Map<String, List<String>>,
+        xs: DoubleArray,
+        ys: DoubleArray,
+    ): Pair<List<MemoryGalaxyEdge>, Map<String, Int>> {
+        val n = visibleMemories.size
+        val degreeMap = HashMap<String, Int>(n)
+        if (n <= 1) return emptyList<MemoryGalaxyEdge>() to degreeMap
 
-        var nx = 0.5f + (node.normalizedX - 0.5f) * easedBloom
-        var ny = 0.5f + (node.normalizedY - 0.5f) * easedBloom
-
-        if (animateDrift && clockSeconds != 0f) {
-            val phase = node.twinklePhase * (2.0 * PI).toFloat()
-            val speedA = 0.72f + (node.armIndex % 4) * 0.11f
-            val speedB = 0.53f + (node.degree.coerceAtMost(6)) * 0.04f
-            val amp = (if (node.memory.pinned) 0.0055f else 0.0095f) * easedBloom
-            nx += (cos((clockSeconds * speedA + phase).toDouble()) * amp).toFloat()
-            ny += (sin((clockSeconds * speedB + phase * 1.37f).toDouble()) * amp).toFloat()
+        if (n <= EXACT_PAIRWISE_THRESHOLD) {
+            val edges = ArrayList<MemoryGalaxyEdge>()
+            val tagSets = visibleMemories.associate { it.id to (parsedById[it.id]?.toSet() ?: emptySet()) }
+            for (i in 0 until n) {
+                val a = visibleMemories[i]
+                val tagsA = tagSets[a.id].orEmpty()
+                if (tagsA.isEmpty()) continue
+                for (j in (i + 1) until n) {
+                    val b = visibleMemories[j]
+                    val tagsB = tagSets[b.id].orEmpty()
+                    if (tagsB.isEmpty()) continue
+                    val shared = tagsA.intersect(tagsB).sorted()
+                    if (shared.isNotEmpty()) {
+                        edges.add(MemoryGalaxyEdge(fromId = a.id, toId = b.id, sharedTags = shared))
+                        degreeMap[a.id] = (degreeMap[a.id] ?: 0) + 1
+                        degreeMap[b.id] = (degreeMap[b.id] ?: 0) + 1
+                    }
+                }
+            }
+            return edges to degreeMap
         }
 
-        // Gentle spiral unfurl swirl during entrance bloom
-        val bloomSwirl = (1f - easedBloom) * 0.72f
-        return projectGalaxyPoint(
-            normalizedX = nx,
-            normalizedY = ny,
-            width = width,
-            height = height,
-            zoom = zoom,
-            panX = panX,
-            panY = panY,
-            rotationRad = rotationRad - bloomSwirl,
-        )
-    }
-
-    /**
-     * Evaluates a point along a quadratic Bezier curve at parameter [t] in [0f..1f].
-     * Used to animate glowing synaptic starlight pulses traveling between linked memories.
-     */
-    fun quadraticBezierPoint(
-        x0: Float,
-        y0: Float,
-        cx: Float,
-        cy: Float,
-        x1: Float,
-        y1: Float,
-        t: Float,
-    ): Pair<Float, Float> {
-        val u = t.coerceIn(0f, 1f)
-        val oneMinusU = 1f - u
-        val px = oneMinusU * oneMinusU * x0 + 2f * oneMinusU * u * cx + u * u * x1
-        val py = oneMinusU * oneMinusU * y0 + 2f * oneMinusU * u * cy + u * u * y1
-        return px to py
-    }
-
-    /**
-     * Computes the pan offset needed to smoothly center a projected star inside the viewport.
-     */
-    fun computeFocusPan(
-        node: MemoryGalaxyNode,
-        width: Float,
-        height: Float,
-        targetZoom: Float,
-        rotationRad: Float,
-        clockSeconds: Float = 0f,
-        animateDrift: Boolean = false,
-    ): Pair<Float, Float> {
-        val (unpannedX, unpannedY) = projectAnimatedNode(
-            node = node,
-            width = width,
-            height = height,
-            zoom = targetZoom,
-            panX = 0f,
-            panY = 0f,
-            rotationRad = rotationRad,
-            clockSeconds = clockSeconds,
-            bloomProgress = 1f,
-            animateDrift = animateDrift,
-        )
-        val panLimit = maxOf(width, height).coerceAtLeast(1f) * 0.9f * targetZoom
-        val panX = (width * 0.5f - unpannedX).coerceIn(-panLimit, panLimit)
-        val panY = (height * 0.5f - unpannedY).coerceIn(-panLimit, panLimit)
-        return panX to panY
-    }
-
-    /**
-     * Screen-space result of projecting a 3D galaxy coordinate through the perspective camera.
-     * [depth] increases further away from the viewer (larger depth = draw earlier).
-     */
-    data class Projected3DPoint(
-        val screenX: Float,
-        val screenY: Float,
-        val depth: Float,
-        val scale: Float,
-        val visible: Boolean,
-    )
-
-    /**
-     * Computes deterministic 3D galaxy coordinates (x, y, z) centered at (0, 0, 0) where the
-     * spiral disk lies on the XZ plane (y = 0). Pinned Core stars float above the disk while
-     * outer arm stars undulate along a subtle 3D cosmic wave.
-     */
-    fun nodeLocal3D(
-        node: MemoryGalaxyNode,
-        clockSeconds: Float,
-        bloomProgress: Float = 1f,
-        animateDrift: Boolean = true,
-    ): Triple<Float, Float, Float> {
-        val clampedBloom = bloomProgress.coerceIn(0f, 1f)
-        val inv = 1f - clampedBloom
-        val easedBloom = 1f - inv * inv * inv
-
-        var x = (node.normalizedX - 0.5f) * 2.15f * easedBloom
-        var z = (node.normalizedY - 0.5f) * 2.15f * easedBloom
-
-        val phase = node.twinklePhase * (2.0 * PI)
-        val radial = hypot(x.toDouble(), z.toDouble()).toFloat()
-
-        // Base 3D elevation: pinned Core stars hover cleanly above the disk; outer stars form a 3D wave
-        var y = if (node.memory.pinned) {
-            (0.24f + 0.08f * cos(phase).toFloat() + node.degree.coerceAtMost(6) * 0.018f) * easedBloom
-        } else {
-            (0.03f + 0.14f * sin(phase + radial * 2.6).toFloat() + (node.armIndex % 2 - 0.5f) * 0.05f) * easedBloom
+        // Scalable path for hundreds (or thousands) of memories: inverted tag index + bounded local constellation links
+        val tagBuckets = HashMap<String, ArrayList<Int>>()
+        for (idx in 0 until n) {
+            val tags = parsedById[visibleMemories[idx].id].orEmpty()
+            for (tag in tags) {
+                tagBuckets.getOrPut(tag) { ArrayList() }.add(idx)
+            }
         }
 
-        if (animateDrift && clockSeconds != 0f) {
-            val speedY = 1.35f + (node.armIndex % 4) * 0.18f
-            val speedXZ = 0.65f + node.degree.coerceAtMost(6) * 0.04f
-            y += (sin(clockSeconds * speedY + phase) * 0.024).toFloat() * easedBloom
-            x += (cos(clockSeconds * speedXZ + phase) * 0.012).toFloat() * easedBloom
-            z += (sin(clockSeconds * speedXZ * 0.85 + phase * 1.3) * 0.012).toFloat() * easedBloom
+        val pairSharedTags = HashMap<Long, MutableList<String>>(min(n * 6, MAX_TOTAL_EDGES * 4))
+
+        fun recordPair(i: Int, j: Int, tag: String) {
+            if (i == j) return
+            val lo = min(i, j)
+            val hi = max(i, j)
+            val key = (lo.toLong() shl 32) or (hi.toLong() and 0xFFFFFFFFL)
+            val list = pairSharedTags.getOrPut(key) { ArrayList(2) }
+            if (list.size < 6 && !list.contains(tag)) {
+                list.add(tag)
+            }
         }
 
-        return Triple(x, y, z)
-    }
-
-    /**
-     * Projects a 3D point (x, y, z) in galaxy space onto 2D screen pixels using yaw (azimuth
-     * around Y) and pitch (elevation tilt above the XZ disk), with true perspective foreshortening.
-     */
-    fun project3DPoint(
-        x: Float,
-        y: Float,
-        z: Float,
-        width: Float,
-        height: Float,
-        yawRad: Float,
-        pitchRad: Float,
-        zoom: Float,
-        panX: Float = 0f,
-        panY: Float = 0f,
-    ): Projected3DPoint {
-        val cy = cos(yawRad.toDouble()).toFloat()
-        val sy = sin(yawRad.toDouble()).toFloat()
-        val rx = x * cy - z * sy
-        val rz1 = x * sy + z * cy
-
-        val cp = cos(pitchRad.toDouble()).toFloat()
-        val sp = sin(pitchRad.toDouble()).toFloat()
-        val ry = y * cp + rz1 * sp
-        val rz = -y * sp + rz1 * cp
-
-        val cameraDist = 2.75f
-        val depth = cameraDist + rz
-        val visible = depth > 0.35f
-        val safeDepth = depth.coerceAtLeast(0.35f)
-        val fov = min(width, height) * 1.05f * zoom.coerceIn(0.45f, 3.6f)
-        val scale = fov / safeDepth
-
-        val screenX = width * 0.5f + panX + rx * scale
-        val screenY = height * 0.52f + panY - ry * scale
-        val relativeScale = (cameraDist / safeDepth).coerceIn(0.35f, 2.4f) * zoom.coerceIn(0.7f, 1.85f)
-        return Projected3DPoint(
-            screenX = screenX,
-            screenY = screenY,
-            depth = depth,
-            scale = relativeScale,
-            visible = visible,
-        )
-    }
-
-    /**
-     * Computes the yaw angle (radians) that rotates a local 3D point ([lx], _, [lz])
-     * horizontally onto the center line (rx = 0) on the near/front side facing the camera
-     * (rz1 = -hypot(lx, lz) <= 0).
-     */
-    fun compute3DFocusYaw(lx: Float, lz: Float, fallbackYaw: Float = 0f): Float {
-        if (hypot(lx.toDouble(), lz.toDouble()) < 1e-4) return fallbackYaw
-        return atan2((-lx).toDouble(), (-lz).toDouble()).toFloat()
-    }
-
-    /**
-     * Evaluates a 3D point along a quadratic Bezier curve at parameter [t] in [0f..1f].
-     */
-    fun quadraticBezierPoint3D(
-        x0: Float, y0: Float, z0: Float,
-        cx: Float, cy: Float, cz: Float,
-        x1: Float, y1: Float, z1: Float,
-        t: Float,
-    ): Triple<Float, Float, Float> {
-        val u = t.coerceIn(0f, 1f)
-        val oneMinusU = 1f - u
-        val a = oneMinusU * oneMinusU
-        val b = 2f * oneMinusU * u
-        val c = u * u
-        return Triple(
-            a * x0 + b * cx + c * x1,
-            a * y0 + b * cy + c * y1,
-            a * z0 + b * cz + c * z1,
-        )
-    }
-
-    private fun buildArmGuides(armCount: Int, armTags: List<String>): List<GalaxyArmGuide> =
-        List(armCount) { arm ->
-            val samples = 44
-            GalaxyArmGuide(
-                armIndex = arm,
-                tag = armTags.getOrNull(arm),
-                points = List(samples) { step ->
-                    val t = step.toDouble() / (samples - 1).toDouble()
-                    val (x, y) = spiralPoint(arm, armCount, t, pinned = false)
-                    GalaxyPoint(
-                        x = x.toFloat().coerceIn(BOUND_MIN.toFloat(), BOUND_MAX.toFloat()),
-                        y = y.toFloat().coerceIn(BOUND_MIN.toFloat(), BOUND_MAX.toFloat()),
-                    )
-                },
-            )
-        }
-
-    private fun buildDustMotes(armCount: Int): List<GalaxyDustMote> {
-        val rng = kotlin.random.Random(0x4D414D41 + armCount)
-        val perArm = 26
-        return buildList(armCount * perArm) {
-            for (arm in 0 until armCount) {
-                repeat(perArm) {
-                    val t = rng.nextDouble()
-                    val (bx, by) = spiralPoint(arm, armCount, t, pinned = false)
-                    val spread = 0.018 + 0.036 * t
-                    val jitterAngle = rng.nextDouble() * 2.0 * PI
-                    val jitterRadius = rng.nextDouble() * spread
-                    val x = (bx + cos(jitterAngle) * jitterRadius).toFloat().coerceIn(0.06f, 0.94f)
-                    val y = (by + sin(jitterAngle) * jitterRadius).toFloat().coerceIn(0.06f, 0.94f)
-                    add(
-                        GalaxyDustMote(
-                            normalizedX = x,
-                            normalizedY = y,
-                            armIndex = arm,
-                            radiusDp = 0.7f + rng.nextFloat() * 1.35f,
-                            alpha = (0.16f + rng.nextFloat() * 0.34f) * (1f - t.toFloat() * 0.35f),
-                        )
-                    )
+        for ((tag, members) in tagBuckets) {
+            val size = members.size
+            if (size < 2) continue
+            if (size <= LARGE_BUCKET_THRESHOLD) {
+                for (a in 0 until size) {
+                    val i = members[a]
+                    for (b in (a + 1) until size) {
+                        recordPair(i, members[b], tag)
+                    }
+                }
+            } else {
+                // Sort bucket spatially along angle/radius so constellation filaments follow the spiral arms cleanly
+                val ordered = members.sortedBy { idx ->
+                    val dx = xs[idx] - 0.5
+                    val dy = ys[idx] - 0.5
+                    atan2(dy, dx) + hypot(dx, dy) * 3.0
+                }
+                val pinnedHubs = ordered.filter { visibleMemories[it].pinned }.take(2)
+                for (pos in ordered.indices) {
+                    val i = ordered[pos]
+                    if (pos + 1 < ordered.size) recordPair(i, ordered[pos + 1], tag)
+                    if (pos + 2 < ordered.size) recordPair(i, ordered[pos + 2], tag)
+                    if (pos % 6 == 0) {
+                        for (hub in pinnedHubs) {
+                            recordPair(i, hub, tag)
+                        }
+                    }
                 }
             }
         }
+
+        data class ScoredPair(
+            val i: Int,
+            val j: Int,
+            val shared: List<String>,
+            val pinScore: Int,
+        )
+
+        val candidates = ArrayList<ScoredPair>(pairSharedTags.size)
+        for ((key, shared) in pairSharedTags) {
+            val i = (key ushr 32).toInt()
+            val j = (key and 0xFFFFFFFFL).toInt()
+            val pinScore = (if (visibleMemories[i].pinned) 1 else 0) + (if (visibleMemories[j].pinned) 1 else 0)
+            shared.sort()
+            candidates.add(ScoredPair(i, j, shared, pinScore))
+        }
+
+        candidates.sortWith(
+            compareByDescending<ScoredPair> { it.shared.size }
+                .thenByDescending { it.pinScore }
+                .thenBy { visibleMemories[it.i].id }
+                .thenBy { visibleMemories[it.j].id }
+        )
+
+        val perNodeCount = IntArray(n)
+        val edges = ArrayList<MemoryGalaxyEdge>(min(candidates.size, MAX_TOTAL_EDGES))
+        for (c in candidates) {
+            if (edges.size >= MAX_TOTAL_EDGES) break
+            if (perNodeCount[c.i] >= MAX_EDGES_PER_NODE || perNodeCount[c.j] >= MAX_EDGES_PER_NODE) continue
+            perNodeCount[c.i]++
+            perNodeCount[c.j]++
+            val aId = visibleMemories[c.i].id
+            val bId = visibleMemories[c.j].id
+            edges.add(MemoryGalaxyEdge(fromId = aId, toId = bId, sharedTags = c.shared))
+            degreeMap[aId] = (degreeMap[aId] ?: 0) + 1
+            degreeMap[bId] = (degreeMap[bId] ?: 0) + 1
+        }
+
+        return edges to degreeMap
     }
 
-    private fun dominantTag(tags: List<String>, counts: Map<String, Int>): String? {
+    private fun dominantTag(
+        tags: List<String>,
+        counts: Map<String, Int>,
+        visibleCounts: Map<String, Int>,
+        visibleTotal: Int,
+    ): String? {
         if (tags.isEmpty()) return null
-        return tags.maxWith(compareBy<String> { counts[it] ?: 0 }.thenByDescending { it })
+        // Prefer discriminating tags over universal tags shared by 100% of visible memories
+        // (e.g., an active tag filter or a vault-wide tag), so memories still form rich topic arms.
+        val discriminating = tags.filter { (visibleCounts[it] ?: 0) < visibleTotal }
+        val pool = discriminating.ifEmpty { tags }
+        return pool.maxWith(
+            compareBy<String> { visibleCounts[it] ?: counts[it] ?: 0 }.thenByDescending { it }
+        )
     }
 
     private fun armIndexFor(
@@ -580,61 +604,150 @@ object MemoryGalaxyEngine {
         armCount: Int,
         parsedById: Map<String, List<String>>,
         tagCounts: Map<String, Int>,
+        visibleTagCounts: Map<String, Int>,
+        visibleTotal: Int,
     ): Int {
         if (armCount <= 1) return 0
         if (armTags.isEmpty() || armTags.size == 1) return idx % armCount
-        val tag = dominantTag(parsedById[mem.id].orEmpty(), tagCounts) ?: return idx % armCount
+        val tag = dominantTag(parsedById[mem.id].orEmpty(), tagCounts, visibleTagCounts, visibleTotal)
+            ?: return idx % armCount
         val slot = armTags.indexOf(tag)
         if (slot < 0) return idx % armCount
         return slot % armCount
     }
 
+    private fun spiralPitchFor(armCount: Int): Double = when (armCount) {
+        2 -> 3.18
+        3 -> 2.75
+        else -> 2.36
+    }
+
     private fun spiralPoint(armIndex: Int, armCount: Int, t: Double, pinned: Boolean): Pair<Double, Double> {
-        val radius = if (pinned) 0.065 + 0.12 * t else 0.115 + 0.265 * t
-        val pitch = when (armCount) {
-            2 -> 3.18
-            3 -> 2.75
-            else -> 2.36
-        }
-        val theta = -PI / 2.0 + 2.0 * PI * armIndex / armCount + pitch * ln((radius + 0.025) / 0.1)
+        // Match the pitch and phase of the corresponding galaxy_2/3/4 spiral dust texture.
+        val clampedT = t.coerceIn(0.0, 1.0)
+        val radius = if (pinned) 0.065 + 0.115 * clampedT else 0.115 + 0.265 * clampedT
+        val pitch = spiralPitchFor(armCount)
+        val theta = -PI / 2.0 + 2.0 * PI * armIndex / armCount.toDouble() + pitch * ln((radius + 0.025) / 0.1)
         return (0.5 + cos(theta) * radius) to (0.5 + sin(theta) * radius)
     }
 
-    private fun separateOverlappingStars(xs: DoubleArray, ys: DoubleArray) {
+    /**
+     * O(N) spatial-grid overlap relaxation. Keeps small vaults generously spaced and smoothly
+     * adapts separation distance for hundreds of stars so the galaxy never freezes or clamps
+     * onto the bounding box walls.
+     */
+    private fun separateOverlappingStars(xs: DoubleArray, ys: DoubleArray, zs: DoubleArray) {
         val n = xs.size
+        if (n <= 1) return
+
         val anchorX = xs.copyOf()
         val anchorY = ys.copyOf()
-        val minDist = 0.054
-        repeat(16) {
-            val dx = DoubleArray(n)
-            val dy = DoubleArray(n)
+
+        val minDist = if (n <= 24) {
+            0.052
+        } else {
+            (0.052 * sqrt(24.0 / n.toDouble())).coerceAtLeast(0.011)
+        }
+        val minDistSq = minDist * minDist
+        val passes = when {
+            n <= 80 -> 12
+            n <= 300 -> 6
+            else -> 4
+        }
+
+        val span = BOUND_MAX - BOUND_MIN
+        val gridDim = max(4, min(64, floor(span / minDist).toInt() + 1))
+        val cellSize = span / gridDim.toDouble()
+        val head = IntArray(gridDim * gridDim)
+        val next = IntArray(n)
+        val dx = DoubleArray(n)
+        val dy = DoubleArray(n)
+
+        repeat(passes) {
+            head.fill(-1)
+            dx.fill(0.0)
+            dy.fill(0.0)
+
             for (i in 0 until n) {
-                for (j in (i + 1) until n) {
-                    var vx = xs[i] - xs[j]
-                    var vy = ys[i] - ys[j]
-                    var dist = hypot(vx, vy)
-                    if (dist < 0.0001) {
-                        vx = 0.001 * (i + 1)
-                        vy = 0.001 * (j + 1)
-                        dist = hypot(vx, vy)
-                    }
-                    if (dist < minDist) {
-                        val push = (minDist - dist) * 0.45
-                        val ux = vx / dist
-                        val uy = vy / dist
-                        dx[i] += ux * push
-                        dy[i] += uy * push
-                        dx[j] -= ux * push
-                        dy[j] -= uy * push
+                val cx = ((xs[i] - BOUND_MIN) / cellSize).toInt().coerceIn(0, gridDim - 1)
+                val cy = ((ys[i] - BOUND_MIN) / cellSize).toInt().coerceIn(0, gridDim - 1)
+                val cell = cy * gridDim + cx
+                next[i] = head[cell]
+                head[cell] = i
+            }
+
+            for (i in 0 until n) {
+                val cx = ((xs[i] - BOUND_MIN) / cellSize).toInt().coerceIn(0, gridDim - 1)
+                val cy = ((ys[i] - BOUND_MIN) / cellSize).toInt().coerceIn(0, gridDim - 1)
+
+                val minNy = max(0, cy - 1)
+                val maxNy = min(gridDim - 1, cy + 1)
+                val minNx = max(0, cx - 1)
+                val maxNx = min(gridDim - 1, cx + 1)
+
+                for (ny in minNy..maxNy) {
+                    val rowBase = ny * gridDim
+                    for (nx in minNx..maxNx) {
+                        var j = head[rowBase + nx]
+                        while (j != -1) {
+                            if (j > i) {
+                                // Only strongly separate stars near the same 3D vertical plane
+                                val vz = (zs[i] - zs[j]) * 0.85
+                                var vx = xs[i] - xs[j]
+                                var vy = ys[i] - ys[j]
+                                val distSq = vx * vx + vy * vy + vz * vz
+                                if (distSq < minDistSq) {
+                                    var dist = sqrt(distSq)
+                                    if (dist < 0.0001) {
+                                        vx = 0.001 * ((i % 7) + 1)
+                                        vy = 0.001 * ((j % 7) + 1)
+                                        dist = hypot(vx, vy)
+                                    }
+                                    val push = (minDist - dist) * 0.42
+                                    val planarDist = hypot(vx, vy).coerceAtLeast(0.0001)
+                                    val ux = vx / planarDist
+                                    val uy = vy / planarDist
+                                    dx[i] += ux * push
+                                    dy[i] += uy * push
+                                    dx[j] -= ux * push
+                                    dy[j] -= uy * push
+                                }
+                            }
+                            j = next[j]
+                        }
                     }
                 }
-                dx[i] += (anchorX[i] - xs[i]) * 0.4
-                dy[i] += (anchorY[i] - ys[i]) * 0.4
+                dx[i] += (anchorX[i] - xs[i]) * 0.42
+                dy[i] += (anchorY[i] - ys[i]) * 0.42
             }
+
+            val maxStep = min(0.03, minDist * 0.65)
             for (i in 0 until n) {
-                xs[i] = (xs[i] + dx[i].coerceIn(-0.03, 0.03)).coerceIn(BOUND_MIN, BOUND_MAX)
-                ys[i] = (ys[i] + dy[i].coerceIn(-0.03, 0.03)).coerceIn(BOUND_MIN, BOUND_MAX)
+                xs[i] = (xs[i] + dx[i].coerceIn(-maxStep, maxStep)).coerceIn(BOUND_MIN, BOUND_MAX)
+                ys[i] = (ys[i] + dy[i].coerceIn(-maxStep, maxStep)).coerceIn(BOUND_MIN, BOUND_MAX)
             }
         }
+    }
+
+    /** SplitMix64 deterministic hash producing a uniform double in [0.0, 1.0). */
+    private fun stableUnitHash(key: String, salt: Long): Double {
+        var h = -0x61c8864680b583ebL xor salt
+        for (i in key.indices) {
+            h = (h xor key[i].code.toLong()) * -0x4b120e3748c600b5L
+            h = h xor (h ushr 31)
+        }
+        h = (h xor (h ushr 30)) * -0x40a7b892e31b1a47L
+        h = (h xor (h ushr 27)) * -0x6b2fb644ecceee15L
+        h = h xor (h ushr 31)
+        val mantissa = (h ushr 11) and 0x1FFFFFFFFFFFFFL
+        return mantissa.toDouble() / 9007199254740992.0 // 2^53
+    }
+
+    /** Approximate standard normal in [-1.5, +1.5] via sum of 3 uniform hashes (Irwin-Hall). */
+    private fun stableCenteredGaussian(key: String, salt: Long): Double {
+        val u1 = stableUnitHash(key, salt)
+        val u2 = stableUnitHash(key, salt + 101L)
+        val u3 = stableUnitHash(key, salt + 211L)
+        return u1 + u2 + u3 - 1.5
     }
 }
