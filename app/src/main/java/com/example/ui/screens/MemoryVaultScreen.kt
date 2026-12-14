@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -103,7 +104,7 @@ fun MemoryVaultScreen(
     onDeleteDocument: (DocumentEntity) -> Unit = {},
     onAttachDocumentToChat: (DocumentEntity) -> Unit = {},
 ) {
-    var vaultMode by rememberSaveable { mutableStateOf("MEMORIES") } // "MEMORIES", "GALAXY", or "DOCUMENTS"
+    var vaultMode by rememberSaveable { mutableStateOf("MEMORIES") } // "MEMORIES", "GALAXY", "GALAXY_3D", or "DOCUMENTS"
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var pinnedOnly by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -158,8 +159,8 @@ fun MemoryVaultScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header styled with Midnight Glass + stability accent bar (hidden in Galaxy mode for maximum viewport space)
-            if (vaultMode != "GALAXY") {
+            // Header styled with Midnight Glass + stability accent bar (hidden in Galaxy / 3D modes for maximum viewport space)
+            if (vaultMode != "GALAXY" && vaultMode != "GALAXY_3D") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
@@ -298,6 +299,19 @@ fun MemoryVaultScreen(
                     modifier = Modifier.testTag("vault_mode_galaxy_chip"),
                 )
                 FilterChip(
+                    selected = vaultMode == "GALAXY_3D",
+                    onClick = { vaultMode = "GALAXY_3D" },
+                    label = { Text("3D Galaxy") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.ViewInAr,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("vault_mode_galaxy_3d_chip"),
+                )
+                FilterChip(
                     selected = vaultMode == "DOCUMENTS",
                     onClick = { vaultMode = "DOCUMENTS" },
                     label = { Text("Documents (${counts.totalDocuments})") },
@@ -312,13 +326,17 @@ fun MemoryVaultScreen(
                 )
             }
 
-            if (vaultMode == "GALAXY") {
+            if (vaultMode == "GALAXY" || vaultMode == "GALAXY_3D") {
                 MemoryGalaxyView(
                     memories = memories,
                     onTogglePin = onTogglePin,
                     onEditMemory = { memory ->
                         editingId = memory.id
                         showEditor = true
+                    },
+                    initial3DMode = vaultMode == "GALAXY_3D",
+                    on3DModeChange = { enabled ->
+                        vaultMode = if (enabled) "GALAXY_3D" else "GALAXY"
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -534,7 +552,7 @@ fun MemoryVaultScreen(
             }
         }
 
-        if (vaultMode != "GALAXY") {
+        if (vaultMode != "GALAXY" && vaultMode != "GALAXY_3D") {
             FloatingActionButton(
                 onClick = {
                     if (vaultMode == "DOCUMENTS") {

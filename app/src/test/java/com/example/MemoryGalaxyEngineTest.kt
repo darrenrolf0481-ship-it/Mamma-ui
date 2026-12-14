@@ -206,4 +206,43 @@ class MemoryGalaxyEngineTest {
         assertEquals(w * 0.5f, focusedX, 0.05f)
         assertEquals(h * 0.5f, focusedY, 0.05f)
     }
+
+    @Test
+    fun perspective3DProjectionPreservesDepthOrderingAndElevation() {
+        val galaxy = MemoryGalaxyEngine.buildGalaxy(
+            listOf(
+                memory("m1", "Core Anchor", "focus", pinned = true),
+                memory("m2", "Outer Idea", "focus, notes", pinned = false),
+            )
+        )
+        val pinned = galaxy.nodes.first { it.memory.id == "m1" }
+        val outer = galaxy.nodes.first { it.memory.id == "m2" }
+
+        val (_, py, _) = MemoryGalaxyEngine.nodeLocal3D(pinned, clockSeconds = 0f, bloomProgress = 1f, animateDrift = false)
+        val (_, oy, _) = MemoryGalaxyEngine.nodeLocal3D(outer, clockSeconds = 0f, bloomProgress = 1f, animateDrift = false)
+        assertTrue("Pinned Core star should hover higher in 3D than outer star ($py vs $oy)", py > oy)
+
+        // Near point (-z in front when yaw=0, pitch=0) has smaller depth and larger perspective scale than far point (+z)
+        val near = MemoryGalaxyEngine.project3DPoint(0f, 0f, -0.8f, 1080f, 1920f, yawRad = 0f, pitchRad = 0f, zoom = 1f)
+        val far = MemoryGalaxyEngine.project3DPoint(0f, 0f, 0.8f, 1080f, 1920f, yawRad = 0f, pitchRad = 0f, zoom = 1f)
+        assertTrue(near.visible && far.visible)
+        assertTrue("Expected near depth (${near.depth}) < far depth (${far.depth})", near.depth < far.depth)
+        assertTrue("Expected near scale (${near.scale}) > far scale (${far.scale})", near.scale > far.scale)
+
+        // Elevated point projects higher (smaller screenY) than plane point at same (x, z)
+        val high = MemoryGalaxyEngine.project3DPoint(0.2f, 0.4f, 0f, 1080f, 1920f, yawRad = 0f, pitchRad = 0.4f, zoom = 1f)
+        val plane = MemoryGalaxyEngine.project3DPoint(0.2f, 0f, 0f, 1080f, 1920f, yawRad = 0f, pitchRad = 0.4f, zoom = 1f)
+        assertTrue("Expected elevated 3D star higher on screen (${high.screenY} < ${plane.screenY})", high.screenY < plane.screenY)
+
+        // 3D Bezier curve midpoint lifts cleanly along control Y
+        val (mx, my, mz) = MemoryGalaxyEngine.quadraticBezierPoint3D(
+            0f, 0f, 0f,
+            0.5f, 0.4f, 0.5f,
+            1f, 0f, 1f,
+            0.5f,
+        )
+        assertEquals(0.5f, mx, 0.001f)
+        assertEquals(0.2f, my, 0.001f)
+        assertEquals(0.5f, mz, 0.001f)
+    }
 }

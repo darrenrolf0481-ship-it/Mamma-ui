@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -107,9 +108,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val GALAXY_DATE_FORMATTER: DateTimeFormatter =
@@ -118,6 +122,18 @@ private val GALAXY_DATE_FORMATTER: DateTimeFormatter =
 private const val MAX_IDLE_EDGES = 150
 private const val MAX_DIMMED_EDGES = 75
 private const val ORBIT_PERIOD_SECONDS = 48f
+private const val ORBIT_3D_PERIOD_SECONDS = 38f
+private const val DEFAULT_3D_YAW = 0.42f
+private const val DEFAULT_3D_PITCH = 0.58f
+private const val MIN_3D_PITCH = 0.12f
+private const val MAX_3D_PITCH = 1.48f
+
+private enum class Camera3DPreset(val label: String, val pitchRad: Float, val zoom: Float) {
+    ISO("Iso", DEFAULT_3D_PITCH, 1.05f),
+    EDGE("Edge", 0.17f, 1.15f),
+    TOP("Top", 1.42f, 1.0f),
+    CORE("Core", 0.44f, 1.85f),
+}
 
 /**
  * Galaxy-inspired animated visualization of Mamma's local Room Memory Vault.
@@ -137,6 +153,8 @@ fun MemoryGalaxyView(
     onTogglePin: (MemoryEntity) -> Unit,
     onEditMemory: (MemoryEntity) -> Unit,
     modifier: Modifier = Modifier,
+    initial3DMode: Boolean = false,
+    on3DModeChange: ((Boolean) -> Unit)? = null,
 ) {
     val reduceMotion = LocalReduceMotion.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -144,6 +162,8 @@ fun MemoryGalaxyView(
     val isResumed = lifecycleState == Lifecycle.State.RESUMED
     val scope = rememberCoroutineScope()
 
+    var is3DMode by rememberSaveable(initial3DMode) { mutableStateOf(initial3DMode) }
+    var active3DPreset by rememberSaveable { mutableStateOf(Camera3DPreset.ISO.name) }
     var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
     var pinnedOnly by rememberSaveable { mutableStateOf(false) }
     var selectedNodeId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -151,10 +171,15 @@ fun MemoryGalaxyView(
     var driftPaused by rememberSaveable { mutableStateOf(false) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // Smoothly animated camera state (read via providers in draw phase)
+    // Smoothly animated 2D camera state (read via providers in draw phase)
     val zoomAnim = remember { Animatable(1f) }
     val panXAnim = remember { Animatable(0f) }
     val panYAnim = remember { Animatable(0f) }
+
+    // Smoothly animated 3D spherical camera state (read via providers in draw phase)
+    val yaw3DState = remember { mutableFloatStateOf(DEFAULT_3D_YAW) }
+    val pitch3DAnim = remember { Animatable(DEFAULT_3D_PITCH) }
+    val zoom3DAnim = remember { Animatable(1.05f) }
 
     // Entrance & filter-change spiral bloom animation (0 -> 1)
     val bloomAnim = remember { Animatable(if (reduceMotion) 1f else 0f) }
@@ -164,7 +189,7 @@ fun MemoryGalaxyView(
     val clockSecondsState = remember { mutableFloatStateOf(0f) }
 
     val animateGalaxy = isResumed && !reduceMotion && !driftPaused
-    LaunchedEffect(animateGalaxy) {
+    LaunchedEffect(animateGalaxy, is3DMode) {
         if (!animateGalaxy) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
@@ -172,8 +197,13 @@ fun MemoryGalaxyView(
                 if (lastNanos != 0L) {
                     val dt = ((frameNanos - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.06f)
                     clockSecondsState.floatValue = (clockSecondsState.floatValue + dt) % 3600f
-                    rotationRadState.floatValue =
-                        (rotationRadState.floatValue + dt * (GALAXY_TWO_PI_F / ORBIT_PERIOD_SECONDS)) % GALAXY_TWO_PI_F
+                    if (is3DMode) {
+                        yaw3DState.floatValue =
+                            (yaw3DState.floatValue + dt * (GALAXY_TWO_PI_F / ORBIT_3D_PERIOD_SECONDS)) % GALAXY_TWO_PI_F
+                    } else {
+                        rotationRadState.floatValue =
+                            (rotationRadState.floatValue + dt * (GALAXY_TWO_PI_F / ORBIT_PERIOD_SECONDS)) % GALAXY_TWO_PI_F
+                    }
                 }
                 lastNanos = frameNanos
             }
@@ -188,8 +218,8 @@ fun MemoryGalaxyView(
         )
     }
 
-    // Smooth spiral unfurl bloom whenever the galaxy opens or active filters change
-    LaunchedEffect(selectedTag, pinnedOnly, galaxyData.nodes.size == 0, reduceMotion) {
+    // Smooth spiral unfurl bloom whenever the galaxy opens, switches 2D/3D, or changes filters
+    LaunchedEffect(is3DMode, selectedTag, pinnedOnly, galaxyData.nodes.size == 0, reduceMotion) {
         if (reduceMotion) {
             bloomAnim.snapTo(1f)
         } else {
@@ -204,6 +234,9 @@ fun MemoryGalaxyView(
     val zoomProvider = remember { { zoomAnim.value } }
     val panProvider = remember { { Offset(panXAnim.value, panYAnim.value) } }
     val rotationProvider = remember { { rotationRadState.floatValue } }
+    val yaw3DProvider = remember { { yaw3DState.floatValue } }
+    val pitch3DProvider = remember { { pitch3DAnim.value } }
+    val zoom3DProvider = remember { { zoom3DAnim.value } }
     val clockProvider = remember { { clockSecondsState.floatValue } }
     val bloomProvider = remember { { bloomAnim.value } }
 
@@ -211,27 +244,103 @@ fun MemoryGalaxyView(
         galaxyData.nodes.firstOrNull { it.memory.id == selectedNodeId }
     }
 
-    val smoothResetViewport: () -> Unit = {
-        selectedNodeId = null
+    val apply3DPreset: (Camera3DPreset) -> Unit = { preset ->
+        active3DPreset = preset.name
         scope.launch {
             if (reduceMotion) {
-                zoomAnim.snapTo(1f)
-                panXAnim.snapTo(0f)
-                panYAnim.snapTo(0f)
+                pitch3DAnim.snapTo(preset.pitchRad)
+                zoom3DAnim.snapTo(preset.zoom)
             } else {
                 val spec = spring<Float>(
                     dampingRatio = Spring.DampingRatioNoBouncy,
                     stiffness = Spring.StiffnessMediumLow,
                 )
-                launch { zoomAnim.animateTo(1f, spec) }
-                launch { panXAnim.animateTo(0f, spec) }
-                launch { panYAnim.animateTo(0f, spec) }
+                launch { pitch3DAnim.animateTo(preset.pitchRad, spec) }
+                launch { zoom3DAnim.animateTo(preset.zoom, spec) }
+            }
+        }
+    }
+
+    val smoothResetViewport: () -> Unit = {
+        selectedNodeId = null
+        if (is3DMode) {
+            active3DPreset = Camera3DPreset.ISO.name
+            scope.launch {
+                if (reduceMotion) {
+                    yaw3DState.floatValue = DEFAULT_3D_YAW
+                    pitch3DAnim.snapTo(DEFAULT_3D_PITCH)
+                    zoom3DAnim.snapTo(1.05f)
+                } else {
+                    val spec = spring<Float>(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    )
+                    val yawAnim = Animatable(yaw3DState.floatValue)
+                    launch {
+                        yawAnim.animateTo(DEFAULT_3D_YAW, spec) {
+                            yaw3DState.floatValue = value
+                        }
+                    }
+                    launch { pitch3DAnim.animateTo(DEFAULT_3D_PITCH, spec) }
+                    launch { zoom3DAnim.animateTo(1.05f, spec) }
+                }
+            }
+        } else {
+            scope.launch {
+                if (reduceMotion) {
+                    zoomAnim.snapTo(1f)
+                    panXAnim.snapTo(0f)
+                    panYAnim.snapTo(0f)
+                } else {
+                    val spec = spring<Float>(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    )
+                    launch { zoomAnim.animateTo(1f, spec) }
+                    launch { panXAnim.animateTo(0f, spec) }
+                    launch { panYAnim.animateTo(0f, spec) }
+                }
             }
         }
     }
 
     val smoothFocusNode: (MemoryGalaxyNode) -> Unit = { node ->
-        if (viewportSize.width > 0 && viewportSize.height > 0) {
+        if (is3DMode) {
+            val (lx, _, lz) = MemoryGalaxyEngine.nodeLocal3D(
+                node = node,
+                clockSeconds = clockSecondsState.floatValue,
+                bloomProgress = 1f,
+                animateDrift = animateGalaxy,
+            )
+            val targetYaw = (-atan2(lx.toDouble(), lz.toDouble())).toFloat()
+            val targetPitch = if (node.memory.pinned) 0.44f else 0.56f
+            val targetZoom = max(zoom3DAnim.value, 1.55f).coerceAtMost(2.25f)
+            active3DPreset = ""
+            scope.launch {
+                if (reduceMotion) {
+                    yaw3DState.floatValue = targetYaw
+                    pitch3DAnim.snapTo(targetPitch)
+                    zoom3DAnim.snapTo(targetZoom)
+                } else {
+                    val spec = spring<Float>(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    )
+                    val startYaw = yaw3DState.floatValue
+                    var deltaYaw = (targetYaw - startYaw) % GALAXY_TWO_PI_F
+                    if (deltaYaw > PI.toFloat()) deltaYaw -= GALAXY_TWO_PI_F
+                    if (deltaYaw < -PI.toFloat()) deltaYaw += GALAXY_TWO_PI_F
+                    val yawAnim = Animatable(startYaw)
+                    launch {
+                        yawAnim.animateTo(startYaw + deltaYaw, spec) {
+                            yaw3DState.floatValue = value
+                        }
+                    }
+                    launch { pitch3DAnim.animateTo(targetPitch, spec) }
+                    launch { zoom3DAnim.animateTo(targetZoom, spec) }
+                }
+            }
+        } else if (viewportSize.width > 0 && viewportSize.height > 0) {
             val targetZoom = max(zoomAnim.value, 1.45f).coerceAtMost(2.2f)
             val (targetPanX, targetPanY) = MemoryGalaxyEngine.computeFocusPan(
                 node = node,
@@ -285,7 +394,13 @@ fun MemoryGalaxyView(
                     GalaxyStatPill("STARS", galaxyData.nodes.size, SignalWaveAqua, Modifier.weight(1f))
                     GalaxyStatPill("ARCS", galaxyData.edges.size, SignalWaveLavender, Modifier.weight(1f))
                     GalaxyStatPill("CORES", galaxyData.pinnedCount, GalaxyCoreGold, Modifier.weight(1f))
-                    GalaxyStatPill("ARMS", galaxyData.tagStats.size, EmeraldOk, Modifier.weight(1f))
+                    GalaxyDimensionSwitcher(
+                        is3DMode = is3DMode,
+                        onSelect3D = { enabled ->
+                            is3DMode = enabled
+                            on3DModeChange?.invoke(enabled)
+                        },
+                    )
                 }
 
                 // Filter chip row + motion/reset controls
@@ -301,6 +416,7 @@ fun MemoryGalaxyView(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+
                         FilterChip(
                             selected = pinnedOnly,
                             onClick = {
@@ -405,30 +521,150 @@ fun MemoryGalaxyView(
                 )
                 .background(GalaxyVoid),
         ) {
-            CosmicNebulaBackdrop(
-                clockProvider = clockProvider,
-                panProvider = panProvider,
-                reduceMotion = !animateGalaxy,
-                modifier = Modifier.fillMaxSize(),
-            )
-
-            if (galaxyData.nodes.isEmpty()) {
-                AmbientEmptyGalaxyCanvas(
-                    rotationProvider = rotationProvider,
+            if (is3DMode) {
+                CosmicNebulaBackdrop(
                     clockProvider = clockProvider,
+                    panProvider = { Offset.Zero },
                     reduceMotion = !animateGalaxy,
                     modifier = Modifier.fillMaxSize(),
                 )
-                EmptyGalaxyState(
-                    hasActiveFilter = pinnedOnly || selectedTag != null,
-                    onClearFilters = {
-                        pinnedOnly = false
-                        selectedTag = null
-                        selectedNodeId = null
+
+                Galaxy3DCanvas(
+                    galaxyData = galaxyData,
+                    selectedNodeId = selectedNodeId,
+                    yawProvider = yaw3DProvider,
+                    pitchProvider = pitch3DProvider,
+                    zoomProvider = zoom3DProvider,
+                    clockProvider = clockProvider,
+                    bloomProvider = bloomProvider,
+                    reduceMotion = !animateGalaxy,
+                    onOrbitGesture = { yawDeltaRad, pitchDeltaRad, zoomDelta ->
+                        if (yawDeltaRad.isFinite() && pitchDeltaRad.isFinite() && zoomDelta.isFinite()) {
+                            active3DPreset = ""
+                            yaw3DState.floatValue = (yaw3DState.floatValue + yawDeltaRad) % GALAXY_TWO_PI_F
+                            val nextPitch = (pitch3DAnim.value + pitchDeltaRad).coerceIn(MIN_3D_PITCH, MAX_3D_PITCH)
+                            val nextZoom = (zoom3DAnim.value * zoomDelta).coerceIn(0.60f, 2.60f)
+                            scope.launch {
+                                pitch3DAnim.snapTo(nextPitch)
+                                zoom3DAnim.snapTo(nextZoom)
+                            }
+                        }
                     },
+                    onSelectNode = { nodeId ->
+                        selectedNodeId = if (selectedNodeId == nodeId) null else nodeId
+                    },
+                    onDoubleTapNode = { nodeId ->
+                        val node = galaxyData.nodes.firstOrNull { it.memory.id == nodeId }
+                        if (node != null) {
+                            selectedNodeId = node.memory.id
+                            smoothFocusNode(node)
+                        } else {
+                            smoothResetViewport()
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("memory_galaxy_3d_canvas"),
+                )
+
+                Galaxy3DHudPill(
+                    pitchProvider = pitch3DProvider,
+                    zoomProvider = zoom3DProvider,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp),
+                )
+
+                Surface(
+                    color = ObsidianBg.copy(alpha = 0.80f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(0.5.dp, GalaxyCoreGold.copy(alpha = 0.42f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GalaxyLegendDot(color = GalaxyCoreGold, label = "Core")
+                        GalaxyLegendDot(color = SignalWaveAqua, label = "Star")
+                    }
+                }
+
+                Galaxy3DPresetBar(
+                    activePreset = active3DPreset,
+                    onSelectPreset = apply3DPreset,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp),
+                )
+
+                if (galaxyData.nodes.isEmpty()) {
+                    Surface(
+                        color = ObsidianBg.copy(alpha = 0.86f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.5.dp, SignalWaveAqua.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 24.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = if (pinnedOnly || selectedTag != null) {
+                                    "No stars match filter — drag to orbit 3D core"
+                                } else {
+                                    "Save memories to populate the 3D galaxy"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GalaxyMist,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (pinnedOnly || selectedTag != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        pinnedOnly = false
+                                        selectedTag = null
+                                        selectedNodeId = null
+                                    },
+                                    border = BorderStroke(1.dp, SignalWaveAqua.copy(alpha = 0.5f)),
+                                ) {
+                                    Text("Clear filters", color = SignalWaveAqua, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                CosmicNebulaBackdrop(
+                    clockProvider = clockProvider,
+                    panProvider = panProvider,
+                    reduceMotion = !animateGalaxy,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else {
+
+                if (galaxyData.nodes.isEmpty()) {
+                    AmbientEmptyGalaxyCanvas(
+                        rotationProvider = rotationProvider,
+                        clockProvider = clockProvider,
+                        reduceMotion = !animateGalaxy,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    EmptyGalaxyState(
+                        hasActiveFilter = pinnedOnly || selectedTag != null,
+                        onClearFilters = {
+                            pinnedOnly = false
+                            selectedTag = null
+                            selectedNodeId = null
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
                 AnimatedGalaxyCanvas(
                     galaxyData = galaxyData,
                     selectedNodeId = selectedNodeId,
@@ -522,6 +758,7 @@ fun MemoryGalaxyView(
                         GalaxyLegendDot(color = GalaxyCoreGold, label = "Core")
                         GalaxyLegendDot(color = SignalWaveAqua, label = "Star")
                     }
+                }
                 }
             }
         }
@@ -1232,3 +1469,132 @@ private fun EmptyGalaxyState(
         }
     }
 }
+
+@Composable
+private fun GalaxyDimensionSwitcher(
+    is3DMode: Boolean,
+    onSelect3D: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = ObsidianBg.copy(alpha = 0.92f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (is3DMode) SignalWaveAqua.copy(alpha = 0.72f) else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = modifier.testTag("memory_galaxy_dimension_switcher"),
+    ) {
+        Row(
+            modifier = Modifier.padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (!is3DMode) SignalWaveLavender.copy(alpha = 0.28f) else Color.Transparent)
+                    .clickable { onSelect3D(false) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("memory_galaxy_2d_button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "2D",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (!is3DMode) GalaxyStarWhite else GalaxyMist.copy(alpha = 0.65f),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (is3DMode) SignalWaveAqua.copy(alpha = 0.28f) else Color.Transparent)
+                    .clickable { onSelect3D(true) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("memory_galaxy_3d_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ViewInAr,
+                    contentDescription = "3D Galaxy mode",
+                    tint = if (is3DMode) SignalWaveAqua else GalaxyMist.copy(alpha = 0.65f),
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = "3D",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (is3DMode) GalaxyStarWhite else GalaxyMist.copy(alpha = 0.65f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Galaxy3DHudPill(
+    pitchProvider: () -> Float,
+    zoomProvider: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    val hudText by remember {
+        derivedStateOf {
+            val tiltDeg = (pitchProvider() * (180.0 / PI)).roundToInt()
+            val zoomPct = (zoomProvider() * 100f).roundToInt()
+            "3D • ${tiltDeg}° tilt • ${zoomPct}% • Drag to orbit"
+        }
+    }
+    Surface(
+        color = ObsidianBg.copy(alpha = 0.80f),
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(0.5.dp, SignalWaveAqua.copy(alpha = 0.55f)),
+        modifier = modifier.testTag("memory_galaxy_3d_hud"),
+    ) {
+        Text(
+            text = hudText,
+            style = MaterialTheme.typography.labelSmall,
+            color = SignalWaveAqua,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun Galaxy3DPresetBar(
+    activePreset: String,
+    onSelectPreset: (Camera3DPreset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = ObsidianBg.copy(alpha = 0.84f),
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(0.75.dp, SignalWaveAqua.copy(alpha = 0.45f)),
+        modifier = modifier.testTag("memory_galaxy_3d_presets"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Camera3DPreset.entries.forEach { preset ->
+                val isSelected = activePreset == preset.name
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (isSelected) SignalWaveAqua.copy(alpha = 0.28f) else Color.Transparent)
+                        .clickable { onSelectPreset(preset) }
+                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                        .testTag("memory_galaxy_3d_preset_${preset.label.lowercase()}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = preset.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) GalaxyStarWhite else GalaxyMist.copy(alpha = 0.78f),
+                    )
+                }
+            }
+        }
+    }
+}
+

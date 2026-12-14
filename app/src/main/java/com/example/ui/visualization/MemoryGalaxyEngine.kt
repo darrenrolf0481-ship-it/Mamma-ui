@@ -396,6 +396,123 @@ object MemoryGalaxyEngine {
         return panX to panY
     }
 
+    /**
+     * Screen-space result of projecting a 3D galaxy coordinate through the perspective camera.
+     * [depth] increases further away from the viewer (larger depth = draw earlier).
+     */
+    data class Projected3DPoint(
+        val screenX: Float,
+        val screenY: Float,
+        val depth: Float,
+        val scale: Float,
+        val visible: Boolean,
+    )
+
+    /**
+     * Computes deterministic 3D galaxy coordinates (x, y, z) centered at (0, 0, 0) where the
+     * spiral disk lies on the XZ plane (y = 0). Pinned Core stars float above the disk while
+     * outer arm stars undulate along a subtle 3D cosmic wave.
+     */
+    fun nodeLocal3D(
+        node: MemoryGalaxyNode,
+        clockSeconds: Float,
+        bloomProgress: Float = 1f,
+        animateDrift: Boolean = true,
+    ): Triple<Float, Float, Float> {
+        val clampedBloom = bloomProgress.coerceIn(0f, 1f)
+        val inv = 1f - clampedBloom
+        val easedBloom = 1f - inv * inv * inv
+
+        var x = (node.normalizedX - 0.5f) * 2.15f * easedBloom
+        var z = (node.normalizedY - 0.5f) * 2.15f * easedBloom
+
+        val phase = node.twinklePhase * (2.0 * PI)
+        val radial = hypot(x.toDouble(), z.toDouble()).toFloat()
+
+        // Base 3D elevation: pinned Core stars hover cleanly above the disk; outer stars form a 3D wave
+        var y = if (node.memory.pinned) {
+            (0.24f + 0.08f * cos(phase).toFloat() + node.degree.coerceAtMost(6) * 0.018f) * easedBloom
+        } else {
+            (0.03f + 0.14f * sin(phase + radial * 2.6).toFloat() + (node.armIndex % 2 - 0.5f) * 0.05f) * easedBloom
+        }
+
+        if (animateDrift && clockSeconds != 0f) {
+            val speedY = 1.35f + (node.armIndex % 4) * 0.18f
+            val speedXZ = 0.65f + node.degree.coerceAtMost(6) * 0.04f
+            y += (sin(clockSeconds * speedY + phase) * 0.024).toFloat() * easedBloom
+            x += (cos(clockSeconds * speedXZ + phase) * 0.012).toFloat() * easedBloom
+            z += (sin(clockSeconds * speedXZ * 0.85 + phase * 1.3) * 0.012).toFloat() * easedBloom
+        }
+
+        return Triple(x, y, z)
+    }
+
+    /**
+     * Projects a 3D point (x, y, z) in galaxy space onto 2D screen pixels using yaw (azimuth
+     * around Y) and pitch (elevation tilt above the XZ disk), with true perspective foreshortening.
+     */
+    fun project3DPoint(
+        x: Float,
+        y: Float,
+        z: Float,
+        width: Float,
+        height: Float,
+        yawRad: Float,
+        pitchRad: Float,
+        zoom: Float,
+        panX: Float = 0f,
+        panY: Float = 0f,
+    ): Projected3DPoint {
+        val cy = cos(yawRad.toDouble()).toFloat()
+        val sy = sin(yawRad.toDouble()).toFloat()
+        val rx = x * cy - z * sy
+        val rz1 = x * sy + z * cy
+
+        val cp = cos(pitchRad.toDouble()).toFloat()
+        val sp = sin(pitchRad.toDouble()).toFloat()
+        val ry = y * cp - rz1 * sp
+        val rz = y * sp + rz1 * cp
+
+        val cameraDist = 2.75f
+        val depth = cameraDist + rz
+        val visible = depth > 0.35f
+        val safeDepth = depth.coerceAtLeast(0.35f)
+        val fov = min(width, height) * 1.05f * zoom.coerceIn(0.45f, 3.6f)
+        val scale = fov / safeDepth
+
+        val screenX = width * 0.5f + panX + rx * scale
+        val screenY = height * 0.52f + panY - ry * scale
+        val relativeScale = (cameraDist / safeDepth).coerceIn(0.35f, 2.4f) * zoom.coerceIn(0.7f, 1.85f)
+        return Projected3DPoint(
+            screenX = screenX,
+            screenY = screenY,
+            depth = depth,
+            scale = relativeScale,
+            visible = visible,
+        )
+    }
+
+    /**
+     * Evaluates a 3D point along a quadratic Bezier curve at parameter [t] in [0f..1f].
+     */
+    fun quadraticBezierPoint3D(
+        x0: Float, y0: Float, z0: Float,
+        cx: Float, cy: Float, cz: Float,
+        x1: Float, y1: Float, z1: Float,
+        t: Float,
+    ): Triple<Float, Float, Float> {
+        val u = t.coerceIn(0f, 1f)
+        val oneMinusU = 1f - u
+        val a = oneMinusU * oneMinusU
+        val b = 2f * oneMinusU * u
+        val c = u * u
+        return Triple(
+            a * x0 + b * cx + c * x1,
+            a * y0 + b * cy + c * y1,
+            a * z0 + b * cz + c * z1,
+        )
+    }
+
     private fun buildArmGuides(armCount: Int, armTags: List<String>): List<GalaxyArmGuide> =
         List(armCount) { arm ->
             val samples = 44
