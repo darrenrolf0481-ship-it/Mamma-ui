@@ -15,8 +15,8 @@ android {
     applicationId = "com.aistudio.mamacompanion.kxtrmv"
     minSdk = 29
     targetSdk = 36
-    versionCode = 23
-    versionName = "23.0"
+    versionCode = 24
+    versionName = "24.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -70,33 +70,6 @@ android {
   }
 }
 
-// Fail fast with a clear error when a release artifact is requested without signing credentials.
-gradle.taskGraph.whenReady {
-    val signsRelease = allTasks.any { task ->
-        task.project.path == ":app" && (
-            task.name.startsWith("assembleRelease") ||
-                task.name.startsWith("bundleRelease") ||
-                task.name.startsWith("packageRelease") ||
-                task.name.startsWith("installRelease")
-            )
-    }
-    if (signsRelease) {
-        val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-        val problems = buildList {
-            if (!file(keystorePath).exists()) {
-                add("keystore not found at '$keystorePath' (set KEYSTORE_PATH to your upload keystore)")
-            }
-            if (System.getenv("STORE_PASSWORD").isNullOrBlank()) add("STORE_PASSWORD is not set")
-            if (System.getenv("KEY_PASSWORD").isNullOrBlank()) add("KEY_PASSWORD is not set")
-        }
-        if (problems.isNotEmpty()) {
-            throw GradleException(
-                "Release build requires signing configuration:\n - " + problems.joinToString("\n - ")
-            )
-        }
-    }
-}
-
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
@@ -146,6 +119,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
+  implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)

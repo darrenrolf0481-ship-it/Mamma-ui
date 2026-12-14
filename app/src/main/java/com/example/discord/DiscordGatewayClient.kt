@@ -249,7 +249,7 @@ class DiscordGatewayClient(
             .build()
 
         var attempt = 0
-        while (true) {
+        while (attempt < MAX_POST_ATTEMPTS) {
             attempt++
             val outcome = try {
                 restClient.newCall(request).execute().use { response ->
@@ -282,6 +282,7 @@ class DiscordGatewayClient(
                 is PostOutcome.Failure -> return@withContext Result.failure(outcome.error)
             }
         }
+        Result.failure(IOException("Discord API rate limited the reply."))
     }
 
     /**
