@@ -4,6 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollToIndex
+import com.example.data.local.ChatMessageEntity
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -52,22 +55,37 @@ class WorkflowTest {
 
     @Test fun missingKeyRoutesToSetupAndPreservesPrompt() {
         var setup = false
+        showChat { setup = true }
+        compose.onNodeWithTag("chat_send_button").performClick()
+        compose.onNodeWithTag("chat_message_input").assertTextContains("Keep this")
+        compose.runOnIdle { assertTrue(setup) }
+    }
+
+    @Test fun jumpReturnsToNewestMessageFromOldest() {
+        val history = (1..40).map { ChatMessageEntity(it.toLong(), "user", "Message $it") }
+        showChat(history)
+        compose.onNodeWithText("Message 40").assertIsDisplayed()
+        compose.onNodeWithTag("chat_jump_to_bottom").assertDoesNotExist()
+        compose.onNodeWithTag("chat_history").performScrollToIndex(history.lastIndex)
+        compose.onNodeWithTag("chat_jump_to_bottom").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Message 40").assertIsDisplayed()
+        compose.onNodeWithTag("chat_jump_to_bottom").assertDoesNotExist()
+    }
+
+    private fun showChat(messages: List<ChatMessageEntity> = emptyList(), onOpenSettings: () -> Unit = {}) {
         compose.setContent {
             var draft by remember { mutableStateOf("Keep this") }
             MamaCompanionTheme {
                 ChatScreen(
-                    messages = emptyList(), settings = AppSettings(),
+                    messages = messages, settings = AppSettings(),
                     sensorState = SensorRuntimeState(), isSending = false, draft = draft,
                     onPromptDraftChanged = { draft = it }, onLoadEarlier = {}, canLoadEarlier = false,
                     onDiscardLocation = {}, onSend = { error("Sent without setup") }, onClearChat = {},
-                    onOpenSettings = { setup = true }, onTriggerStatus = {}, onTriggerCoarseLocation = {},
+                    onOpenSettings = onOpenSettings, onTriggerStatus = {}, onTriggerCoarseLocation = {},
                     onTriggerSpeak = {}, onTriggerCamera = { _, _ -> }, onDiscardCameraSnapshot = {},
                     onUpdateAvatar = {},
                 )
             }
         }
-        compose.onNodeWithTag("chat_send_button").performClick()
-        compose.onNodeWithTag("chat_message_input").assertTextContains("Keep this")
-        compose.runOnIdle { assertTrue(setup) }
     }
 }

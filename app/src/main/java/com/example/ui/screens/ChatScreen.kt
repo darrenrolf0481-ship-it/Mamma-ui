@@ -79,7 +79,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -173,11 +172,6 @@ fun ChatScreen(
     var showPortraitStage by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val listScope = rememberCoroutineScope()
-    val showJumpToBottom by remember(messages) {
-        derivedStateOf {
-            messages.isNotEmpty() && listState.canScrollForward
-        }
-    }
     val avatarState = settings.avatar
     val anySensorEnabled = settings.sensorStatusEnabled ||
         settings.sensorLocationEnabled ||
@@ -455,7 +449,7 @@ fun ChatScreen(
                         reverseLayout = true,
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().testTag("chat_history"),
                     ) {
                         if (isSending) {
                             item(key = "sending_indicator") {
@@ -488,7 +482,7 @@ fun ChatScreen(
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = showJumpToBottom,
+                        visible = listState.canScrollBackward,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(12.dp),
@@ -499,7 +493,7 @@ fun ChatScreen(
                             onClick = {
                                 if (messages.isNotEmpty()) {
                                     listScope.launch {
-                                        listState.animateScrollToItem(messages.lastIndex)
+                                        listState.animateScrollToItem(0)
                                     }
                                 }
                             },
