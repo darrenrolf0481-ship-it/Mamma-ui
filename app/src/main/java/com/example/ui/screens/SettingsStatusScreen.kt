@@ -83,6 +83,7 @@ import androidx.compose.ui.semantics.Role
 import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarState
+import com.example.bio.BioRuntimeStatus
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.network.PiperVoiceOption
 import com.example.discord.DiscordConnectionState
@@ -94,6 +95,7 @@ import com.example.sensors.SensorPolicy
 import com.example.ui.SensorRuntimeState
 import com.example.ui.VaultCounts
 import com.example.ui.components.AvatarSettingsSheet
+import com.example.ui.components.BackgroundPresenceCard
 import com.example.ui.components.CompanionAvatar
 import com.example.ui.components.DiscordSettingsCard
 import com.example.ui.components.StabilityAccentBar
@@ -113,7 +115,7 @@ private fun SettingsSections(
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val sections = listOf("Overview", "Storage", "Appearance", "Model & privacy", "Tools", "Discord", "Sensors", "Diagnostics")
+    val sections = listOf("Overview", "Storage", "Appearance", "Model & privacy", "Tools", "Always-On", "Discord", "Sensors", "Diagnostics")
     Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(sections.size) { index ->
@@ -156,6 +158,12 @@ fun SettingsStatusScreen(
     onTriggerCamera: (LifecycleOwner, Boolean) -> Unit,
     onDiscardCameraSnapshot: () -> Unit,
     onPermissionDenied: (String) -> Unit,
+    bioRuntimeStatus: BioRuntimeStatus = BioRuntimeStatus(),
+    onSetAlwaysOnBackground: (Boolean) -> Unit = {},
+    onSetPushNotifications: (Boolean) -> Unit = {},
+    onToggleBioSleep: () -> Unit = {},
+    onTriggerBioPulse: () -> Unit = {},
+    onSendTestNotification: () -> Unit = {},
     avatarReaction: AvatarReactionEvent = AvatarReactionEvent(),
     onUpdateAvatar: (AvatarState) -> Unit = {},
     onAskAiToCustomizeAvatar: () -> Unit = {},
@@ -648,6 +656,20 @@ fun SettingsStatusScreen(
             ToolsSettingsCard(
                 settings = settings,
                 onSaveSettings = onSaveSettings,
+            )
+        }
+
+        // Always-On Background Presence & Local Push Notifications Card (OFF by default)
+        item(key = "background_presence_card") {
+            BackgroundPresenceCard(
+                settings = settings,
+                runtimeStatus = bioRuntimeStatus,
+                onSetAlwaysOnBackground = onSetAlwaysOnBackground,
+                onSetPushNotifications = onSetPushNotifications,
+                onToggleBioSleep = onToggleBioSleep,
+                onTriggerBioPulse = onTriggerBioPulse,
+                onSendTestNotification = onSendTestNotification,
+                onPermissionDenied = onPermissionDenied,
             )
         }
 

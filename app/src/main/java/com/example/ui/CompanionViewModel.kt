@@ -25,6 +25,10 @@ import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarReactionType
 import com.example.avatar.AvatarState
 import com.example.avatar.TaskCompletionKind
+import com.example.bio.BioBackgroundService
+import com.example.bio.BioRuntimeStateHolder
+import com.example.bio.BioRuntimeStatus
+import com.example.bio.CompanionNotificationManager
 import com.example.discord.DiscordBridgeService
 import com.example.discord.DiscordBridgeStateHolder
 import com.example.discord.DiscordConnectionState
@@ -157,6 +161,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     val discordConnectionState: StateFlow<DiscordConnectionState> = DiscordBridgeStateHolder.state
 
+    val bioRuntimeStatus: StateFlow<BioRuntimeStatus> = BioRuntimeStateHolder.status
+
     private val _notice = MutableStateFlow<BannerNotice?>(null)
     val notice: StateFlow<BannerNotice?> = _notice.asStateFlow()
 
@@ -169,6 +175,13 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     private var reactionSequence: Long = 0L
     private var reactionResetJob: Job? = null
     private var isUserDrafting: Boolean = false
+
+    init {
+        CompanionNotificationManager.ensureChannels(application)
+        if (settings.value.alwaysOnBackgroundEnabled && !BioRuntimeStateHolder.status.value.isRunning) {
+            runCatching { BioBackgroundService.start(application) }
+        }
+    }
 
     fun selectTab(tab: CompanionTab) {
         _selectedTab.value = tab
@@ -663,6 +676,93 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             title = "Discord Bridge Stopped",
             message = "Disconnected from Discord Gateway and stopped foreground service.",
         )
+    }
+
+    fun setAlwaysOnBackground(enabled: Boolean) {
+        viewModelScope.launch {
+            val next = settings.value.copy(alwaysOnBackgroundEnabled = enabled)
+            val saved = repository.saveSettings(next)
+            saved.fold(
+                onSuccess = {
+                    val app = getApplication<Application>()
+                    if (enabled) {
+                        BioBackgroundService.start(app)
+                        _notice.value = BannerNotice(
+                            title = "Always-On Active",
+                            message = "Mamma's background presence is now running. Tap Stop in Settings or the notification at any time.",
+                        )
+                    } else {
+                        BioBackgroundService.stop(app)
+                        _notice.value = BannerNotice(
+                            title = "Always-On Stopped",
+                            message = "Background presence service stopped.",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _notice.value = BannerNotice(
+                        title = "Setting Not Saved",
+                        message = err.message ?: "Could not update Always-On setting.",
+                        isError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    fun setPushNotifications(enabled: Boolean) {
+        viewModelScope.launch {
+            val next = settings.value.copy(pushNotificationsEnabled = enabled)
+            val saved = repository.saveSettings(next)
+            saved.fold(
+                onSuccess = {
+                    if (enabled) {
+                        CompanionNotificationManager.ensureChannels(getApplication())
+                    }
+                    _notice.value = BannerNotice(
+                        title = if (enabled) "Push Notifications Enabled" else "Push Notifications Off",
+                        message = if (enabled) {
+                            "Mamma can now deliver local push alerts for check-ins and background updates."
+                        } else {
+                            "Local push alert notifications are muted."
+                        },
+                    )
+                },
+                onFailure = { err ->
+                    _notice.value = BannerNotice(
+                        title = "Setting Not Saved",
+                        message = err.message ?: "Could not update notification setting.",
+                        isError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    fun toggleBioSleep() {
+        if (!BioRuntimeStateHolder.status.value.isRunning) return
+        BioBackgroundService.toggleSleep(getApplication())
+    }
+
+    fun triggerBioPulse() {
+        if (!BioRuntimeStateHolder.status.value.isRunning) return
+        BioBackgroundService.pulseCheckIn(getApplication())
+    }
+
+    fun sendTestPushNotification() {
+        val posted = CompanionNotificationManager.sendTestNotification(getApplication())
+        _notice.value = if (posted) {
+            BannerNotice(
+                title = "Test Notification Sent",
+                message = "Check your Android notification shade to confirm delivery.",
+            )
+        } else {
+            BannerNotice(
+                title = "Permission Required",
+                message = "Allow notifications in Android settings to receive push alerts.",
+                isError = true,
+            )
+        }
     }
 
     fun updateAvatar(avatar: AvatarState) {

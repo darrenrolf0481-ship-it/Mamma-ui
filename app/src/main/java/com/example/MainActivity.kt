@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -80,6 +81,8 @@ import com.example.ui.screens.JournalScreen
 import com.example.ui.screens.MemoryVaultScreen
 import com.example.ui.screens.SettingsStatusScreen
 import com.example.security.EncryptedSettingsManager
+import com.example.notifications.NotificationDestination
+import com.example.notifications.ProactiveNotificationBuilder
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.MamaCompanionTheme
@@ -89,18 +92,50 @@ import com.example.ui.theme.WorkspaceVioletGlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class NotificationDeepLink(
+    val id: Long,
+    val destination: NotificationDestination,
+    val promptDraft: String?,
+)
+
 class MainActivity : ComponentActivity() {
+    private val pendingDeepLink = mutableStateOf<NotificationDeepLink?>(null)
+    private var deepLinkSeq = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        captureNotificationIntent(intent)
         setContent {
             MamaCompanionTheme {
-                MamaCompanionRoot()
+                MamaCompanionRoot(
+                    deepLink = pendingDeepLink.value,
+                    onConsumeDeepLink = { pendingDeepLink.value = null },
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureNotificationIntent(intent)
+    }
+
+    private fun captureNotificationIntent(intent: Intent?) {
+        val dest = NotificationDestination.fromWireOrNull(
+            intent?.getStringExtra(ProactiveNotificationBuilder.EXTRA_TARGET_TAB)
+        ) ?: return
+        val draft = intent?.getStringExtra(ProactiveNotificationBuilder.EXTRA_PROMPT_DRAFT)
+            ?.takeIf { it.isNotBlank() }
+        pendingDeepLink.value = NotificationDeepLink(
+            id = ++deepLinkSeq,
+            destination = dest,
+            promptDraft = draft,
+        )
     }
 }
 
@@ -110,7 +145,10 @@ class MainActivity : ComponentActivity() {
  * on the main thread. The ViewModel's `create()` call then hits the already-open instance.
  */
 @Composable
-private fun MamaCompanionRoot() {
+private fun MamaCompanionRoot(
+    deepLink: NotificationDeepLink? = null,
+    onConsumeDeepLink: () -> Unit = {},
+) {
     val context = LocalContext.current
     var settingsReady by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -120,7 +158,10 @@ private fun MamaCompanionRoot() {
         settingsReady = true
     }
     if (settingsReady) {
-        MamaCompanionApp()
+        MamaCompanionApp(
+            deepLink = deepLink,
+            onConsumeDeepLink = onConsumeDeepLink,
+        )
     } else {
         Box(
             modifier = Modifier
@@ -175,6 +216,8 @@ private val NAV_DESTINATIONS = listOf(
 @Composable
 fun MamaCompanionApp(
     viewModel: CompanionViewModel = viewModel(),
+    deepLink: NotificationDeepLink? = null,
+    onConsumeDeepLink: () -> Unit = {},
 ) {
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -192,12 +235,29 @@ fun MamaCompanionApp(
     val isTestingPiper by viewModel.isTestingPiper.collectAsStateWithLifecycle()
     val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val discordConnectionState by viewModel.discordConnectionState.collectAsStateWithLifecycle()
+    val bioRuntimeStatus by viewModel.bioRuntimeStatus.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lastSafSummary by viewModel.lastSafSummary.collectAsStateWithLifecycle()
     val avatarReaction by viewModel.avatarReaction.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val preview by viewModel.restorePreview.collectAsStateWithLifecycle()
     val tabs = rememberSaveableStateHolder()
+
+    LaunchedEffect(deepLink?.id) {
+        if (deepLink != null) {
+            val targetTab = when (deepLink.destination) {
+                NotificationDestination.CHAT -> CompanionTab.CHAT
+                NotificationDestination.VAULT -> CompanionTab.VAULT
+                NotificationDestination.JOURNAL -> CompanionTab.JOURNAL
+                NotificationDestination.SETTINGS -> CompanionTab.SETTINGS
+            }
+            viewModel.selectTab(targetTab)
+            if (targetTab == CompanionTab.CHAT && !deepLink.promptDraft.isNullOrBlank()) {
+                viewModel.onChatDraftChanged(deepLink.promptDraft)
+            }
+            onConsumeDeepLink()
+        }
+    }
 
     LaunchedEffect(notice) {
         if (notice?.isError == false) {
@@ -403,6 +463,12 @@ fun MamaCompanionApp(
                                         onPermissionDenied = { msg ->
                                             viewModel.showNotice("Permission Required", msg, isError = true)
                                         },
+                                        bioRuntimeStatus = bioRuntimeStatus,
+                                        onSetAlwaysOnBackground = viewModel::setAlwaysOnBackground,
+                                        onSetPushNotifications = viewModel::setPushNotifications,
+                                        onToggleBioSleep = viewModel::toggleBioSleep,
+                                        onTriggerBioPulse = viewModel::triggerBioPulse,
+                                        onSendTestNotification = viewModel::sendTestPushNotification,
                                         avatarReaction = avatarReaction,
                                         onUpdateAvatar = viewModel::updateAvatar,
                                         onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,

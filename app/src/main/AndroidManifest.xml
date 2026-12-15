@@ -48,6 +48,11 @@
             android:name="com.example.discord.DiscordBridgeService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name="com.example.bio.BioBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>
