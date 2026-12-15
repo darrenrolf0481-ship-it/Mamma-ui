@@ -16,11 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +40,9 @@ import androidx.core.content.ContextCompat
 import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.bio.BioRuntimeStatus
 import com.example.bio.BrainState
+import com.example.bio.HormonalProfile
+import com.example.bio.OperatingMode
+import com.example.bio.brainState
 import com.example.security.AppSettings
 import com.example.ui.theme.EmeraldOk
 
@@ -69,6 +69,8 @@ fun BackgroundPresenceCard(
     onTriggerBioPulse: () -> Unit,
     onSendTestNotification: () -> Unit,
     onPermissionDenied: (String) -> Unit,
+    hormones: HormonalProfile = runtimeStatus.hormones,
+    operatingMode: OperatingMode = runtimeStatus.operatingMode,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -110,8 +112,9 @@ fun BackgroundPresenceCard(
         }
     }
 
+    val liveBrainState = operatingMode.brainState
     val badgeColor = when {
-        runtimeStatus.isRunning && runtimeStatus.brainState == BrainState.AWAKE -> EmeraldOk
+        runtimeStatus.isRunning && liveBrainState == BrainState.AWAKE -> EmeraldOk
         runtimeStatus.isRunning -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -214,68 +217,16 @@ fun BackgroundPresenceCard(
                 )
             }
 
-            // Live Bio Telemetry & Controls when running
-            if (runtimeStatus.isRunning) {
-                val dopaminePct = (runtimeStatus.hormones.dopamine * 100f).toInt()
-                val cortisolPct = (runtimeStatus.hormones.cortisol * 100f).toInt()
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Dopamine $dopaminePct% • Cortisol $cortisolPct% • Signals ${runtimeStatus.afferentCount}/${runtimeStatus.efferentCount}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = onTriggerBioPulse,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("always_on_pulse_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Bolt,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.always_on_pulse_button))
-                            }
-                            OutlinedButton(
-                                onClick = onToggleBioSleep,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("always_on_sleep_button"),
-                            ) {
-                                val sleeping = runtimeStatus.brainState == BrainState.SLEEPING
-                                Icon(
-                                    imageVector = if (sleeping) Icons.Filled.WbSunny else Icons.Filled.Bedtime,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    stringResource(
-                                        if (sleeping) R.string.always_on_wake_action else R.string.always_on_sleep_action
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            // Live MammaBio hormone bars & Sleep/Pulse controls (active on 1s tick loop)
+            MammaHormoneBarsPanel(
+                hormones = hormones,
+                operatingMode = operatingMode,
+                onToggleSleep = onToggleBioSleep,
+                onTriggerPulse = onTriggerBioPulse,
+                footerNote = if (runtimeStatus.isRunning) {
+                    "Background PNS signals: ${runtimeStatus.afferentCount} in · ${runtimeStatus.efferentCount} out"
+                } else null,
+            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 

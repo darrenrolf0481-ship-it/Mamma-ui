@@ -105,6 +105,8 @@ import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarReactionType
 import com.example.avatar.AvatarState
+import com.example.bio.HormonalProfile
+import com.example.bio.OperatingMode
 import com.example.data.DocumentStorageManager
 import com.example.data.PreparedMediaPayload
 import com.example.data.local.ChatMessageEntity
@@ -114,6 +116,7 @@ import com.example.ui.SensorRuntimeState
 import com.example.ui.components.AvatarSettingsSheet
 import com.example.ui.components.CompanionAvatar
 import com.example.ui.components.GlowingStatusPill
+import com.example.ui.components.MammaVitalsStrip
 import com.example.ui.components.SignalWaveBackdrop
 import com.example.ui.components.StabilityAccentBar
 import com.example.ui.theme.AssistantBubbleFill
@@ -161,6 +164,10 @@ fun ChatScreen(
     onDiscardCameraSnapshot: () -> Unit,
     onUpdateAvatar: (AvatarState) -> Unit,
     onAskAiToCustomizeAvatar: () -> Unit = {},
+    hormones: HormonalProfile = HormonalProfile(0.25f, 0.15f, 0.55f),
+    operatingMode: OperatingMode = OperatingMode.RELAXED,
+    onToggleBioSleep: () -> Unit = {},
+    onTriggerBioPulse: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -302,6 +309,13 @@ fun ChatScreen(
                 }
                 StabilityAccentBar(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                )
+                MammaVitalsStrip(
+                    hormones = hormones,
+                    operatingMode = operatingMode,
+                    onToggleSleep = onToggleBioSleep,
+                    onTriggerPulse = onTriggerBioPulse,
+                    collapseExpanded = keyboardOpen,
                 )
             }
         }

@@ -53,7 +53,7 @@ class BioBackgroundService : Service() {
         super.onCreate()
         CompanionNotificationManager.ensureChannels(applicationContext)
         settingsManager = EncryptedSettingsManager.create(applicationContext)
-        brain = MammaBrain(context = applicationContext)
+        brain = MammaBrainHost.getOrCreate(applicationContext)
         pns = PeripheralNervousSystem(brain = brain)
 
         // React if user disables Always-On in Settings while the service is running
@@ -132,7 +132,6 @@ class BioBackgroundService : Service() {
         heartbeatJob?.cancel()
         efferentJob?.cancel()
         pns.close()
-        brain.forceSleep()
         serviceScope.cancel()
         BioRuntimeStateHolder.setStopped()
         super.onDestroy()

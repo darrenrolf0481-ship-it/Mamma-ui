@@ -84,6 +84,8 @@ import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarState
 import com.example.bio.BioRuntimeStatus
+import com.example.bio.HormonalProfile
+import com.example.bio.OperatingMode
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.network.PiperVoiceOption
 import com.example.discord.DiscordConnectionState
@@ -159,6 +161,8 @@ fun SettingsStatusScreen(
     onDiscardCameraSnapshot: () -> Unit,
     onPermissionDenied: (String) -> Unit,
     bioRuntimeStatus: BioRuntimeStatus = BioRuntimeStatus(),
+    hormones: HormonalProfile = bioRuntimeStatus.hormones,
+    operatingMode: OperatingMode = bioRuntimeStatus.operatingMode,
     onSetAlwaysOnBackground: (Boolean) -> Unit = {},
     onSetPushNotifications: (Boolean) -> Unit = {},
     onToggleBioSleep: () -> Unit = {},
@@ -670,6 +674,8 @@ fun SettingsStatusScreen(
                 onTriggerBioPulse = onTriggerBioPulse,
                 onSendTestNotification = onSendTestNotification,
                 onPermissionDenied = onPermissionDenied,
+                hormones = hormones,
+                operatingMode = operatingMode,
             )
         }
 

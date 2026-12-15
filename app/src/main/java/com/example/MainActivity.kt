@@ -236,6 +236,8 @@ fun MamaCompanionApp(
     val pendingAttachments by viewModel.pendingAttachments.collectAsStateWithLifecycle()
     val discordConnectionState by viewModel.discordConnectionState.collectAsStateWithLifecycle()
     val bioRuntimeStatus by viewModel.bioRuntimeStatus.collectAsStateWithLifecycle()
+    val hormones by viewModel.lastHormones.collectAsStateWithLifecycle()
+    val operatingMode by viewModel.operatingMode.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
     val lastSafSummary by viewModel.lastSafSummary.collectAsStateWithLifecycle()
     val avatarReaction by viewModel.avatarReaction.collectAsStateWithLifecycle()
@@ -415,6 +417,10 @@ fun MamaCompanionApp(
                                         onDiscardCameraSnapshot = viewModel::discardCameraSnapshot,
                                         onUpdateAvatar = viewModel::updateAvatar,
                                         onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,
+                                        hormones = hormones,
+                                        operatingMode = operatingMode,
+                                        onToggleBioSleep = viewModel::toggleBioSleep,
+                                        onTriggerBioPulse = viewModel::triggerBioPulse,
                                     )
                                     CompanionTab.VAULT -> MemoryVaultScreen(
                                         memories = memories,
@@ -464,6 +470,8 @@ fun MamaCompanionApp(
                                             viewModel.showNotice("Permission Required", msg, isError = true)
                                         },
                                         bioRuntimeStatus = bioRuntimeStatus,
+                                        hormones = hormones,
+                                        operatingMode = operatingMode,
                                         onSetAlwaysOnBackground = viewModel::setAlwaysOnBackground,
                                         onSetPushNotifications = viewModel::setPushNotifications,
                                         onToggleBioSleep = viewModel::toggleBioSleep,

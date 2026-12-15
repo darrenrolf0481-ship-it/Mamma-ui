@@ -205,6 +205,12 @@
     <string name="push_test_button">Test Notification</string>
     <string name="push_test_title">Mamma is Online</string>
     <string name="push_test_body">Push notifications are active. Mamma can now alert you from the background.</string>
+    <string name="bio_hormone_cortisol">Cortisol</string>
+    <string name="bio_hormone_adrenaline">Adrenaline</string>
+    <string name="bio_hormone_dopamine">Dopamine</string>
+    <string name="bio_sleep_gate_label">Sleep gate active</string>
+    <string name="bio_vitals_expand_cd">Expand live hormone bars</string>
+    <string name="bio_vitals_collapse_cd">Collapse live hormone bars</string>
 
     <!-- Common -->
     <string name="action_save">Save</string>

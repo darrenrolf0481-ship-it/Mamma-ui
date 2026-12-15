@@ -28,7 +28,14 @@ import com.example.avatar.TaskCompletionKind
 import com.example.bio.BioBackgroundService
 import com.example.bio.BioRuntimeStateHolder
 import com.example.bio.BioRuntimeStatus
+import com.example.bio.BrainState
 import com.example.bio.CompanionNotificationManager
+import com.example.bio.HormonalProfile
+import com.example.bio.MammaBrain
+import com.example.bio.MammaBrainHost
+import com.example.bio.OperatingMode
+import com.example.bio.RawStimulus
+import com.example.bio.StimulusType
 import com.example.discord.DiscordBridgeService
 import com.example.discord.DiscordBridgeStateHolder
 import com.example.discord.DiscordConnectionState
@@ -163,6 +170,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     val bioRuntimeStatus: StateFlow<BioRuntimeStatus> = BioRuntimeStateHolder.status
 
+    private val brain: MammaBrain = MammaBrainHost.getOrCreate(application)
+    val lastHormones: StateFlow<HormonalProfile> = brain.lastHormones
+    val operatingMode: StateFlow<OperatingMode> = brain.operatingMode
+
     private val _notice = MutableStateFlow<BannerNotice?>(null)
     val notice: StateFlow<BannerNotice?> = _notice.asStateFlow()
 
@@ -178,6 +189,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         CompanionNotificationManager.ensureChannels(application)
+        // 1s idle endocrine tick loop so hormone bars evolve smoothly even with no messages
+        viewModelScope.launch {
+            brain.runTicks()
+        }
         if (settings.value.alwaysOnBackgroundEnabled && !BioRuntimeStateHolder.status.value.isRunning) {
             runCatching { BioBackgroundService.start(application) }
         }
@@ -259,6 +274,14 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (_notice.value?.title == CHAT_FAILURE) dismissNotice()
         _isSendingChat.value = true
+        val stimulusMagnitude = (0.45 + (text.length.coerceAtMost(200) / 400.0)).coerceIn(0.45, 0.78)
+        brain.tryPerceive(
+            RawStimulus(
+                type = StimulusType.COGNITIVE,
+                magnitude = stimulusMagnitude,
+                source = "chat_user",
+            )
+        )
         val promptReaction = AvatarReactionAnalyzer.reactToUserPrompt(text)
         if (promptReaction != AvatarReactionType.IDLE) {
             triggerAvatarReaction(promptReaction)
@@ -289,12 +312,26 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             }
             result.fold(
                 onSuccess = {
+                    brain.tryPerceive(
+                        RawStimulus(
+                            type = StimulusType.COGNITIVE,
+                            magnitude = 0.72,
+                            source = "chat_reply",
+                        )
+                    )
                     triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.CHAT_REPLY)
                 },
                 onFailure = { err ->
+                    brain.tryPerceive(
+                        RawStimulus(
+                            type = StimulusType.NOCICEPTIVE,
+                            magnitude = 0.75,
+                            source = "chat_error",
+                        )
+                    )
                     triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.CHAT_REPLY)
                     _notice.value = BannerNotice(
-                    title = if (fromComposer) CHAT_FAILURE else "Avatar styling failed",
+                        title = if (fromComposer) CHAT_FAILURE else "Avatar styling failed",
                         message = err.message ?: "Unable to complete request.",
                         isError = true,
                     )
@@ -740,13 +777,31 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun toggleBioSleep() {
-        if (!BioRuntimeStateHolder.status.value.isRunning) return
-        BioBackgroundService.toggleSleep(getApplication())
+        if (BioRuntimeStateHolder.status.value.isRunning) {
+            BioBackgroundService.toggleSleep(getApplication())
+        } else {
+            if (brain.brainState == BrainState.SLEEPING) {
+                brain.forceWake()
+            } else {
+                brain.forceSleep()
+            }
+        }
     }
 
     fun triggerBioPulse() {
-        if (!BioRuntimeStateHolder.status.value.isRunning) return
-        BioBackgroundService.pulseCheckIn(getApplication())
+        if (BioRuntimeStateHolder.status.value.isRunning) {
+            BioBackgroundService.pulseCheckIn(getApplication())
+        } else {
+            viewModelScope.launch {
+                brain.perceive(
+                    RawStimulus(
+                        type = StimulusType.COGNITIVE,
+                        magnitude = 0.65,
+                        source = "user_pulse",
+                    )
+                )
+            }
+        }
     }
 
     fun sendTestPushNotification() {
