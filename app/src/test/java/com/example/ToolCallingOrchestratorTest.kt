@@ -42,7 +42,7 @@ class ToolCallingOrchestratorTest {
 
         override suspend fun memorySearch(query: String, limit: Int): String {
             memorySearchCalls++
-            return "- [PINNED] Project note: local only"
+            return "Result for $query"
         }
 
         override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String =
@@ -132,6 +132,7 @@ class ToolCallingOrchestratorTest {
     @Test
     fun overLimitCallsHaveMatchingResultsWithoutExtraExecutions() = runTest {
         val env = RecordingEnv()
+        var turns = 0
         val calls = List(8) { index ->
             OpenAiToolCall(id = "call_$index", function = OpenAiToolCallFunction(
                 name = ToolCallingOrchestrator.TOOL_MEMORY_SEARCH, arguments = "{}"
@@ -143,27 +144,31 @@ class ToolCallingOrchestratorTest {
                 messages: List<OpenAiChatMessage>, tools: List<OpenAiToolDefinition>,
                 attachedImageJpeg: ByteArray?,
             ): Result<LlmTurnResponse> {
-                if (messages.size == 1) return Result.success(LlmTurnResponse(null, calls))
+                turns++
+                if (turns == 1) return Result.success(LlmTurnResponse(null, calls))
                 val outputs = messages.filter { it.role == "tool" }
                 assertEquals(calls.map { it.id }, outputs.map { it.toolCallId })
                 assertTrue(outputs.takeLast(2).all { "limit" in it.content.orEmpty() })
                 return Result.success(LlmTurnResponse("done", emptyList()))
             }
         }
-        ToolCallingOrchestrator(gateway, env).runConversation(
+        val answer = ToolCallingOrchestrator(gateway, env).runConversation(
             AppSettings(llmApiKey = "test"),
             listOf(OpenAiChatMessage(role = "user", content = "search")),
         ).getOrThrow()
+        assertEquals("done", answer)
+        assertEquals(2, turns)
         assertEquals(6, env.memorySearchCalls)
     }
 
     @Test
-    fun toolCallLoopStopsAtMaxFourRoundsAndOmitsToolsOnFifthRound() = runTest {
+    fun twelveToolRoundsFeedResultsIntoATextOnlyThirteenthTurn() = runTest {
         val env = RecordingEnv()
-        val observedToolCounts = mutableListOf<Int>()
+        var callCount = 0
+        val system = OpenAiChatMessage(role = "system", content = "Help find notes.")
+        val user = OpenAiChatMessage(role = "user", content = "Find my notes")
 
         val gateway = object : ChatCompletionGateway {
-            private var callCount = 0
             override suspend fun sendChatCompletionTurn(
                 endpointUrl: String,
                 modelId: String,
@@ -172,31 +177,34 @@ class ToolCallingOrchestratorTest {
                 tools: List<OpenAiToolDefinition>,
                 attachedImageJpeg: ByteArray?,
             ): Result<LlmTurnResponse> {
-                observedToolCounts += tools.size
                 val round = callCount++
-                return if (round < 4) {
-                    Result.success(
-                        LlmTurnResponse(
-                            content = null,
-                            toolCalls = listOf(
-                                OpenAiToolCall(
-                                    id = "call_$round",
-                                    function = OpenAiToolCallFunction(
-                                        name = ToolCallingOrchestrator.TOOL_MEMORY_SEARCH,
-                                        arguments = """{"query":"project","limit":3}""",
-                                    ),
-                                )
-                            ),
-                        )
-                    )
+                assertEquals(user, messages[1])
+                assertEquals(2 + round * 2, messages.size)
+                repeat(round) { index ->
+                    val assistant = messages[2 + index * 2]
+                    val result = messages[3 + index * 2]
+                    assertEquals("assistant", assistant.role)
+                    assertEquals("call_$index", assistant.toolCalls?.single()?.id)
+                    assertEquals("tool", result.role)
+                    assertEquals("call_$index", result.toolCallId)
+                    assertEquals("Result for project $index", result.content)
+                }
+                val call = OpenAiToolCall(
+                    id = "call_$round",
+                    function = OpenAiToolCallFunction(
+                        name = ToolCallingOrchestrator.TOOL_MEMORY_SEARCH,
+                        arguments = """{"query":"project $round","limit":3}""",
+                    ),
+                )
+                return if (round < 12) {
+                    assertTrue(tools.any { it.function.name == ToolCallingOrchestrator.TOOL_MEMORY_SEARCH })
+                    assertTrue(messages.first().content.orEmpty().contains("12 rounds"))
+                    Result.success(LlmTurnResponse(null, listOf(call)))
                 } else {
-                    // 5th round: tools MUST be omitted so the model returns a final text answer
-                    Result.success(
-                        LlmTurnResponse(
-                            content = "Here is your final synthesized answer after 4 tool rounds.",
-                            toolCalls = emptyList(),
-                        )
-                    )
+                    assertTrue(tools.isEmpty())
+                    assertEquals(system, messages.first())
+                    // Even a provider that returns another call cannot extend the loop.
+                    Result.success(LlmTurnResponse("Final answer", listOf(call)))
                 }
             }
         }
@@ -210,16 +218,13 @@ class ToolCallingOrchestratorTest {
 
         val result = orchestrator.runConversation(
             settings = settings,
-            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Find my notes")),
+            initialMessages = listOf(system, user),
         )
 
-        assertTrue(result.isSuccess)
-        assertEquals("Here is your final synthesized answer after 4 tool rounds.", result.getOrThrow())
-        assertEquals(5, observedToolCounts.size)
-        assertTrue(observedToolCounts.take(4).all { it == 6 })
-        assertEquals(0, observedToolCounts[4])
-        assertEquals(4, env.memorySearchCalls)
-        assertEquals(4, env.diagnostics.count { it == (DiagnosticAction.TOOL_CALL to true) })
+        assertEquals("Final answer", result.getOrThrow())
+        assertEquals(13, callCount)
+        assertEquals(12, env.memorySearchCalls)
+        assertEquals(12, env.diagnostics.count { it == (DiagnosticAction.TOOL_CALL to true) })
     }
 
     @Test

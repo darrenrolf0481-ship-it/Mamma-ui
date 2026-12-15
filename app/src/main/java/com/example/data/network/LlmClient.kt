@@ -237,7 +237,7 @@ class LlmClient : ChatCompletionGateway {
         val payloadMap = buildMap<String, Any?> {
             put("model", modelId.trim())
             put("messages", serializedMessages)
-            // Omit `tools` completely when empty (e.g. on round 5 to force a final text reply)
+            // Omit both tools and tool_choice for text-only turns.
             if (tools.isNotEmpty()) {
                 put(
                     "tools",

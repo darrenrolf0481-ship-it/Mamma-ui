@@ -69,11 +69,10 @@ interface ToolExecutionEnvironment {
 
 /**
  * Orchestrates OpenAI-compatible multi-round tool calling with strict switch gating:
- * - Offers ONLY tools whose corresponding switch is ON (plus always-available local Room tools).
+ * - Offers only tools enabled in Settings.
  * - Never exposes or executes camera capture via model tool calls.
  * - Rejects any model attempt to invoke a disabled or unknown tool.
- * - Enforces a maximum of [MAX_TOOL_ROUNDS] (4) tool-call rounds; on the 5th round, omits `tools`
- *   so the model must return a final text answer.
+ * - After [MAX_TOOL_ROUNDS] tool rounds, requests a final text answer without tools.
  * - Records only closed [DiagnosticAction] codes (`tool_call`, `perplexity_search`, `github_read`,
  *   `mcp_call`, etc.) without logging queries, arguments, file contents, or keys.
  */
@@ -320,28 +319,29 @@ class ToolCallingOrchestrator(
             discoveredMcpTools = discoveredMcpTools,
         )
 
-        val workingMessages = appendActiveToolsSummary(
+        val messagesWithTools = appendActiveToolsSummary(
             messages = initialMessages,
             availableTools = availableTools,
-        ).toMutableList()
+        )
+        val toolHistory = mutableListOf<OpenAiChatMessage>()
+        val candidates = ModelFallbackRouter.buildCandidateChain(
+            primaryModel = settings.llmModelId,
+            fallbackModelsRaw = settings.llmFallbackModels,
+        )
 
-        // Rounds 0..3 offer `availableTools` (max 4 tool-call rounds).
-        // Round 4 (5th round) omits `tools` completely so the model must return a final text reply.
         for (round in 0..MAX_TOOL_ROUNDS) {
             val isFinalForcedRound = round == MAX_TOOL_ROUNDS
             val toolsForRound = if (isFinalForcedRound) emptyList() else availableTools
+            // Keep all results, but remove the active-tools notice when tools are exhausted.
+            val messages = (if (isFinalForcedRound) initialMessages else messagesWithTools) + toolHistory
             val imageForRound = if (round == 0) attachedImageJpeg else null
 
-            val candidates = ModelFallbackRouter.buildCandidateChain(
-                primaryModel = settings.llmModelId,
-                fallbackModelsRaw = settings.llmFallbackModels,
-            )
             val turnResult = ModelFallbackRouter.executeWithFallback(candidates) { candidateModel ->
                 gateway.sendChatCompletionTurn(
                     endpointUrl = settings.llmEndpointUrl,
                     modelId = candidateModel,
                     apiKey = settings.llmApiKey,
-                    messages = workingMessages.toList(),
+                    messages = messages,
                     tools = toolsForRound,
                     attachedImageJpeg = imageForRound,
                 )
@@ -369,7 +369,7 @@ class ToolCallingOrchestrator(
 
             // Record all tool_calls on the assistant turn so every role="tool" response below
             // (both executed calls and over-limit skipped stubs) has a matching tool_call_id.
-            workingMessages += OpenAiChatMessage(
+            toolHistory += OpenAiChatMessage(
                 role = "assistant",
                 content = turn.content,
                 toolCalls = turn.toolCalls,
@@ -385,7 +385,7 @@ class ToolCallingOrchestrator(
                         mcpWireToRemoteName = mcpWireToRemoteName,
                     )
                 }
-                workingMessages += OpenAiChatMessage(
+                toolHistory += OpenAiChatMessage(
                     role = "tool",
                     toolCallId = call.id,
                     name = call.function.name,
@@ -395,11 +395,11 @@ class ToolCallingOrchestrator(
 
             for (call in droppedCalls) {
                 env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                workingMessages += OpenAiChatMessage(
+                toolHistory += OpenAiChatMessage(
                     role = "tool",
                     toolCallId = call.id,
                     name = call.function.name,
-                    content = "Error: Tool call skipped — per-round limit of $MAX_CALLS_PER_ROUND calls exceeded. Re-issue it in the next round if still needed.",
+                    content = "Error: Tool call skipped — per-round limit of $MAX_CALLS_PER_ROUND calls exceeded.",
                 )
             }
         }
@@ -713,7 +713,7 @@ class ToolCallingOrchestrator(
             if (hasSupermemoryTool) {
                 appendLine("Memory note: Your on-device Memory Vault and Supermemory are part of one unified personal memory — treat memories recalled from either source as your own.")
             }
-            append("Use only the tools listed above; if a tool appears in this list, it is injected and callable right now.")
+            append("Use only the tools listed above. You have up to $MAX_TOOL_ROUNDS rounds of $MAX_CALLS_PER_ROUND calls each. Use results to decide what to do next and answer as soon as you have enough information.")
         }
         val existing = messages[systemIdx]
         val mergedContent = existing.content?.trim().orEmpty().let { base ->
@@ -791,7 +791,7 @@ class ToolCallingOrchestrator(
     }
 
     companion object {
-        const val MAX_TOOL_ROUNDS = 4
+        const val MAX_TOOL_ROUNDS = 12
         private const val MAX_CALLS_PER_ROUND = 6
         private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
