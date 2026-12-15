@@ -10,16 +10,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * MammaBrain facade — now wired to functional endocrine, memory, and cortex.
- * Exposes operating mode, last response, and hormonal state.
+ * MammaBrain facade — live hormones, derived brainState, optional ticks.
  * Existing UI remains untouched; this module is still optional.
  */
 class MammaBrain(
@@ -35,15 +37,6 @@ class MammaBrain(
 
     private val isShuttingDown = AtomicBoolean(false)
 
-    private val _brainState = MutableStateFlow(BrainState.AWAKE)
-    val brainState: StateFlow<BrainState> = _brainState.asStateFlow()
-
-    private val _lastResponse = MutableStateFlow<CognitiveResponse?>(null)
-    val lastResponse: StateFlow<CognitiveResponse?> = _lastResponse.asStateFlow()
-
-    private val _lastHormones = MutableStateFlow(HormonalProfile(0.25f, 0.15f, 0.55f))
-    val lastHormones: StateFlow<HormonalProfile> = _lastHormones.asStateFlow()
-
     private val endocrine = EvolvingEndocrine()
     private val memory = SimpleMemoryEngine(capacity = 1000)
     private val cortex = PersonalityCognitiveCore(personality, memory)
@@ -56,6 +49,14 @@ class MammaBrain(
     )
 
     val operatingMode: StateFlow<OperatingMode> get() = cns.operatingMode
+    // Derived synchronously — auto-SLEEP closes the gate immediately
+    val brainState: BrainState get() = operatingMode.value.brainState
+
+    private val _lastResponse = MutableStateFlow<CognitiveResponse?>(null)
+    val lastResponse: StateFlow<CognitiveResponse?> = _lastResponse.asStateFlow()
+
+    // Live endocrine flow — ticks publish here while idle
+    val lastHormones: StateFlow<HormonalProfile> = endocrine.profile
 
     init {
         lifecycleOwner?.lifecycle?.addObserver(this)
@@ -70,35 +71,41 @@ class MammaBrain(
     }
 
     suspend fun perceive(stimulus: RawStimulus): CognitiveResponse? {
-        if (_brainState.value != BrainState.AWAKE) return null
+        if (brainState != BrainState.AWAKE) return null
         val response = cns.processAndReturn(stimulus)
         _lastResponse.value = response
-        _lastHormones.value = response.hormonalState
         return response
     }
 
     fun tryPerceive(stimulus: RawStimulus): Boolean {
-        return if (_brainState.value == BrainState.AWAKE) {
+        return if (brainState == BrainState.AWAKE) {
             scope.launch { perceive(stimulus) }
             true
         } else false
     }
 
     fun forceSleep() {
-        _brainState.value = BrainState.SLEEPING
         cns.setOperatingMode(OperatingMode.SLEEP)
         scope.launch { endocrine.tick(forceSleep = true) }
     }
-
     fun forceWake() {
-        _brainState.value = BrainState.AWAKE
         cns.setOperatingMode(OperatingMode.RELAXED)
     }
 
-    /** Optional periodic tick so hormones continue to decay with no stimuli. */
-    fun tick() {
-        scope.launch { endocrine.tick() }
+    /** Keep for BioBackgroundService's 45s heartbeat. */
+    fun tick() { scope.launch { endocrine.tick() } }
+
+    /** Start the 1s idle tick. Launch this in your scope to run it. */
+    suspend fun runTicks() {
+        while (currentCoroutineContext().isActive) {
+            endocrine.tick()
+            delay(1_000)
+        }
     }
 }
 
+// Keep COMATOSE for source-compat; the derivation never returns it.
 enum class BrainState { AWAKE, SLEEPING, COMATOSE }
+
+val OperatingMode.brainState: BrainState
+    get() = if (this == OperatingMode.SLEEP) BrainState.SLEEPING else BrainState.AWAKE

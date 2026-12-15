@@ -1,6 +1,7 @@
 package com.example.bio
 
 import android.content.Context
+import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -22,9 +23,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
 // ── Domain Models ─────────────────────────────────────────────────────
@@ -44,10 +45,9 @@ data class RawStimulus(
 enum class StimulusType { NOCICEPTIVE, CHEMORECEPTOR, THERMORECEPTOR, MECHANORECEPTOR, COGNITIVE }
 
 private object StimulusIds {
-    private val counter = AtomicLong(0)
+    private val counter = java.util.concurrent.atomic.AtomicLong(0)
     fun next(): Long = counter.incrementAndGet()
 }
-
 enum class OperatingMode { RELAXED, ALERT, STRESS, PANIC, SLEEP }
 enum class MotorResponse { WITHDRAW, APPROACH, FREEZE, INVESTIGATE, REST }
 
@@ -131,7 +131,8 @@ class ConditionActionEngine(
         val condition: (SensoryPerception, HormonalProfile, Float) -> Boolean,
         val action: suspend () -> Unit
     ) {
-        @Volatile private var lastExecuted = 0L
+        @Volatile
+        private var lastExecuted = 0L
         fun isReady() = System.currentTimeMillis() - lastExecuted >= cooldownMs
         fun onExecuted() { lastExecuted = System.currentTimeMillis() }
     }
@@ -205,7 +206,8 @@ class CentralNervousSystem(
 
     private val appContext = context.applicationContext
     private val lifecycleOwner: LifecycleOwner? = context as? LifecycleOwner
-    private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val powerManager: PowerManager? =
+        appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
     private val scope = lifecycleOwner?.let { owner ->
         owner.lifecycleScope + SupervisorJob(owner.lifecycleScope.coroutineContext[Job])
@@ -258,33 +260,25 @@ class CentralNervousSystem(
 
     override fun onDestroy(owner: LifecycleOwner) = shutdown()
 
-    /** Direct processing path. Reflex check happens before the serial queue. */
+    /** Include dispatcher wait in the deadline. Caller cancellation must still propagate. */
     suspend fun processAndReturn(sensorInput: RawStimulus): CognitiveResponse {
         val startTime = System.currentTimeMillis()
-        return try {
+        val response = withTimeoutOrNull(config.processingTimeoutMs) {
             if (shouldTriggerReflex(sensorInput)) {
-                withContext(serialDispatcher) {
-                    withTimeout(config.processingTimeoutMs) {
-                        processReflex(sensorInput, startTime)
-                    }
-                }
+                withContext(defaultDispatcher) { processReflex(sensorInput, startTime) }
             } else {
-                withContext(serialDispatcher) {
-                    withTimeout(config.processingTimeoutMs) {
-                        processStimulus(sensorInput)
-                    }
-                }
+                withContext(serialDispatcher) { processStimulus(sensorInput) }
             }
-        } catch (_: TimeoutCancellationException) {
-            timeoutCount.incrementAndGet()
-            CognitiveResponse(
-                decision = MotorResponse.FREEZE,
-                confidence = 0.0,
-                processingTimeMs = System.currentTimeMillis() - startTime,
-                hormonalState = endocrine.currentProfile(),
-                reasoning = "timeout"
-            )
         }
+        if (response != null) return response
+        timeoutCount.incrementAndGet()
+        return CognitiveResponse(
+            decision = MotorResponse.FREEZE,
+            confidence = 0.0,
+            processingTimeMs = System.currentTimeMillis() - startTime,
+            hormonalState = endocrine.currentProfile(),
+            reasoning = "timeout"
+        )
     }
 
     suspend fun pulse(sensorInput: RawStimulus): CognitiveResponse = processAndReturn(sensorInput)
@@ -445,7 +439,7 @@ class CentralNervousSystem(
                     )
                     decision.copy(reasoning = "${decision.reasoning} | Python: ${result.getOrNull() ?: "timeout"}")
                 }
-            } catch (_: TimeoutCancellationException) {
+            } catch (e: TimeoutCancellationException) {
                 decision.copy(reasoning = "${decision.reasoning} | Python timeout")
             }
         } ?: decision
@@ -461,8 +455,10 @@ class CentralNervousSystem(
     }
 
     private fun isThermalThrottled(): Boolean {
-        val status = powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
-        return status >= PowerManager.THERMAL_STATUS_SEVERE
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >=
+                PowerManager.THERMAL_STATUS_SEVERE
+        } else false
     }
 
     private fun isBatterySaverOn(): Boolean = powerManager?.isPowerSaveMode == true

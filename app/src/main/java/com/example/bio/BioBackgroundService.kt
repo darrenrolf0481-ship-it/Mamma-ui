@@ -75,7 +75,7 @@ class BioBackgroundService : Service() {
             }
 
             ACTION_TOGGLE_SLEEP -> {
-                if (brain.brainState.value == BrainState.SLEEPING) {
+                if (brain.brainState == BrainState.SLEEPING) {
                     brain.forceWake()
                 } else {
                     brain.forceSleep()
@@ -180,7 +180,7 @@ class BioBackgroundService : Service() {
     }
 
     private suspend fun pollPassiveDeviceAfferents() {
-        if (brain.brainState.value != BrainState.AWAKE) return
+        if (brain.brainState != BrainState.AWAKE) return
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
 
         val thermalElevated = pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
@@ -243,7 +243,7 @@ class BioBackgroundService : Service() {
         val stats = pns.stats()
         return BioRuntimeStatus(
             isRunning = isRunning,
-            brainState = brain.brainState.value,
+            brainState = brain.brainState,
             operatingMode = brain.operatingMode.value,
             hormones = brain.lastHormones.value,
             afferentCount = stats["afferents"] ?: 0,

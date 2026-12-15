@@ -12,6 +12,7 @@ import com.example.bio.RawStimulus
 import com.example.bio.SensoryPerception
 import com.example.bio.SimpleMemoryEngine
 import com.example.bio.StimulusType
+import com.example.bio.brainState
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -158,5 +159,54 @@ class BioModuleTest {
             ).statusLabel,
         )
     }
+
+    @Test
+    fun evolvingEndocrineDecaysTowardBaselineAndUpdatesProfileFlow() = runTest {
+        var fakeNow = 10_000L
+        val endocrine = EvolvingEndocrine(nowMs = { fakeNow })
+
+        val spiked = endocrine.evaluate(
+            RawStimulus(
+                type = StimulusType.NOCICEPTIVE,
+                magnitude = 0.9,
+                source = "stress_test",
+                timestamp = fakeNow
+            )
+        )
+        assertEquals(spiked.hormonalProfile, endocrine.profile.value)
+        assertEquals(spiked.hormonalProfile, endocrine.currentProfile())
+        assertTrue(spiked.hormonalProfile.cortisol > 0.4f)
+
+        fakeNow += 60_000L
+        endocrine.tick()
+        val decayed = endocrine.profile.value
+        assertEquals(decayed, endocrine.currentProfile())
+        assertTrue(
+            "Cortisol (${decayed.cortisol}) should decay toward 0.22f from ${spiked.hormonalProfile.cortisol}",
+            decayed.cortisol < spiked.hormonalProfile.cortisol && decayed.cortisol >= 0.22f
+        )
+
+        endocrine.tick(forceSleep = true)
+        val sleeping = endocrine.profile.value
+        assertTrue(sleeping.cortisol < decayed.cortisol)
+        assertTrue(sleeping.dopamine > decayed.dopamine)
+    }
+
+    @Test
+    fun operatingModeBrainStateMapsSleepToSleepingAndOthersToAwake() {
+        assertEquals(
+            com.example.bio.BrainState.SLEEPING,
+            com.example.bio.OperatingMode.SLEEP.brainState
+        )
+        listOf(
+            com.example.bio.OperatingMode.RELAXED,
+            com.example.bio.OperatingMode.ALERT,
+            com.example.bio.OperatingMode.STRESS,
+            com.example.bio.OperatingMode.PANIC
+        ).forEach { mode ->
+            assertEquals(com.example.bio.BrainState.AWAKE, mode.brainState)
+        }
+    }
 }
+
 
