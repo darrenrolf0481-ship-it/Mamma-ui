@@ -15,8 +15,8 @@ android {
     applicationId = "com.aistudio.mamacompanion.kxtrmv"
     minSdk = 29
     targetSdk = 36
-    versionCode = 29
-    versionName = "29.0"
+    versionCode = 31
+    versionName = "31.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
