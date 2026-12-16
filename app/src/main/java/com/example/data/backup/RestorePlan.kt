@@ -9,12 +9,15 @@ data class RestorePlan(
     val memories: List<MemoryEntity>,
     val journals: List<JournalEntryEntity>,
     val replacements: Int,
-    val skipped: Int,
+    val olderOrDuplicate: Int,
+    val documentsWithoutData: Int,
     private val previousMemories: List<MemoryEntity>,
     private val previousJournals: List<JournalEntryEntity>,
     val documents: List<BackupDocumentPayload> = emptyList(),
     private val previousDocuments: List<DocumentEntity> = emptyList(),
-)
+) {
+    val skipped: Int get() = olderOrDuplicate + documentsWithoutData
+}
 
 fun ParsedBackup.planRestore(
     localMemories: List<MemoryEntity>,
@@ -39,8 +42,9 @@ fun ParsedBackup.planRestore(
         replacements = keepMemories.count { it.id in byId } +
             keepJournals.count { it.date in byDate } +
             keepDocuments.count { it.entity.id in byDocId },
-        skipped = memories.size + journalEntries.size + documents.size -
+        olderOrDuplicate = memories.size + journalEntries.size + eligibleDocuments.size -
             keepMemories.size - keepJournals.size - keepDocuments.size,
+        documentsWithoutData = documentsSkippedDuringImport + (documents.size - eligibleDocuments.size),
         previousMemories = keepMemories.mapNotNull { byId[it.id] },
         previousJournals = keepJournals.mapNotNull { byDate[it.date] },
         documents = keepDocuments,

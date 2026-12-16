@@ -96,6 +96,7 @@ data class ParsedBackup(
     val journalEntries: List<JournalEntryEntity>,
     val exportedAt: String,
     val documents: List<BackupDocumentPayload> = emptyList(),
+    val documentsSkippedDuringImport: Int = 0,
 )
 
 data class ObsidianMarkdownFile(
@@ -327,6 +328,7 @@ object BackupSerializer {
                     journalEntries = journalEntities,
                     exportedAt = bundle.exportedAt,
                     documents = documentPayloads,
+                    documentsSkippedDuringImport = bundle.documents.size - documentPayloads.size,
                 )
             )
         } catch (e: Exception) {

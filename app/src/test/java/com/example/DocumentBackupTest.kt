@@ -125,7 +125,36 @@ class DocumentBackupTest {
 
         val plan = parsed.planRestore(emptyList(), emptyList(), listOf(missingPayloadDoc))
         assertTrue(plan.documents.isEmpty())
+        assertEquals(1, plan.documentsWithoutData)
+        assertEquals(0, plan.olderOrDuplicate)
         assertEquals(1, plan.skipped)
+    }
+
+    @Test
+    fun missingFileDataAndDuplicatesAreCountedSeparately() {
+        val doc = DocumentEntity(
+            id = "doc-12345678", fileName = "Notes.txt", mimeType = "text/plain",
+            category = DocumentStorageManager.CATEGORY_TEXT, byteSize = 1L,
+            notes = "", tags = "", extractedText = "",
+            storageFileName = DocumentStorageManager.safeStorageFileName("doc-12345678"),
+            createdAt = 1L, updatedAt = 2L,
+        )
+        val valid = BackupDocumentPayload(doc, byteArrayOf(42))
+        val json = BackupSerializer.exportToJson(
+            memories = emptyList(),
+            journalEntries = emptyList(),
+            documents = listOf(
+                valid, valid,
+                BackupDocumentPayload(doc.copy(updatedAt = 3L)),
+                BackupDocumentPayload(doc.copy(updatedAt = 4L), byteArrayOf()),
+            ),
+        )
+        val parsed = BackupSerializer.importFromJson(json).getOrThrow()
+        val plan = parsed.planRestore(emptyList(), emptyList())
+        assertEquals(listOf(valid), plan.documents)
+        assertEquals(2, plan.documentsWithoutData)
+        assertEquals(1, plan.olderOrDuplicate)
+        assertEquals(3, plan.skipped)
     }
 
     @Test

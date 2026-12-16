@@ -275,11 +275,11 @@ fun MamaCompanionApp(
             text = {
                 Text("${restore.fileName}\n\nImport ${plan.memories.size} memories, ${plan.journals.size} journal days, and ${plan.documents.size} documents. " +
                     "${plan.replacements} existing records will be replaced with newer versions. " +
-                    "${plan.skipped} older or duplicate records will be skipped." +
-                    if (restore.bundle.documents.any { it.bytes == null }) {
-                        "\n\nNote: some documents in this backup have no file data and will be skipped."
-                    } else {
-                        ""
+                    "${plan.olderOrDuplicate} older or duplicate records will be skipped." +
+                    when (val count = plan.documentsWithoutData) {
+                        0 -> ""
+                        1 -> "\n\n1 document has no file data and will be skipped."
+                        else -> "\n\n$count documents have no file data and will be skipped."
                     })
             },
             confirmButton = {
