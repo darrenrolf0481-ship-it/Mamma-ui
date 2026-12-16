@@ -242,7 +242,7 @@ class GitHubReadClient {
 
     companion object {
         private const val MAX_LIST_ITEMS = 100
-        private const val MAX_FILE_CHARS = 12_000
+        private const val MAX_FILE_CHARS = 100_000
         private val REF_REGEX = Regex("^[A-Za-z0-9._/\\-]{1,120}$")
     }
 }

@@ -34,6 +34,9 @@ enum class DiagnosticAction(val code: String) {
     GITHUB_READ("github_read"),
     MCP_CALL("mcp_call"),
     SUPERMEMORY_CALL("supermemory_call"),
+    GEMINI_NOTEBOOK_AI("gemini_notebook_ai"),
+    NOTEBOOK_SAVE("notebook_save"),
+    NOTEBOOK_DELETE("notebook_delete"),
     DISCORD_CONNECT("discord_connect"),
     DISCORD_DISCONNECT("discord_disconnect"),
     DISCORD_REPLY("discord_reply");

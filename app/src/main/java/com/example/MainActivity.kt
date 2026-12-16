@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aistudio.mamacompanion.kxtrmv.R
+import com.example.ai.configureAppCheck
 import com.example.ui.BannerNotice
 import com.example.ui.CompanionTab
 import com.example.ui.CompanionViewModel
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -225,6 +227,10 @@ fun MamaCompanionApp(
     val memories by viewModel.memories.collectAsStateWithLifecycle()
     val journalEntries by viewModel.journalEntries.collectAsStateWithLifecycle()
     val documents by viewModel.documents.collectAsStateWithLifecycle()
+    val notebooks by viewModel.notebooks.collectAsStateWithLifecycle()
+    val notebookSources by viewModel.notebookSources.collectAsStateWithLifecycle()
+    val notebookNotes by viewModel.notebookNotes.collectAsStateWithLifecycle()
+    val notebookUiState by viewModel.notebookUiState.collectAsStateWithLifecycle()
     val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
     val counts by viewModel.vaultCounts.collectAsStateWithLifecycle()
     val isSendingChat by viewModel.isSendingChat.collectAsStateWithLifecycle()
@@ -439,6 +445,29 @@ fun MamaCompanionApp(
                                         onRequestImportFile = {
                                             importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                         },
+                                        notebooks = notebooks,
+                                        notebookSources = notebookSources,
+                                        notebookNotes = notebookNotes,
+                                        journalEntries = journalEntries,
+                                        notebookUiState = notebookUiState,
+                                        onSelectNotebook = viewModel::selectNotebook,
+                                        onSaveNotebook = { existing, title, desc, pinned ->
+                                            viewModel.saveNotebook(existing, title, desc, pinned)
+                                        },
+                                        onToggleNotebookPin = viewModel::toggleNotebookPin,
+                                        onDeleteNotebook = viewModel::deleteNotebook,
+                                        onAddDocumentSourceToNotebook = viewModel::addDocumentSourceToNotebook,
+                                        onAddMemorySourceToNotebook = viewModel::addMemorySourceToNotebook,
+                                        onAddJournalSourceToNotebook = viewModel::addJournalSourceToNotebook,
+                                        onAddCustomSourceToNotebook = viewModel::addNoteSourceToNotebook,
+                                        onRemoveNotebookSource = viewModel::removeNotebookSource,
+                                        onAskGeminiNotebook = viewModel::askGeminiNotebook,
+                                        onClearNotebookStreamState = viewModel::clearNotebookStreamState,
+                                        onGenerateNotebookStudio = viewModel::generateNotebookStudio,
+                                        onSaveManualNotebookNote = viewModel::saveManualNotebookNote,
+                                        onDeleteNotebookNote = viewModel::deleteNotebookNote,
+                                        onSaveNotebookNoteToMemory = viewModel::saveNotebookNoteToMemory,
+                                        onSendNotebookTextToChat = viewModel::sendNotebookTextToChat,
                                     )
                                     CompanionTab.JOURNAL -> JournalScreen(
                                         entries = journalEntries,

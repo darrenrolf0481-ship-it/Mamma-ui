@@ -131,3 +131,54 @@ interface DiagnosticLogDao {
     )
     suspend fun trimToLatest100()
 }
+
+@Dao
+interface NotebookDao {
+    @Query("SELECT * FROM notebooks ORDER BY pinned DESC, updatedAt DESC")
+    fun observeAllNotebooks(): Flow<List<NotebookEntity>>
+
+    @Query("SELECT * FROM notebooks ORDER BY pinned DESC, updatedAt DESC")
+    suspend fun getAllNotebooksOnce(): List<NotebookEntity>
+
+    @Query("SELECT * FROM notebooks WHERE id = :id LIMIT 1")
+    suspend fun findNotebookById(id: String): NotebookEntity?
+
+    @Query("SELECT COUNT(*) FROM notebooks")
+    fun observeNotebookCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNotebook(notebook: NotebookEntity)
+
+    @Query("DELETE FROM notebooks WHERE id = :id")
+    suspend fun deleteNotebookById(id: String)
+
+    @Query("SELECT * FROM notebook_sources ORDER BY createdAt ASC")
+    fun observeAllSources(): Flow<List<NotebookSourceEntity>>
+
+    @Query("SELECT * FROM notebook_sources WHERE notebookId = :notebookId ORDER BY createdAt ASC")
+    suspend fun getSourcesForNotebookOnce(notebookId: String): List<NotebookSourceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSource(source: NotebookSourceEntity)
+
+    @Query("DELETE FROM notebook_sources WHERE id = :id")
+    suspend fun deleteSourceById(id: String)
+
+    @Query("DELETE FROM notebook_sources WHERE notebookId = :notebookId")
+    suspend fun deleteSourcesByNotebookId(notebookId: String)
+
+    @Query("SELECT * FROM notebook_notes ORDER BY updatedAt DESC")
+    fun observeAllNotes(): Flow<List<NotebookNoteEntity>>
+
+    @Query("SELECT * FROM notebook_notes WHERE notebookId = :notebookId ORDER BY updatedAt DESC")
+    suspend fun getNotesForNotebookOnce(notebookId: String): List<NotebookNoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNote(note: NotebookNoteEntity)
+
+    @Query("DELETE FROM notebook_notes WHERE id = :id")
+    suspend fun deleteNoteById(id: String)
+
+    @Query("DELETE FROM notebook_notes WHERE notebookId = :notebookId")
+    suspend fun deleteNotesByNotebookId(notebookId: String)
+}

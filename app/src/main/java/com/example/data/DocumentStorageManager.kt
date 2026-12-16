@@ -159,6 +159,29 @@ class DocumentStorageManager(private val context: Context) {
     }
 
     /**
+     * Reads the complete UTF-8 or DOCX text content directly from the persisted file on disk
+     * without the Room `extractedText` column cap, falling back to `document.extractedText`
+     * for binary/PDF/media files or if the backing file is unavailable.
+     */
+    suspend fun readFullTextContent(document: DocumentEntity): String = withContext(Dispatchers.IO) {
+        val bytes = readBytes(document.storageFileName) ?: return@withContext document.extractedText
+        val effectiveMime = document.mimeType.trim()
+            .takeIf { it.isNotEmpty() && it != "*/*" && it != "application/octet-stream" }
+            ?: inferMimeFromFileName(document.fileName)
+        when {
+            isDocxFile(effectiveMime, document.fileName) -> {
+                extractDocxText(bytes, maxChars = Int.MAX_VALUE).ifEmpty { document.extractedText }
+            }
+            document.category == CATEGORY_TEXT || looksLikeUtf8Text(bytes) -> {
+                bytes.toString(Charsets.UTF_8)
+                    .replace("\u0000", "")
+                    .trim()
+            }
+            else -> document.extractedText
+        }
+    }
+
+    /**
      * Decodes a persisted IMAGE document into a downscaled (<= 1024 px) in-memory JPEG
      * suitable for attaching to a chat message.
      */
@@ -404,7 +427,8 @@ class DocumentStorageManager(private val context: Context) {
                 }
 
                 isDocxFile(effectiveMime, safeName) -> {
-                    val docxText = extractDocxText(bytes).take(MAX_CHAT_TEXT_CHARS)
+                    val fullDocxText = extractDocxText(bytes, maxChars = Int.MAX_VALUE)
+                    val docxText = formatChatAttachmentText(fullDocxText, MAX_CHAT_TEXT_CHARS)
                     val body = if (docxText.isNotEmpty()) {
                         "[Attached Document: $safeName (DOCX, $sizeLabel)]$notesLine\n\n$docxText"
                     } else {
@@ -423,10 +447,10 @@ class DocumentStorageManager(private val context: Context) {
                 }
 
                 category == CATEGORY_TEXT || looksLikeUtf8Text(bytes) -> {
-                    val text = bytes.toString(Charsets.UTF_8)
+                    val fullText = bytes.toString(Charsets.UTF_8)
                         .replace("\u0000", "")
                         .trim()
-                        .take(MAX_CHAT_TEXT_CHARS)
+                    val text = formatChatAttachmentText(fullText, MAX_CHAT_TEXT_CHARS)
                     Result.success(
                         PreparedMediaPayload(
                             displayName = safeName,
@@ -698,14 +722,16 @@ class DocumentStorageManager(private val context: Context) {
         const val MAX_MEDIA_INPUT_BYTES = 15 * 1024 * 1024 // 15 MiB for direct chat/Discord processing
         const val MAX_INLINE_AUDIO_BYTES = 8 * 1024 * 1024 // 8 MiB max inline base64 audio
         const val MAX_INLINE_FILE_BYTES = 4 * 1024 * 1024 // 4 MiB max raw inline file fallback
-        const val MAX_EXTRACTED_TEXT_CHARS = 32_000
-        const val MAX_CHAT_TEXT_CHARS = 12_000
+        const val MAX_EXTRACTED_TEXT_CHARS = 128_000
+        const val MAX_CHAT_TEXT_CHARS = 120_000
+        const val DEFAULT_DOCUMENT_READ_CHARS = 120_000
+        const val MAX_DOCUMENT_READ_CHARS = 200_000
         private const val CHUNK_SIZE = 8 * 1024
         private const val MAX_CHAT_IMAGE_PX = 1024
         private const val MAX_VIDEO_FRAME_PX = 768
-        private const val MAX_PDF_RENDER_PAGES = 4
+        private const val MAX_PDF_RENDER_PAGES = 12
         private const val MAX_VIDEO_KEYFRAMES = 4
-        private const val MAX_DOCX_XML_BYTES = 2 * 1024 * 1024
+        private const val MAX_DOCX_XML_BYTES = 8 * 1024 * 1024
         const val OVERSIZE_MESSAGE = "Document exceeds the 5 MB limit per file."
         const val MEDIA_OVERSIZE_MESSAGE = "Attachment exceeds the 15 MB processing limit."
 
@@ -811,7 +837,10 @@ class DocumentStorageManager(private val context: Context) {
             }
         }
 
-        fun extractDocxText(bytes: ByteArray): String {
+        fun extractDocxText(
+            bytes: ByteArray,
+            maxChars: Int = MAX_EXTRACTED_TEXT_CHARS,
+        ): String {
             return runCatching {
                 ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
                     var entry = zis.nextEntry
@@ -819,7 +848,7 @@ class DocumentStorageManager(private val context: Context) {
                         if (entry.name.equals("word/document.xml", ignoreCase = true)) {
                             val xmlBytes = readBytesBounded(zis, MAX_DOCX_XML_BYTES)
                             val xml = xmlBytes.toString(Charsets.UTF_8)
-                            return@runCatching xml
+                            val cleaned = xml
                                 .replace(Regex("</w:p>"), "\n")
                                 .replace(Regex("<w:tab[^>]*/>"), "\t")
                                 .replace(Regex("<w:br[^>]*/>"), "\n")
@@ -832,7 +861,11 @@ class DocumentStorageManager(private val context: Context) {
                                 .replace(Regex("[ \\t]+\\n"), "\n")
                                 .replace(Regex("\\n{3,}"), "\n\n")
                                 .trim()
-                                .take(MAX_EXTRACTED_TEXT_CHARS)
+                            return@runCatching if (maxChars < cleaned.length) {
+                                cleaned.take(maxChars)
+                            } else {
+                                cleaned
+                            }
                         }
                         zis.closeEntry()
                         entry = zis.nextEntry
@@ -840,6 +873,39 @@ class DocumentStorageManager(private val context: Context) {
                     ""
                 }
             }.getOrDefault("")
+        }
+
+        fun formatChatAttachmentText(
+            fullText: String,
+            maxChars: Int = MAX_CHAT_TEXT_CHARS,
+        ): String {
+            if (fullText.length <= maxChars) return fullText
+            return buildString {
+                append(fullText.take(maxChars))
+                append("\n\n[Truncated at $maxChars of ${fullText.length} characters. Save to Vault and use document_read with offset=$maxChars to read the remainder.]")
+            }
+        }
+
+        fun sliceDocumentText(
+            fullText: String,
+            offset: Int = 0,
+            maxChars: Int = DEFAULT_DOCUMENT_READ_CHARS,
+        ): String {
+            if (fullText.isEmpty()) return ""
+            val safeOffset = offset.coerceIn(0, fullText.length)
+            val safeMax = maxChars.coerceIn(1_000, MAX_DOCUMENT_READ_CHARS)
+            if (safeOffset >= fullText.length) {
+                return "[Offset $safeOffset is at or beyond the end of this document (${fullText.length} characters total).]"
+            }
+            val end = minOf(fullText.length, safeOffset + safeMax)
+            val chunk = fullText.substring(safeOffset, end)
+            return if (end < fullText.length) {
+                "$chunk\n\n[Showing characters $safeOffset–$end of ${fullText.length}. Call document_read again with offset=$end to continue reading.]"
+            } else if (safeOffset > 0) {
+                "$chunk\n\n[End of document ($safeOffset–$end of ${fullText.length} characters).]"
+            } else {
+                chunk
+            }
         }
 
         fun looksLikeUtf8Text(bytes: ByteArray): Boolean {

@@ -27,8 +27,17 @@ import com.example.data.network.PiperHealthStatus
 import com.example.data.network.PiperTtsClient
 import com.example.data.network.PiperVoiceOption
 import androidx.lifecycle.LifecycleOwner
+import com.example.ai.FirebaseGeminiNotebookGateway
+import com.example.ai.GeminiNotebookGateway
+import com.example.ai.NotebookSourceInput
+import com.example.ai.NotebookStreamEvent
+import com.example.ai.NotebookStudioMode
+import com.example.ai.NotebookStudioResult
 import com.example.avatar.AvatarDirectiveParser
 import com.example.avatar.AvatarState
+import com.example.data.local.NotebookEntity
+import com.example.data.local.NotebookNoteEntity
+import com.example.data.local.NotebookSourceEntity
 import com.example.security.AppSettings
 import com.example.security.DiagnosticAction
 import com.example.security.DiagnosticRedactor
@@ -48,6 +57,7 @@ import com.example.tools.ToolCallingOrchestrator
 import com.example.tools.ToolExecutionEnvironment
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.onEach
 import java.util.UUID
 
 data class RestorePreview(val fileName: String, val bundle: ParsedBackup, val plan: RestorePlan)
@@ -72,6 +82,7 @@ class CompanionRepository(
     private val supermemoryClient: SupermemoryClient = SupermemoryClient(),
     private val piperTtsClient: PiperTtsClient = PiperTtsClient(),
     private val documentStorageManager: DocumentStorageManager? = null,
+    private val geminiNotebookGateway: GeminiNotebookGateway = FirebaseGeminiNotebookGateway(),
 ) {
     fun chatMessages(limit: Int) = database.chatMessageDao().observeRecent(limit)
 
@@ -79,11 +90,15 @@ class CompanionRepository(
     val memories: Flow<List<MemoryEntity>> = database.memoryDao().observeAll()
     val journalEntries: Flow<List<JournalEntryEntity>> = database.journalDao().observeAll()
     val documents: Flow<List<DocumentEntity>> = database.documentDao().observeAll()
+    val notebooks: Flow<List<NotebookEntity>> = database.notebookDao().observeAllNotebooks()
+    val notebookSources: Flow<List<NotebookSourceEntity>> = database.notebookDao().observeAllSources()
+    val notebookNotes: Flow<List<NotebookNoteEntity>> = database.notebookDao().observeAllNotes()
     val diagnosticLogs: Flow<List<DiagnosticLogEntity>> = database.diagnosticLogDao().observeLatest100()
     val totalMemoryCount: Flow<Int> = database.memoryDao().observeTotalCount()
     val pinnedMemoryCount: Flow<Int> = database.memoryDao().observePinnedCount()
     val totalJournalCount: Flow<Int> = database.journalDao().observeTotalCount()
     val totalDocumentCount: Flow<Int> = database.documentDao().observeTotalCount()
+    val totalNotebookCount: Flow<Int> = database.notebookDao().observeNotebookCount()
     val settings: StateFlow<AppSettings> = settingsManager.settings
     val isHardwareKeystoreBacked: Boolean = settingsManager.isHardwareKeystoreBacked
 
@@ -386,6 +401,305 @@ class CompanionRepository(
         database.documentDao().deleteById(document.id)
         documentStorageManager?.deleteFile(document.storageFileName)
         recordDiagnostic(DiagnosticAction.DOCUMENT_DELETE, ok = true)
+    }
+
+    suspend fun saveNotebook(
+        existing: NotebookEntity?,
+        title: String,
+        description: String,
+        pinned: Boolean,
+    ): NotebookEntity {
+        val now = System.currentTimeMillis()
+        val entity = NotebookEntity(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            title = title.trim().ifEmpty { "Untitled Notebook" },
+            description = description.trim(),
+            pinned = pinned,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+        )
+        database.notebookDao().upsertNotebook(entity)
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = true)
+        return entity
+    }
+
+    suspend fun toggleNotebookPin(notebook: NotebookEntity) {
+        database.notebookDao().upsertNotebook(
+            notebook.copy(pinned = !notebook.pinned, updatedAt = System.currentTimeMillis())
+        )
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = true)
+    }
+
+    suspend fun deleteNotebook(notebookId: String) {
+        database.withTransaction {
+            database.notebookDao().deleteSourcesByNotebookId(notebookId)
+            database.notebookDao().deleteNotesByNotebookId(notebookId)
+            database.notebookDao().deleteNotebookById(notebookId)
+        }
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_DELETE, ok = true)
+    }
+
+    suspend fun addDocumentSourceToNotebook(
+        notebookId: String,
+        document: DocumentEntity,
+    ): NotebookSourceEntity {
+        val now = System.currentTimeMillis()
+        val existing = database.notebookDao().getSourcesForNotebookOnce(notebookId)
+            .firstOrNull { it.sourceType == "DOCUMENT" && it.refId == document.id }
+        val resolvedText = documentStorageManager?.readFullTextContent(document) ?: document.extractedText
+        val entity = NotebookSourceEntity(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            notebookId = notebookId,
+            sourceType = "DOCUMENT",
+            refId = document.id,
+            title = document.fileName,
+            content = resolvedText.take(6_000),
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+        )
+        database.withTransaction {
+            database.notebookDao().upsertSource(entity)
+            database.notebookDao().findNotebookById(notebookId)?.let { nb ->
+                database.notebookDao().upsertNotebook(nb.copy(updatedAt = now))
+            }
+        }
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = true)
+        return entity
+    }
+
+    suspend fun addMemorySourceToNotebook(
+        notebookId: String,
+        memory: MemoryEntity,
+    ): NotebookSourceEntity {
+        val now = System.currentTimeMillis()
+        val existing = database.notebookDao().getSourcesForNotebookOnce(notebookId)
+            .firstOrNull { it.sourceType == "MEMORY" && it.refId == memory.id }
+        val entity = NotebookSourceEntity(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            notebookId = notebookId,
+            sourceType = "MEMORY",
+            refId = memory.id,
+            title = memory.title,
+            content = memory.body,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+        )
+        database.withTransaction {
+            database.notebookDao().upsertSource(entity)
+            database.notebookDao().findNotebookById(notebookId)?.let { nb ->
+                database.notebookDao().upsertNotebook(nb.copy(updatedAt = now))
+            }
+        }
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = true)
+        return entity
+    }
+
+    suspend fun addJournalSourceToNotebook(
+        notebookId: String,
+        journal: JournalEntryEntity,
+    ): NotebookSourceEntity {
+        val now = System.currentTimeMillis()
+        val existing = database.notebookDao().getSourcesForNotebookOnce(notebookId)
+            .firstOrNull { it.sourceType == "JOURNAL" && it.refId == journal.date }
+        val entity = NotebookSourceEntity(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            notebookId = notebookId,
+            sourceType = "JOURNAL",
+            refId = journal.date,
+            title = "${journal.date} — ${journal.title}",
+            content = journal.body,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+        )
+        database.withTransaction {
+            database.notebookDao().upsertSource(entity)
+            database.notebookDao().findNotebookById(notebookId)?.let { nb ->
+                database.notebookDao().upsertNotebook(nb.copy(updatedAt = now))
+            }
+        }
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = true)
+        return entity
+    }
+
+    suspend fun addNoteSourceToNotebook(
+        notebookId: String,
+        title: String,
+        content: String,
+    ): NotebookSourceEntity {
+        val now = System.currentTimeMillis()
+        val cleanContent = content.trim()
+        val entity = NotebookSourceEntity(
+            id = UUID.randomUUID().toString(),
+            notebookId = notebookId,
+            sourceType = "NOTE",
+            refId = "",
+            title = title.trim().ifEmpty { cleanContent.take(48).ifEmpty { "Source Note" } },
+            content = cleanContent,
+            createdAt = now,
+            updatedAt = now,
+        )
+        database.withTransaction {
+            database.notebookDao().upsertSource(entity)
+            database.notebookDao().findNotebookById(notebookId)?.let { nb ->
+                database.notebookDao().upsertNotebook(nb.copy(updatedAt = now))
+            }
+        }
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = true)
+        return entity
+    }
+
+    suspend fun removeNotebookSource(sourceId: String) {
+        database.notebookDao().deleteSourceById(sourceId)
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_DELETE, ok = true)
+    }
+
+    suspend fun saveNotebookNote(
+        notebookId: String,
+        kind: String,
+        prompt: String,
+        title: String,
+        content: String,
+    ): NotebookNoteEntity {
+        val now = System.currentTimeMillis()
+        val entity = NotebookNoteEntity(
+            id = UUID.randomUUID().toString(),
+            notebookId = notebookId,
+            kind = kind,
+            prompt = prompt.trim(),
+            title = title.trim().ifEmpty { "Notebook Note" },
+            content = content.trim(),
+            createdAt = now,
+            updatedAt = now,
+        )
+        database.withTransaction {
+            database.notebookDao().upsertNote(entity)
+            database.notebookDao().findNotebookById(notebookId)?.let { nb ->
+                database.notebookDao().upsertNotebook(nb.copy(updatedAt = now))
+            }
+        }
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = true)
+        return entity
+    }
+
+    suspend fun deleteNotebookNote(noteId: String) {
+        database.notebookDao().deleteNoteById(noteId)
+        recordDiagnostic(DiagnosticAction.NOTEBOOK_DELETE, ok = true)
+    }
+
+    suspend fun resolveNotebookSourceInputs(notebookId: String): List<NotebookSourceInput> {
+        val rawSources = database.notebookDao().getSourcesForNotebookOnce(notebookId)
+        if (rawSources.isEmpty()) return emptyList()
+        val memoriesById = if (rawSources.any { it.sourceType == "MEMORY" }) {
+            database.memoryDao().getAllOnce().associateBy { it.id }
+        } else {
+            emptyMap()
+        }
+        val journalsByDate = if (rawSources.any { it.sourceType == "JOURNAL" }) {
+            database.journalDao().getAllOnce().associateBy { it.date }
+        } else {
+            emptyMap()
+        }
+        return rawSources.mapNotNull { src ->
+            val resolvedContent = when (src.sourceType) {
+                "DOCUMENT" -> {
+                    val doc = database.documentDao().findById(src.refId)
+                    if (doc != null) {
+                        val fullText = documentStorageManager?.readFullTextContent(doc) ?: doc.extractedText
+                        buildString {
+                            if (doc.notes.isNotBlank()) {
+                                appendLine("Notes: ${doc.notes}")
+                            }
+                            if (fullText.isNotBlank()) {
+                                append(fullText)
+                            }
+                        }.trim().ifEmpty { src.content }
+                    } else {
+                        src.content
+                    }
+                }
+                "MEMORY" -> {
+                    val mem = memoriesById[src.refId]
+                    if (mem != null) {
+                        val tagsPart = if (mem.tags.isNotBlank()) "[Tags: ${mem.tags}]\n" else ""
+                        "$tagsPart${mem.body}".trim()
+                    } else {
+                        src.content
+                    }
+                }
+                "JOURNAL" -> journalsByDate[src.refId]?.body ?: src.content
+                else -> src.content
+            }.trim()
+            if (resolvedContent.isEmpty()) return@mapNotNull null
+            NotebookSourceInput(
+                id = src.id,
+                title = src.title,
+                sourceType = src.sourceType,
+                content = resolvedContent,
+            )
+        }
+    }
+
+    suspend fun askGeminiNotebookStream(
+        notebookId: String,
+        question: String,
+        saveNoteOnSuccess: Boolean = true,
+    ): Flow<NotebookStreamEvent> {
+        val notebook = database.notebookDao().findNotebookById(notebookId)
+            ?: return kotlinx.coroutines.flow.flowOf(NotebookStreamEvent.Error("Notebook not found."))
+        val sourceInputs = resolveNotebookSourceInputs(notebookId)
+        val noteInputs = database.notebookDao().getNotesForNotebookOnce(notebookId)
+            .map { "${it.title}: ${it.content}" }
+        return geminiNotebookGateway.askNotebookStream(
+            notebookTitle = notebook.title,
+            notebookDescription = notebook.description,
+            sources = sourceInputs,
+            question = question,
+            existingNotes = noteInputs,
+        ).onEach { event ->
+            when (event) {
+                is NotebookStreamEvent.Success -> {
+                    recordDiagnostic(DiagnosticAction.GEMINI_NOTEBOOK_AI, ok = true)
+                    if (saveNoteOnSuccess) {
+                        saveNotebookNote(
+                            notebookId = notebookId,
+                            kind = "QA",
+                            prompt = question,
+                            title = question.trim().take(72),
+                            content = event.text,
+                        )
+                    }
+                }
+                is NotebookStreamEvent.Error -> {
+                    recordDiagnostic(DiagnosticAction.GEMINI_NOTEBOOK_AI, ok = false)
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    suspend fun generateNotebookStudioNote(
+        notebookId: String,
+        mode: NotebookStudioMode,
+    ): Result<NotebookNoteEntity> {
+        val notebook = database.notebookDao().findNotebookById(notebookId)
+            ?: return Result.failure(IllegalArgumentException("Notebook not found."))
+        val sourceInputs = resolveNotebookSourceInputs(notebookId)
+        val result = geminiNotebookGateway.generateStudioGuide(
+            notebookTitle = notebook.title,
+            notebookDescription = notebook.description,
+            sources = sourceInputs,
+            mode = mode,
+        )
+        recordDiagnostic(DiagnosticAction.GEMINI_NOTEBOOK_AI, ok = result.isSuccess)
+        return result.mapCatching { studio ->
+            saveNotebookNote(
+                notebookId = notebookId,
+                kind = mode.noteKind,
+                prompt = mode.label,
+                title = studio.title,
+                content = studio.formattedMarkdown,
+            )
+        }
     }
 
     suspend fun decodeDocumentImageForChat(document: DocumentEntity): Result<CameraSnapshotResult> {
@@ -796,7 +1110,7 @@ class CompanionRepository(
             }
         }
 
-        override suspend fun documentRead(idOrName: String): String {
+        override suspend fun documentRead(idOrName: String, offset: Int, maxChars: Int): String {
             val needle = idOrName.trim().lowercase()
             val match = database.documentDao().getContextSummariesOnce().firstOrNull {
                 it.id.equals(needle, ignoreCase = true) ||
@@ -806,15 +1120,25 @@ class CompanionRepository(
             } ?: return "No uploaded document found matching '$idOrName'."
             val full = database.documentDao().findById(match.id)
             val sizeLabel = DocumentStorageManager.formatByteSize(match.byteSize)
+            val fullText = if (full != null) {
+                documentStorageManager?.readFullTextContent(full) ?: full.extractedText
+            } else {
+                ""
+            }
             return buildString {
                 appendLine("Document: ${match.fileName}")
                 appendLine("Category: ${match.category} | MIME: ${match.mimeType} | Size: $sizeLabel")
                 if (match.tags.isNotBlank()) appendLine("Tags: ${match.tags}")
                 if (match.notes.isNotBlank()) appendLine("Notes: ${match.notes}")
-                val extracted = full?.extractedText.orEmpty()
-                if (extracted.isNotBlank()) {
+                if (fullText.isNotBlank()) {
                     appendLine()
-                    appendLine(extracted.take(6000))
+                    appendLine(
+                        DocumentStorageManager.sliceDocumentText(
+                            fullText = fullText,
+                            offset = offset,
+                            maxChars = maxChars,
+                        )
+                    )
                 }
             }.trim()
         }
@@ -922,6 +1246,108 @@ class CompanionRepository(
             apiKey = apiKey,
             containerTag = containerTag,
         )
+
+        override suspend fun notebookList(query: String, limit: Int): String {
+            val all = database.notebookDao().getAllNotebooksOnce()
+            if (all.isEmpty()) return "No Gemini Notebooks created yet."
+            val q = query.trim().lowercase()
+            val matches = if (q.isEmpty()) {
+                all.take(limit)
+            } else {
+                all.filter {
+                    it.title.lowercase().contains(q) || it.description.lowercase().contains(q)
+                }.take(limit)
+            }
+            if (matches.isEmpty()) return "No Gemini Notebooks matched '$query'."
+            val dao = database.notebookDao()
+            return matches.map { nb ->
+                val sourceCount = dao.getSourcesForNotebookOnce(nb.id).size
+                val noteCount = dao.getNotesForNotebookOnce(nb.id).size
+                val pin = if (nb.pinned) "[PINNED] " else ""
+                val desc = if (nb.description.isNotBlank()) " — ${nb.description.take(100)}" else ""
+                "- $pin${nb.title} (id=${nb.id.take(8)}, $sourceCount sources, $noteCount notes)$desc"
+            }.joinToString("\n")
+        }
+
+        override suspend fun notebookRead(idOrTitle: String): String {
+            val needle = idOrTitle.trim().lowercase()
+            val match = database.notebookDao().getAllNotebooksOnce().firstOrNull {
+                it.id.equals(needle, ignoreCase = true) ||
+                    it.id.lowercase().startsWith(needle) ||
+                    it.title.equals(needle, ignoreCase = true) ||
+                    it.title.lowercase().contains(needle)
+            } ?: return "No Gemini Notebook found matching '$idOrTitle'."
+            val sources = resolveNotebookSourceInputs(match.id)
+            val notes = database.notebookDao().getNotesForNotebookOnce(match.id)
+            return buildString {
+                appendLine("Notebook: ${match.title} (id=${match.id.take(8)})")
+                if (match.description.isNotBlank()) appendLine("Description: ${match.description}")
+                appendLine("Sources (${sources.size}):")
+                if (sources.isEmpty()) {
+                    appendLine("- (none)")
+                } else {
+                    sources.forEach { src ->
+                        appendLine("- [${src.sourceType}] ${src.title}: ${src.content.take(1_200)}")
+                    }
+                }
+                appendLine()
+                appendLine("Saved Notes (${notes.size}):")
+                if (notes.isEmpty()) {
+                    appendLine("- (none)")
+                } else {
+                    notes.take(8).forEach { note ->
+                        appendLine("- [${note.kind}] ${note.title}: ${note.content.take(1_500)}")
+                    }
+                }
+            }.trim()
+        }
+
+        override suspend fun notebookAsk(idOrTitle: String, question: String, saveNote: Boolean): Result<String> {
+            val needle = idOrTitle.trim().lowercase()
+            val match = database.notebookDao().getAllNotebooksOnce().firstOrNull {
+                it.id.equals(needle, ignoreCase = true) ||
+                    it.id.lowercase().startsWith(needle) ||
+                    it.title.equals(needle, ignoreCase = true) ||
+                    it.title.lowercase().contains(needle)
+            } ?: return Result.failure(IllegalArgumentException("No Gemini Notebook found matching '$idOrTitle'."))
+            val sources = resolveNotebookSourceInputs(match.id)
+            val notes = database.notebookDao().getNotesForNotebookOnce(match.id).map { "${it.title}: ${it.content}" }
+            val result = geminiNotebookGateway.askNotebookOnce(
+                notebookTitle = match.title,
+                notebookDescription = match.description,
+                sources = sources,
+                question = question,
+                existingNotes = notes,
+            )
+            if (result.isSuccess && saveNote) {
+                saveNotebookNote(
+                    notebookId = match.id,
+                    kind = "QA",
+                    prompt = question,
+                    title = question.trim().take(72),
+                    content = result.getOrThrow(),
+                )
+            }
+            return result
+        }
+
+        override suspend fun notebookSaveNote(idOrTitle: String, title: String, content: String): String {
+            val needle = idOrTitle.trim().lowercase()
+            val match = database.notebookDao().getAllNotebooksOnce().firstOrNull {
+                it.id.equals(needle, ignoreCase = true) ||
+                    it.id.lowercase().startsWith(needle) ||
+                    it.title.equals(needle, ignoreCase = true) ||
+                    it.title.lowercase().contains(needle)
+            } ?: return "No Gemini Notebook found matching '$idOrTitle'."
+            val saved = saveNotebookNote(
+                notebookId = match.id,
+                kind = "NOTE",
+                prompt = "",
+                title = title,
+                content = content,
+            )
+            return "Saved note '${saved.title}' to notebook '${match.title}'."
+        }
     }
 
     private suspend fun buildLocalContextPrompt(

@@ -77,6 +77,10 @@ fun ToolsSettingsCard(
     var supermemoryContainerTag by drafts.field("supermemoryContainerTag", settings.supermemoryContainerTag)
     var showSupermemoryKey by rememberSaveable { mutableStateOf(false) }
 
+    var geminiNotebookToolsEnabled by drafts.field(
+        "geminiNotebookToolsEnabled",
+        settings.geminiNotebookToolsEnabled,
+    )
 
     val githubRepoValidation = remember(githubDefaultRepo) {
         if (githubDefaultRepo.isBlank()) null else EndpointValidator.validateGitHubRepo(githubDefaultRepo)
@@ -108,6 +112,12 @@ fun ToolsSettingsCard(
             ) {
                 add("mcp_*")
             }
+            if (settings.geminiNotebookToolsEnabled) {
+                add("notebook_list")
+                add("notebook_read")
+                add("notebook_ask")
+                add("notebook_save_note")
+            }
         }
     }
     val hasUnsavedToolChanges = perplexityEnabled != settings.perplexityEnabled ||
@@ -123,7 +133,8 @@ fun ToolsSettingsCard(
         supermemoryEnabled != settings.supermemoryEnabled ||
         supermemoryApiKey.trim() != settings.supermemoryApiKey ||
         supermemoryContainerTag.trim().ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG } !=
-            settings.supermemoryContainerTag
+            settings.supermemoryContainerTag ||
+        geminiNotebookToolsEnabled != settings.geminiNotebookToolsEnabled
 
     val canSaveTools = (githubRepoValidation == null || githubRepoValidation is UrlValidationResult.Valid) &&
         (mcpUrlValidation == null || mcpUrlValidation is UrlValidationResult.Valid) &&
@@ -618,6 +629,35 @@ fun ToolsSettingsCard(
                 }
             }
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 5. Gemini Notebook Tools (OFF by default, powered by Firebase AI Logic)
+            ToolToggleRow(
+                title = stringResource(R.string.tool_gemini_notebook_title),
+                subtitle = stringResource(R.string.tool_gemini_notebook_desc),
+                checked = geminiNotebookToolsEnabled,
+                switchTag = "tool_gemini_notebook_switch",
+                onCheckedChange = { enabled ->
+                    geminiNotebookToolsEnabled = enabled
+                    onSaveSettings(
+                        settings.copy(geminiNotebookToolsEnabled = enabled)
+                    )
+                },
+            )
+            Text(
+                text = when {
+                    settings.geminiNotebookToolsEnabled ->
+                        "Live in chat: notebook_list, notebook_read, notebook_ask, notebook_save_note active via Gemini."
+                    geminiNotebookToolsEnabled && !settings.geminiNotebookToolsEnabled ->
+                        "Unsaved toggle — tap Save Tool Settings below."
+                    else ->
+                        "Inactive in chat (Notebooks still work directly in the Vault → Notebooks tab)."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (settings.geminiNotebookToolsEnabled) EmeraldOk else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("tool_gemini_notebook_live_status"),
+            )
+
             Button(
                 onClick = {
                     onSaveSettings(
@@ -636,6 +676,7 @@ fun ToolsSettingsCard(
                             supermemoryApiKey = supermemoryApiKey.trim(),
                             supermemoryContainerTag = supermemoryContainerTag.trim()
                                 .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG },
+                            geminiNotebookToolsEnabled = geminiNotebookToolsEnabled,
                         )
                     )
                 },

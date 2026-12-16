@@ -1,5 +1,6 @@
 package com.example.tools
 
+import com.example.data.DocumentStorageManager
 import com.example.data.network.ChatCompletionGateway
 import com.example.data.network.ModelFallbackRouter
 import com.example.data.network.OpenAiChatMessage
@@ -28,7 +29,11 @@ interface ToolExecutionEnvironment {
     suspend fun memorySearch(query: String, limit: Int): String
     suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String
     suspend fun documentList(query: String, limit: Int): String = "No uploaded documents stored yet."
-    suspend fun documentRead(idOrName: String): String = "Document not found."
+    suspend fun documentRead(
+        idOrName: String,
+        offset: Int = 0,
+        maxChars: Int = DocumentStorageManager.DEFAULT_DOCUMENT_READ_CHARS,
+    ): String = "Document not found."
     suspend fun journalRead(date: String?, limit: Int): String
     suspend fun journalWrite(date: String, title: String, body: String): String
 
@@ -65,6 +70,11 @@ interface ToolExecutionEnvironment {
         apiKey: String,
         containerTag: String,
     ): Result<String>
+    suspend fun notebookList(query: String, limit: Int): String = "No Gemini Notebooks stored yet."
+    suspend fun notebookRead(idOrTitle: String): String = "Notebook not found."
+    suspend fun notebookAsk(idOrTitle: String, question: String, saveNote: Boolean): Result<String> =
+        Result.failure(IllegalStateException("Gemini Notebook AI is unavailable."))
+    suspend fun notebookSaveNote(idOrTitle: String, title: String, content: String): String = "Notebook not found."
 }
 
 /**
@@ -143,9 +153,11 @@ class ToolCallingOrchestrator(
             )
             definitions += functionTool(
                 name = TOOL_DOCUMENT_READ,
-                description = "Read extracted text, notes, and metadata for a specific uploaded document by ID or filename.",
+                description = "Read text, notes, and metadata for a specific uploaded document by ID or filename. Supports optional offset and max_chars to read large documents in full.",
                 properties = mapOf(
                     "id_or_name" to prop("string", "Document ID (or prefix) or filename."),
+                    "offset" to prop("integer", "Optional starting character offset for continuing a large document (default 0)."),
+                    "max_chars" to prop("integer", "Optional maximum characters to return in this chunk (default ${DocumentStorageManager.DEFAULT_DOCUMENT_READ_CHARS}, max ${DocumentStorageManager.MAX_DOCUMENT_READ_CHARS})."),
                 ),
                 required = listOf("id_or_name"),
             )
@@ -266,6 +278,46 @@ class ToolCallingOrchestrator(
                     "container_tag" to prop("string", "Optional container tag / namespace (defaults to '$tagHint')."),
                 ),
                 required = listOf("content"),
+            )
+        }
+
+        if (settings.geminiNotebookToolsEnabled) {
+            definitions += functionTool(
+                name = TOOL_NOTEBOOK_LIST,
+                description = "List your Gemini Notebooks with their source and saved note counts.",
+                properties = mapOf(
+                    "query" to prop("string", "Optional keyword to filter notebooks by title or description."),
+                    "limit" to prop("integer", "Maximum number of notebooks to list (1-20, default 10)."),
+                ),
+                required = emptyList(),
+            )
+            definitions += functionTool(
+                name = TOOL_NOTEBOOK_READ,
+                description = "Read a Gemini Notebook's bound sources and saved studio notes by ID or title.",
+                properties = mapOf(
+                    "id_or_title" to prop("string", "Notebook ID (or prefix) or title."),
+                ),
+                required = listOf("id_or_title"),
+            )
+            definitions += functionTool(
+                name = TOOL_NOTEBOOK_ASK,
+                description = "Ask Gemini AI Logic a question grounded strictly in a Gemini Notebook's sources and return a cited answer.",
+                properties = mapOf(
+                    "id_or_title" to prop("string", "Notebook ID (or prefix) or title."),
+                    "question" to prop("string", "Question to answer from the notebook's bound sources."),
+                    "save_note" to prop("boolean", "Whether to save the Q&A result as a note in the notebook (default true)."),
+                ),
+                required = listOf("id_or_title", "question"),
+            )
+            definitions += functionTool(
+                name = TOOL_NOTEBOOK_SAVE_NOTE,
+                description = "Save a new note into a Gemini Notebook.",
+                properties = mapOf(
+                    "id_or_title" to prop("string", "Notebook ID (or prefix) or title."),
+                    "title" to prop("string", "Short title for the note."),
+                    "content" to prop("string", "Note content to store in the notebook."),
+                ),
+                required = listOf("id_or_title", "content"),
             )
         }
 
@@ -490,7 +542,16 @@ class ToolCallingOrchestrator(
                         env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
                         "Error: document_read requires 'id_or_name'."
                     } else {
-                        val result = env.documentRead(idOrName = key)
+                        val offset = args.intArg("offset", defaultValue = 0).coerceAtLeast(0)
+                        val maxChars = args.intArg(
+                            "max_chars",
+                            defaultValue = DocumentStorageManager.DEFAULT_DOCUMENT_READ_CHARS,
+                        ).coerceIn(1_000, DocumentStorageManager.MAX_DOCUMENT_READ_CHARS)
+                        val result = env.documentRead(
+                            idOrName = key,
+                            offset = offset,
+                            maxChars = maxChars,
+                        )
                         env.recordDiagnostic(DiagnosticAction.DOCUMENT_READ, ok = true)
                         env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
                         result
@@ -677,6 +738,78 @@ class ToolCallingOrchestrator(
                 res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Supermemory save failed."}" })
             }
 
+            TOOL_NOTEBOOK_LIST -> {
+                if (!settings.geminiNotebookToolsEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val query = args.stringArg("query").orEmpty()
+                val limit = args.intArg("limit", defaultValue = 10).coerceIn(1, 20)
+                val result = env.notebookList(query = query, limit = limit)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                result
+            }
+
+            TOOL_NOTEBOOK_READ -> {
+                if (!settings.geminiNotebookToolsEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val idOrTitle = args.stringArg("id_or_title").orEmpty().trim()
+                if (idOrTitle.isEmpty()) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return "Error: notebook_read requires 'id_or_title'."
+                }
+                val result = env.notebookRead(idOrTitle)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                result
+            }
+
+            TOOL_NOTEBOOK_ASK -> {
+                if (!settings.geminiNotebookToolsEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.GEMINI_NOTEBOOK_AI, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val idOrTitle = args.stringArg("id_or_title").orEmpty().trim()
+                val question = args.stringArg("question").orEmpty().trim()
+                val saveNote = args.boolArg("save_note", defaultValue = true)
+                if (idOrTitle.isEmpty() || question.isEmpty()) {
+                    env.recordDiagnostic(DiagnosticAction.GEMINI_NOTEBOOK_AI, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return "Error: notebook_ask requires 'id_or_title' and 'question'."
+                }
+                val res = env.notebookAsk(idOrTitle = idOrTitle, question = question, saveNote = saveNote)
+                env.recordDiagnostic(DiagnosticAction.GEMINI_NOTEBOOK_AI, ok = res.isSuccess)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Gemini Notebook query failed."}" })
+            }
+
+            TOOL_NOTEBOOK_SAVE_NOTE -> {
+                if (!settings.geminiNotebookToolsEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val idOrTitle = args.stringArg("id_or_title").orEmpty().trim()
+                val noteTitle = args.stringArg("title").orEmpty().trim()
+                val content = args.stringArg("content").orEmpty().trim()
+                if (idOrTitle.isEmpty() || content.isEmpty()) {
+                    env.recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return "Error: notebook_save_note requires 'id_or_title' and 'content'."
+                }
+                val result = env.notebookSaveNote(
+                    idOrTitle = idOrTitle,
+                    title = noteTitle.ifEmpty { content.take(48) },
+                    content = content,
+                )
+                val ok = !result.startsWith("No Gemini Notebook", ignoreCase = true)
+                env.recordDiagnostic(DiagnosticAction.NOTEBOOK_SAVE, ok = ok)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = ok)
+                result
+            }
+
             else -> {
                 val remoteMcpName = mcpWireToRemoteName[name]
                 if (remoteMcpName != null && settings.mcpEnabled &&
@@ -818,5 +951,9 @@ class ToolCallingOrchestrator(
         const val TOOL_GITHUB_GET_FILE = "github_get_file"
         const val TOOL_SUPERMEMORY_SEARCH = "supermemory_search"
         const val TOOL_SUPERMEMORY_ADD = "supermemory_add"
+        const val TOOL_NOTEBOOK_LIST = "notebook_list"
+        const val TOOL_NOTEBOOK_READ = "notebook_read"
+        const val TOOL_NOTEBOOK_ASK = "notebook_ask"
+        const val TOOL_NOTEBOOK_SAVE_NOTE = "notebook_save_note"
     }
 }

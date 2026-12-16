@@ -5,8 +5,11 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
+import com.example.ai.NotebookStreamEvent
+import com.example.ai.NotebookStudioMode
 import com.example.data.RestorePreview
 import com.example.data.attempt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.flatMapLatest
 import com.example.data.CompanionRepository
 import com.example.data.DocumentStorageManager
@@ -19,6 +22,9 @@ import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
+import com.example.data.local.NotebookEntity
+import com.example.data.local.NotebookNoteEntity
+import com.example.data.local.NotebookSourceEntity
 import com.example.data.network.PiperVoiceOption
 import com.example.avatar.AvatarReactionAnalyzer
 import com.example.avatar.AvatarReactionEvent
@@ -67,6 +73,21 @@ data class VaultCounts(
     val pinnedMemories: Int = 0,
     val totalJournals: Int = 0,
     val totalDocuments: Int = 0,
+    val totalNotebooks: Int = 0,
+)
+
+sealed interface NotebookStreamUiState {
+    data object Idle : NotebookStreamUiState
+    data object Loading : NotebookStreamUiState
+    data class Streaming(val text: String) : NotebookStreamUiState
+    data class Completed(val text: String) : NotebookStreamUiState
+    data class Error(val message: String) : NotebookStreamUiState
+}
+
+data class NotebookWorkspaceUiState(
+    val selectedNotebookId: String? = null,
+    val streamState: NotebookStreamUiState = NotebookStreamUiState.Idle,
+    val generatingStudioMode: NotebookStudioMode? = null,
 )
 
 data class BannerNotice(
@@ -128,6 +149,15 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     val documents: StateFlow<List<DocumentEntity>> = repository.documents
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val notebooks: StateFlow<List<NotebookEntity>> = repository.notebooks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val notebookSources: StateFlow<List<NotebookSourceEntity>> = repository.notebookSources
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val notebookNotes: StateFlow<List<NotebookNoteEntity>> = repository.notebookNotes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val diagnosticLogs: StateFlow<List<DiagnosticLogEntity>> = repository.diagnosticLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -136,14 +166,20 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         repository.pinnedMemoryCount,
         repository.totalJournalCount,
         repository.totalDocumentCount,
-    ) { totalM, pinnedM, totalJ, totalD ->
+        repository.totalNotebookCount,
+    ) { totalM, pinnedM, totalJ, totalD, totalN ->
         VaultCounts(
             totalMemories = totalM,
             pinnedMemories = pinnedM,
             totalJournals = totalJ,
             totalDocuments = totalD,
+            totalNotebooks = totalN,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultCounts())
+
+    private val _notebookUiState = MutableStateFlow(NotebookWorkspaceUiState())
+    val notebookUiState: StateFlow<NotebookWorkspaceUiState> = _notebookUiState.asStateFlow()
+    private var notebookAskJob: Job? = null
 
     private val _isSendingChat = MutableStateFlow(false)
     val isSendingChat: StateFlow<Boolean> = _isSendingChat.asStateFlow()
@@ -424,6 +460,252 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 message = "Removed ${document.fileName} from local storage.",
             )
         }
+    }
+
+    fun selectNotebook(notebookId: String?) {
+        if (_notebookUiState.value.selectedNotebookId != notebookId) {
+            notebookAskJob?.cancel()
+            notebookAskJob = null
+            _notebookUiState.value = _notebookUiState.value.copy(
+                selectedNotebookId = notebookId,
+                streamState = NotebookStreamUiState.Idle,
+            )
+        }
+    }
+
+    fun saveNotebook(
+        existing: NotebookEntity?,
+        title: String,
+        description: String,
+        pinned: Boolean,
+        openAfterSave: Boolean = true,
+    ) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            val saved = repository.saveNotebook(
+                existing = existing,
+                title = title,
+                description = description,
+                pinned = pinned,
+            )
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+            if (openAfterSave) {
+                _notebookUiState.value = _notebookUiState.value.copy(
+                    selectedNotebookId = saved.id,
+                    streamState = NotebookStreamUiState.Idle,
+                )
+            }
+            showNotice("Notebook Saved", "${saved.title} is ready in Vault.")
+        }
+    }
+
+    fun toggleNotebookPin(notebook: NotebookEntity) {
+        viewModelScope.launch {
+            repository.toggleNotebookPin(notebook)
+            triggerAvatarReaction(
+                AvatarReactionType.NOD_ACKNOWLEDGE,
+                if (notebook.pinned) "Unpinned" else "Pinned",
+            )
+        }
+    }
+
+    fun deleteNotebook(notebookId: String) {
+        viewModelScope.launch {
+            if (_notebookUiState.value.selectedNotebookId == notebookId) {
+                notebookAskJob?.cancel()
+                notebookAskJob = null
+                _notebookUiState.value = _notebookUiState.value.copy(
+                    selectedNotebookId = null,
+                    streamState = NotebookStreamUiState.Idle,
+                )
+            }
+            repository.deleteNotebook(notebookId)
+            showNotice("Notebook Deleted", "Notebook and its local notes were removed.")
+        }
+    }
+
+    fun addDocumentSourceToNotebook(notebookId: String, document: DocumentEntity) {
+        viewModelScope.launch {
+            repository.addDocumentSourceToNotebook(notebookId, document)
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+            showNotice("Source Added", "${document.fileName} added to notebook.")
+        }
+    }
+
+    fun addMemorySourceToNotebook(notebookId: String, memory: MemoryEntity) {
+        viewModelScope.launch {
+            repository.addMemorySourceToNotebook(notebookId, memory)
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+            showNotice("Source Added", "${memory.title} added to notebook.")
+        }
+    }
+
+    fun addJournalSourceToNotebook(notebookId: String, journal: JournalEntryEntity) {
+        viewModelScope.launch {
+            repository.addJournalSourceToNotebook(notebookId, journal)
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+            showNotice("Source Added", "Journal ${journal.date} added to notebook.")
+        }
+    }
+
+    fun addNoteSourceToNotebook(notebookId: String, title: String, content: String) {
+        if (title.isBlank() && content.isBlank()) return
+        viewModelScope.launch {
+            val saved = repository.addNoteSourceToNotebook(notebookId, title, content)
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+            showNotice("Source Added", "${saved.title} added to notebook.")
+        }
+    }
+
+    fun removeNotebookSource(sourceId: String) {
+        viewModelScope.launch {
+            repository.removeNotebookSource(sourceId)
+        }
+    }
+
+    fun askGeminiNotebook(notebookId: String, question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) {
+            _notebookUiState.value = _notebookUiState.value.copy(
+                streamState = NotebookStreamUiState.Error("Enter a question for Gemini to answer from this notebook."),
+            )
+            return
+        }
+        notebookAskJob?.cancel()
+        notebookAskJob = viewModelScope.launch {
+            _notebookUiState.value = _notebookUiState.value.copy(
+                streamState = NotebookStreamUiState.Loading,
+            )
+            brain.tryPerceive(
+                RawStimulus(
+                    type = StimulusType.COGNITIVE,
+                    magnitude = 0.58,
+                    source = "gemini_notebook_ask",
+                )
+            )
+            try {
+                repository.askGeminiNotebookStream(
+                    notebookId = notebookId,
+                    question = trimmed,
+                    saveNoteOnSuccess = true,
+                ).collect { event ->
+                    when (event) {
+                        NotebookStreamEvent.Loading -> {
+                            _notebookUiState.value = _notebookUiState.value.copy(
+                                streamState = NotebookStreamUiState.Loading,
+                            )
+                        }
+                        is NotebookStreamEvent.Streaming -> {
+                            _notebookUiState.value = _notebookUiState.value.copy(
+                                streamState = NotebookStreamUiState.Streaming(event.text),
+                            )
+                        }
+                        is NotebookStreamEvent.Success -> {
+                            _notebookUiState.value = _notebookUiState.value.copy(
+                                streamState = NotebookStreamUiState.Completed(event.text),
+                            )
+                            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.CHAT_REPLY)
+                        }
+                        is NotebookStreamEvent.Error -> {
+                            _notebookUiState.value = _notebookUiState.value.copy(
+                                streamState = NotebookStreamUiState.Error(event.message),
+                            )
+                            triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.CHAT_REPLY)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notebookUiState.value = _notebookUiState.value.copy(
+                    streamState = NotebookStreamUiState.Error(e.localizedMessage ?: "Gemini Notebook query failed."),
+                )
+                triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.CHAT_REPLY)
+            }
+        }
+    }
+
+    fun clearNotebookStreamState() {
+        notebookAskJob?.cancel()
+        notebookAskJob = null
+        _notebookUiState.value = _notebookUiState.value.copy(
+            streamState = NotebookStreamUiState.Idle,
+        )
+    }
+
+    fun generateNotebookStudio(notebookId: String, mode: NotebookStudioMode) {
+        if (_notebookUiState.value.generatingStudioMode != null) return
+        viewModelScope.launch {
+            _notebookUiState.value = _notebookUiState.value.copy(generatingStudioMode = mode)
+            brain.tryPerceive(
+                RawStimulus(
+                    type = StimulusType.COGNITIVE,
+                    magnitude = 0.65,
+                    source = "gemini_notebook_studio_${mode.wireName}",
+                )
+            )
+            val result = attempt {
+                repository.generateNotebookStudioNote(notebookId, mode).getOrThrow()
+            }
+            _notebookUiState.value = _notebookUiState.value.copy(generatingStudioMode = null)
+            result.fold(
+                onSuccess = { note ->
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+                    showNotice("${mode.label} Ready", "Saved \"${note.title}\" to notebook notes.")
+                },
+                onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.CHAT_REPLY)
+                    showNotice(
+                        title = "${mode.label} Failed",
+                        message = err.localizedMessage ?: "Could not generate ${mode.label}.",
+                        isError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    fun saveManualNotebookNote(notebookId: String, title: String, content: String) {
+        if (title.isBlank() && content.isBlank()) return
+        viewModelScope.launch {
+            val saved = repository.saveNotebookNote(
+                notebookId = notebookId,
+                kind = "NOTE",
+                prompt = "",
+                title = title,
+                content = content,
+            )
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+            showNotice("Note Saved", "Saved \"${saved.title}\" inside notebook.")
+        }
+    }
+
+    fun deleteNotebookNote(noteId: String) {
+        viewModelScope.launch {
+            repository.deleteNotebookNote(noteId)
+        }
+    }
+
+    fun saveNotebookNoteToMemory(note: NotebookNoteEntity) {
+        viewModelScope.launch {
+            repository.saveMemory(
+                existingId = null,
+                title = note.title,
+                body = note.content,
+                tags = "notebook, ${note.kind.lowercase()}",
+                pinned = false,
+                existingCreatedAt = null,
+            )
+            triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+            showNotice("Saved to Vault", "\"${note.title}\" added to Memories.")
+        }
+    }
+
+    fun sendNotebookTextToChat(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        onChatDraftChanged(clean)
+        selectTab(CompanionTab.CHAT)
     }
 
     fun attachMediaUriToChat(uri: Uri) {

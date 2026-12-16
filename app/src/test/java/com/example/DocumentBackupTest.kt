@@ -179,4 +179,26 @@ class DocumentBackupTest {
         }
         assertEquals("Hello & welcome\nSecond line", DocumentStorageManager.extractDocxText(zipOut.toByteArray()))
     }
+
+    @Test
+    fun largeDocumentsExceedingTenKbAreNotTruncatedAndSupportPagination() {
+        val sixtyKb = "A".repeat(60_000)
+        assertEquals(sixtyKb, DocumentStorageManager.formatChatAttachmentText(sixtyKb))
+        assertEquals(sixtyKb, DocumentStorageManager.sliceDocumentText(sixtyKb))
+
+        val largeDoc = buildString {
+            repeat(25_000) { append("0123456789") } // 250,000 chars
+        }
+        val firstChunk = DocumentStorageManager.sliceDocumentText(largeDoc, offset = 0)
+        assertTrue(firstChunk.startsWith("0123456789"))
+        assertTrue(firstChunk.contains("offset=120000"))
+
+        val secondChunk = DocumentStorageManager.sliceDocumentText(largeDoc, offset = 120_000)
+        assertTrue(secondChunk.contains("offset=240000"))
+
+        val finalChunk = DocumentStorageManager.sliceDocumentText(largeDoc, offset = 240_000)
+        assertTrue(finalChunk.contains("End of document"))
+        assertTrue(finalChunk.startsWith("0123456789"))
+    }
 }
+

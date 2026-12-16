@@ -71,3 +71,43 @@ data class DiagnosticLogEntity(
     val action: String,
     val ok: Boolean,
 )
+
+@Entity(tableName = "notebooks")
+data class NotebookEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val description: String = "",
+    val pinned: Boolean = false,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Entity(
+    tableName = "notebook_sources",
+    indices = [androidx.room.Index(value = ["notebookId"])],
+)
+data class NotebookSourceEntity(
+    @PrimaryKey val id: String,
+    val notebookId: String,
+    val sourceType: String, // "DOCUMENT", "MEMORY", "JOURNAL", "NOTE"
+    val refId: String = "",
+    val title: String,
+    val content: String = "",
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Entity(
+    tableName = "notebook_notes",
+    indices = [androidx.room.Index(value = ["notebookId"])],
+)
+data class NotebookNoteEntity(
+    @PrimaryKey val id: String,
+    val notebookId: String,
+    val kind: String, // "QA", "BRIEFING", "STUDY_GUIDE", "ACTION_PLAN", "NOTE"
+    val prompt: String = "",
+    val title: String,
+    val content: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)

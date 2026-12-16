@@ -49,6 +49,13 @@ class ToolCallingOrchestratorTest {
             return "Result for $query"
         }
 
+        val documentReadCalls = mutableListOf<Triple<String, Int, Int>>()
+
+        override suspend fun documentRead(idOrName: String, offset: Int, maxChars: Int): String {
+            documentReadCalls += Triple(idOrName, offset, maxChars)
+            return "Doc $idOrName [$offset..+${maxChars}]"
+        }
+
         override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String {
             memorySaveCalls++
             return "Saved '$title'"
@@ -668,5 +675,117 @@ class ToolCallingOrchestratorTest {
         assertFalse(smAddDesc.contains("when explicitly requested", ignoreCase = true))
         assertTrue(capturedSystem.contains("one unified personal memory"))
     }
-}
 
+    @Test
+    fun documentReadForwardsOffsetAndMaxChars() = runTest {
+        val env = RecordingEnv()
+        val orchestrator = ToolCallingOrchestrator(LlmClient(), env)
+        val settings = AppSettings(includeMemoryContext = true)
+
+        val defaultOut = orchestrator.executeToolCall(
+            OpenAiToolCall(
+                "d1",
+                function = OpenAiToolCallFunction(
+                    ToolCallingOrchestrator.TOOL_DOCUMENT_READ,
+                    """{"id_or_name":"notes.md"}""",
+                ),
+            ),
+            settings,
+            emptyMap(),
+        )
+        assertTrue(defaultOut.contains("notes.md"))
+        assertEquals(
+            Triple("notes.md", 0, com.example.data.DocumentStorageManager.DEFAULT_DOCUMENT_READ_CHARS),
+            env.documentReadCalls[0],
+        )
+
+        orchestrator.executeToolCall(
+            OpenAiToolCall(
+                "d2",
+                function = OpenAiToolCallFunction(
+                    ToolCallingOrchestrator.TOOL_DOCUMENT_READ,
+                    """{"id_or_name":"notes.md","offset":120000,"max_chars":150000}""",
+                ),
+            ),
+            settings,
+            emptyMap(),
+        )
+        assertEquals(Triple("notes.md", 120_000, 150_000), env.documentReadCalls[1])
+    }
+
+    @Test
+    fun notebookToolsRespectSwitchGatingAndExecuteViaGateway() = runTest {
+        val env = object : ToolExecutionEnvironment by RecordingEnv() {
+            var asked = false
+            var savedNote = false
+            override suspend fun notebookList(query: String, limit: Int): String =
+                "- Focus Playbook (id=nb-1, 2 sources, 1 notes)"
+
+            override suspend fun notebookAsk(idOrTitle: String, question: String, saveNote: Boolean): Result<String> {
+                asked = true
+                return Result.success("Answer for $idOrTitle: $question (saved=$saveNote)")
+            }
+
+            override suspend fun notebookSaveNote(idOrTitle: String, title: String, content: String): String {
+                savedNote = true
+                return "Saved '$title' to $idOrTitle"
+            }
+        }
+        val orchestrator = ToolCallingOrchestrator(LlmClient(), env)
+
+        val disabledDefs = orchestrator.buildAvailableTools(AppSettings(geminiNotebookToolsEnabled = false))
+            .first
+            .map { it.function.name }
+        assertFalse(ToolCallingOrchestrator.TOOL_NOTEBOOK_LIST in disabledDefs)
+        assertFalse(ToolCallingOrchestrator.TOOL_NOTEBOOK_ASK in disabledDefs)
+
+        val disabledCall = orchestrator.executeToolCall(
+            OpenAiToolCall(
+                "nb1",
+                function = OpenAiToolCallFunction(
+                    ToolCallingOrchestrator.TOOL_NOTEBOOK_ASK,
+                    """{"id_or_title":"Focus Playbook","question":"Summarize"}""",
+                ),
+            ),
+            AppSettings(geminiNotebookToolsEnabled = false),
+            emptyMap(),
+        )
+        assertTrue(disabledCall.contains("disabled", ignoreCase = true))
+        assertFalse(env.asked)
+
+        val enabledSettings = AppSettings(geminiNotebookToolsEnabled = true)
+        val enabledDefs = orchestrator.buildAvailableTools(enabledSettings).first.map { it.function.name }
+        assertTrue(ToolCallingOrchestrator.TOOL_NOTEBOOK_LIST in enabledDefs)
+        assertTrue(ToolCallingOrchestrator.TOOL_NOTEBOOK_READ in enabledDefs)
+        assertTrue(ToolCallingOrchestrator.TOOL_NOTEBOOK_ASK in enabledDefs)
+        assertTrue(ToolCallingOrchestrator.TOOL_NOTEBOOK_SAVE_NOTE in enabledDefs)
+
+        val askOut = orchestrator.executeToolCall(
+            OpenAiToolCall(
+                "nb2",
+                function = OpenAiToolCallFunction(
+                    ToolCallingOrchestrator.TOOL_NOTEBOOK_ASK,
+                    """{"id_or_title":"Focus Playbook","question":"What matters?","save_note":true}""",
+                ),
+            ),
+            enabledSettings,
+            emptyMap(),
+        )
+        assertTrue(env.asked)
+        assertTrue(askOut.contains("Focus Playbook"))
+
+        val saveOut = orchestrator.executeToolCall(
+            OpenAiToolCall(
+                "nb3",
+                function = OpenAiToolCallFunction(
+                    ToolCallingOrchestrator.TOOL_NOTEBOOK_SAVE_NOTE,
+                    """{"id_or_title":"Focus Playbook","title":"Key Rule","content":"Stay consistent"}""",
+                ),
+            ),
+            enabledSettings,
+            emptyMap(),
+        )
+        assertTrue(env.savedNote)
+        assertTrue(saveOut.contains("Key Rule"))
+    }
+}

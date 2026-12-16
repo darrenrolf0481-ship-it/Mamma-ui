@@ -103,6 +103,8 @@
     <string name="tool_supermemory_desc">OFF by default. When enabled with your own key, recalls and saves memories in isolated namespace darren-sage via https://api.supermemory.ai/ns/darren-sage. Local Room vault is never auto-synced.</string>
     <string name="tool_supermemory_key_label">Supermemory API Key (Encrypted Keystore)</string>
     <string name="tool_supermemory_tag_label">Supermemory Container Tag / Namespace</string>
+    <string name="tool_gemini_notebook_title">Gemini Notebook Tools (Firebase AI)</string>
+    <string name="tool_gemini_notebook_desc">OFF by default. Injects notebook_list, notebook_read, notebook_ask, and notebook_save_note into Chat so the assistant can query your Gemini Notebooks.</string>
     <string name="tools_save_button">Save Tool Settings</string>
 
     <!-- Discord Bot Bridge (v5, OFF by default) -->

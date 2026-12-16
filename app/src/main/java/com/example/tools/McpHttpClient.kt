@@ -281,6 +281,6 @@ class McpHttpClient {
         private const val MCP_PROTOCOL_VERSION = "2024-11-05"
         private const val MAX_MCP_TOOLS = 24
         private const val MAX_DESC_CHARS = 240
-        private const val MAX_OUTPUT_CHARS = 12_000
+        private const val MAX_OUTPUT_CHARS = 100_000
     }
 }

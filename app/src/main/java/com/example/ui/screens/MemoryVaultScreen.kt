@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
@@ -71,11 +72,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aistudio.mamacompanion.kxtrmv.R
+import com.example.ai.NotebookStudioMode
 import com.example.data.DocumentStorageManager
 import com.example.data.backup.SafTransferSummary
 import com.example.data.local.DocumentEntity
+import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
+import com.example.data.local.NotebookEntity
+import com.example.data.local.NotebookNoteEntity
+import com.example.data.local.NotebookSourceEntity
+import com.example.ui.NotebookWorkspaceUiState
 import com.example.ui.VaultCounts
+import com.example.ui.components.GeminiNotebookPane
 import com.example.ui.components.MemoryGalaxyView
 import com.example.ui.components.StabilityAccentBar
 import java.time.Instant
@@ -103,8 +111,29 @@ fun MemoryVaultScreen(
     onUpdateDocumentMetadata: (DocumentEntity, String, String) -> Unit = { _, _, _ -> },
     onDeleteDocument: (DocumentEntity) -> Unit = {},
     onAttachDocumentToChat: (DocumentEntity) -> Unit = {},
+    notebooks: List<NotebookEntity> = emptyList(),
+    notebookSources: List<NotebookSourceEntity> = emptyList(),
+    notebookNotes: List<NotebookNoteEntity> = emptyList(),
+    journalEntries: List<JournalEntryEntity> = emptyList(),
+    notebookUiState: NotebookWorkspaceUiState = NotebookWorkspaceUiState(),
+    onSelectNotebook: (String?) -> Unit = {},
+    onSaveNotebook: (NotebookEntity?, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onToggleNotebookPin: (NotebookEntity) -> Unit = {},
+    onDeleteNotebook: (String) -> Unit = {},
+    onAddDocumentSourceToNotebook: (String, DocumentEntity) -> Unit = { _, _ -> },
+    onAddMemorySourceToNotebook: (String, MemoryEntity) -> Unit = { _, _ -> },
+    onAddJournalSourceToNotebook: (String, JournalEntryEntity) -> Unit = { _, _ -> },
+    onAddCustomSourceToNotebook: (String, String, String) -> Unit = { _, _, _ -> },
+    onRemoveNotebookSource: (String) -> Unit = {},
+    onAskGeminiNotebook: (String, String) -> Unit = { _, _ -> },
+    onClearNotebookStreamState: () -> Unit = {},
+    onGenerateNotebookStudio: (String, NotebookStudioMode) -> Unit = { _, _ -> },
+    onSaveManualNotebookNote: (String, String, String) -> Unit = { _, _, _ -> },
+    onDeleteNotebookNote: (String) -> Unit = {},
+    onSaveNotebookNoteToMemory: (NotebookNoteEntity) -> Unit = {},
+    onSendNotebookTextToChat: (String) -> Unit = {},
 ) {
-    var vaultMode by rememberSaveable { mutableStateOf("MEMORIES") } // "MEMORIES", "GALAXY", "GALAXY_3D", or "DOCUMENTS"
+    var vaultMode by rememberSaveable { mutableStateOf("MEMORIES") } // "MEMORIES", "GALAXY", "GALAXY_3D", "DOCUMENTS", or "NOTEBOOKS"
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var pinnedOnly by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -159,8 +188,11 @@ fun MemoryVaultScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header styled with Midnight Glass + stability accent bar (hidden in Galaxy / 3D modes for maximum viewport space)
-            if (vaultMode != "GALAXY" && vaultMode != "GALAXY_3D") {
+            // Header styled with Midnight Glass + stability accent bar (hidden in Galaxy / 3D modes and inside open Notebook detail for viewport space)
+            val hideHeader = vaultMode == "GALAXY" ||
+                vaultMode == "GALAXY_3D" ||
+                (vaultMode == "NOTEBOOKS" && notebookUiState.selectedNotebookId != null)
+            if (!hideHeader) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
@@ -197,7 +229,7 @@ fun MemoryVaultScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "${counts.totalMemories} memories (${counts.pinnedMemories} pinned) • ${counts.totalJournals} journal days • ${counts.totalDocuments} docs",
+                                    text = "${counts.totalMemories} memories (${counts.pinnedMemories} pinned) • ${counts.totalJournals} journal days • ${counts.totalDocuments} docs • ${counts.totalNotebooks} notebooks",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.85f),
                                 )
@@ -324,6 +356,19 @@ fun MemoryVaultScreen(
                     },
                     modifier = Modifier.testTag("vault_mode_documents_chip"),
                 )
+                FilterChip(
+                    selected = vaultMode == "NOTEBOOKS",
+                    onClick = { vaultMode = "NOTEBOOKS" },
+                    label = { Text("Notebooks (${notebooks.size})") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("vault_mode_notebooks_chip"),
+                )
             }
 
             if (vaultMode == "GALAXY" || vaultMode == "GALAXY_3D") {
@@ -338,6 +383,36 @@ fun MemoryVaultScreen(
                     on3DModeChange = { enabled ->
                         vaultMode = if (enabled) "GALAXY_3D" else "GALAXY"
                     },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+            } else if (vaultMode == "NOTEBOOKS") {
+                GeminiNotebookPane(
+                    notebooks = notebooks,
+                    allSources = notebookSources,
+                    allNotes = notebookNotes,
+                    documents = documents,
+                    memories = memories,
+                    journalEntries = journalEntries,
+                    uiState = notebookUiState,
+                    onSelectNotebook = onSelectNotebook,
+                    onSaveNotebook = onSaveNotebook,
+                    onTogglePin = onToggleNotebookPin,
+                    onDeleteNotebook = onDeleteNotebook,
+                    onAddDocumentSource = onAddDocumentSourceToNotebook,
+                    onAddMemorySource = onAddMemorySourceToNotebook,
+                    onAddJournalSource = onAddJournalSourceToNotebook,
+                    onAddCustomSource = onAddCustomSourceToNotebook,
+                    onRemoveSource = onRemoveNotebookSource,
+                    onAskGemini = onAskGeminiNotebook,
+                    onClearStreamState = onClearNotebookStreamState,
+                    onGenerateStudio = onGenerateNotebookStudio,
+                    onSaveManualNote = onSaveManualNotebookNote,
+                    onDeleteNote = onDeleteNotebookNote,
+                    onSaveNoteToMemory = onSaveNotebookNoteToMemory,
+                    onSendToChat = onSendNotebookTextToChat,
+                    onUploadDocument = onUploadDocument,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -552,7 +627,7 @@ fun MemoryVaultScreen(
             }
         }
 
-        if (vaultMode != "GALAXY" && vaultMode != "GALAXY_3D") {
+        if (vaultMode != "GALAXY" && vaultMode != "GALAXY_3D" && vaultMode != "NOTEBOOKS") {
             FloatingActionButton(
                 onClick = {
                     if (vaultMode == "DOCUMENTS") {

@@ -89,6 +89,7 @@ data class AppSettings(
     val supermemoryEnabled: Boolean = false,
     val supermemoryApiKey: String = "",
     val supermemoryContainerTag: String = DEFAULT_SUPERMEMORY_CONTAINER_TAG,
+    val geminiNotebookToolsEnabled: Boolean = false,
     val discordEnabled: Boolean = false,
     val discordBotToken: String = "",
     val discordOwnerUserId: String = "",
@@ -293,6 +294,7 @@ class EncryptedSettingsManager(
                 KEY_SUPERMEMORY_CONTAINER_TAG,
                 updated.supermemoryContainerTag.trim().ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG },
             )
+            putBoolean(KEY_GEMINI_NOTEBOOK_TOOLS_ENABLED, updated.geminiNotebookToolsEnabled)
             putBoolean(KEY_DISCORD_ENABLED, updated.discordEnabled)
             putString(KEY_DISCORD_BOT_TOKEN, updated.discordBotToken.trim())
             putString(KEY_DISCORD_OWNER_USER_ID, updated.discordOwnerUserId.trim())
@@ -396,6 +398,7 @@ class EncryptedSettingsManager(
             KEY_SUPERMEMORY_CONTAINER_TAG,
             AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG,
         ).ifBlank { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG },
+        geminiNotebookToolsEnabled = backend.getBoolean(KEY_GEMINI_NOTEBOOK_TOOLS_ENABLED, false),
         discordEnabled = backend.getBoolean(KEY_DISCORD_ENABLED, false),
         discordBotToken = backend.getString(KEY_DISCORD_BOT_TOKEN, ""),
         discordOwnerUserId = backend.getString(KEY_DISCORD_OWNER_USER_ID, ""),
@@ -470,6 +473,7 @@ class EncryptedSettingsManager(
         private const val KEY_SUPERMEMORY_ENABLED = "supermemory_enabled"
         private const val KEY_SUPERMEMORY_API_KEY = "supermemory_api_key"
         private const val KEY_SUPERMEMORY_CONTAINER_TAG = "supermemory_container_tag"
+        private const val KEY_GEMINI_NOTEBOOK_TOOLS_ENABLED = "gemini_notebook_tools_enabled"
         private const val KEY_DISCORD_ENABLED = "discord_enabled"
         private const val KEY_DISCORD_BOT_TOKEN = "discord_bot_token"
         private const val KEY_DISCORD_OWNER_USER_ID = "discord_owner_user_id"
