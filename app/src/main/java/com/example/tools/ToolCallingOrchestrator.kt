@@ -120,7 +120,10 @@ class ToolCallingOrchestrator(
             }
             definitions += functionTool(
                 name = TOOL_MEMORY_SAVE,
-                description = memorySaveDesc,
+                description = if (settings.includeJournalContext) {
+                    "$memorySaveDesc For a reflection intended for both memory and today's Journal, " +
+                        "include the exact tag 'journal' to also create today's entry if free."
+                } else memorySaveDesc,
                 properties = mapOf(
                     "title" to prop("string", "Short descriptive title for the memory."),
                     "body" to prop("string", "Full memory content to store."),
@@ -159,7 +162,8 @@ class ToolCallingOrchestrator(
             )
             definitions += functionTool(
                 name = TOOL_JOURNAL_WRITE,
-                description = "Create a new local journal entry for an unused YYYY-MM-DD date.",
+                description = "Use this to save a reflection in the on-device Journal. Omit date for today. " +
+                    "Existing days are protected. Only confirm a save after the tool reports success.",
                 properties = mapOf(
                     "date" to prop("string", "Date in YYYY-MM-DD format (defaults to today if omitted)."),
                     "title" to prop("string", "Title for the journal entry."),
@@ -442,14 +446,19 @@ class ToolCallingOrchestrator(
                         env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
                         "Error: memory_save requires a title or body."
                     } else {
+                        val memoryTitle = title.ifEmpty { body.take(48) }
+                        val journalDate = if (settings.includeJournalContext &&
+                            tags.split(',').any { it.trim().equals("journal", ignoreCase = true) }
+                        ) LocalDate.now().toString() else null
                         val result = env.memorySave(
-                            title = title.ifEmpty { body.take(48) },
+                            title = memoryTitle,
                             body = body,
                             tags = tags,
                             pinned = pinned,
                         )
+                        val journalResult = journalDate?.let { env.journalWrite(it, memoryTitle, body) }
                         env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
-                        result
+                        if (journalResult == null) result else "$result\n$journalResult"
                     }
                 }
             }

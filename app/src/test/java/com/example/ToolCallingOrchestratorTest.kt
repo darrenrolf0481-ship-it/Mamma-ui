@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.network.ChatCompletionGateway
+import com.example.data.network.LlmClient
 import com.example.data.network.LlmAttachment
 import com.example.data.network.LlmAttachmentType
 import com.example.data.network.LlmTurnResponse
@@ -13,6 +14,7 @@ import com.example.security.DiagnosticAction
 import com.example.tools.McpDiscoveredTool
 import com.example.tools.ToolCallingOrchestrator
 import com.example.tools.ToolExecutionEnvironment
+import java.time.LocalDate
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +26,8 @@ class ToolCallingOrchestratorTest {
     private class RecordingEnv : ToolExecutionEnvironment {
         val diagnostics = mutableListOf<Pair<DiagnosticAction, Boolean>>()
         var memorySearchCalls = 0
+        var memorySaveCalls = 0
+        val journalWrites = mutableListOf<Triple<String, String, String>>()
         var deviceStatusCalls = 0
         var locationCalls = 0
         var speakCalls = 0
@@ -45,14 +49,18 @@ class ToolCallingOrchestratorTest {
             return "Result for $query"
         }
 
-        override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String =
-            "Saved '$title'"
+        override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String {
+            memorySaveCalls++
+            return "Saved '$title'"
+        }
 
         override suspend fun journalRead(date: String?, limit: Int): String =
             "2026-12-10 — Daily note"
 
-        override suspend fun journalWrite(date: String, title: String, body: String): String =
-            "Saved journal $date"
+        override suspend fun journalWrite(date: String, title: String, body: String): String {
+            journalWrites += Triple(date, title, body)
+            return "Saved journal $date"
+        }
 
         override suspend fun readDeviceStatus(): Result<String> {
             deviceStatusCalls++
@@ -127,6 +135,31 @@ class ToolCallingOrchestratorTest {
             supermemoryAddCalls++
             return Result.success("Saved to Supermemory tag '$containerTag'.")
         }
+    }
+
+    @Test
+    fun journalTagRequiresBothContextsAndAnExactTag() = runTest {
+        val env = RecordingEnv()
+        val tools = ToolCallingOrchestrator(LlmClient(), env)
+        suspend fun save(tags: String, settings: AppSettings = AppSettings()) = tools.executeToolCall(
+            OpenAiToolCall("save", function = OpenAiToolCallFunction(
+                "memory_save", """{"title":"Notes","body":"A journal reflection.","tags":"$tags"}""",
+            )), settings, emptyMap(),
+        )
+
+        save("journal", AppSettings(includeMemoryContext = false))
+        assertEquals(0, env.memorySaveCalls)
+        save("journal", AppSettings(includeJournalContext = false))
+        save("journaling, travel-journal")
+        save("")
+        assertEquals(3, env.memorySaveCalls)
+        assertTrue(env.journalWrites.isEmpty())
+
+        val today = LocalDate.now().toString()
+        val result = save("travel, Journal , journal")
+        assertEquals(4, env.memorySaveCalls)
+        assertEquals(Triple(today, "Notes", "A journal reflection."), env.journalWrites.single())
+        assertEquals("Saved 'Notes'\nSaved journal $today", result)
     }
 
     @Test

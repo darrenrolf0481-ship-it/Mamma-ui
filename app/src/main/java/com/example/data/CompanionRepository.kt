@@ -679,7 +679,7 @@ class CompanionRepository(
         return result
     }
 
-    private fun createToolExecutionEnvironment(
+    internal fun createToolExecutionEnvironment(
         transient: TransientLocation = TransientLocation(),
     ): ToolExecutionEnvironment = object : ToolExecutionEnvironment {
         override suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean) {
