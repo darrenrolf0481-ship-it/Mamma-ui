@@ -22,6 +22,7 @@ enum class DiagnosticAction(val code: String) {
     DOCUMENT_READ("document_read"),
     SAF_EXPORT("saf_export"),
     SAF_IMPORT("saf_import"),
+    PDF_EXPORT("pdf_export"),
     SETTINGS_SAVE("settings_save"),
     URL_REJECTED("url_rejected"),
     SENSOR_STATUS("sensor_status"),

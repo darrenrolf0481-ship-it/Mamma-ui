@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import com.example.data.CompanionRepository
 import com.example.data.DocumentStorageManager
 import com.example.data.PreparedMediaPayload
+import com.example.data.backup.PdfArchiveExporter
+import com.example.data.backup.PdfExportOptions
 import com.example.data.backup.SafBackupManager
 import com.example.data.backup.SafTransferSummary
 import com.example.data.local.AppDatabase
@@ -120,6 +122,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         safBackupManager = SafBackupManager(application),
         sensorsManager = PhoneSensorsManager(application),
         documentStorageManager = DocumentStorageManager(application),
+        pdfArchiveExporter = PdfArchiveExporter(application),
     )
 
     private val _selectedTab = MutableStateFlow(CompanionTab.CHAT)
@@ -847,6 +850,36 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     _notice.value = BannerNotice(
                         title = "Export Failed",
                         message = err.message ?: "Could not write backup file.",
+                        isError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    fun exportArchiveToPdf(targetUri: Uri, options: PdfExportOptions) {
+        if (_isTransferringSaf.value) return
+        viewModelScope.launch {
+            _isTransferringSaf.value = true
+            val result = attempt { repository.exportArchiveToPdf(targetUri, options).getOrThrow() }
+            _isTransferringSaf.value = false
+            result.fold(
+                onSuccess = { summary ->
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.BACKUP_TRANSFERRED)
+                    val parts = buildList {
+                        if (options.includeJournals) add("${summary.exportedJournals} journal day(s)")
+                        if (options.includeMemories) add("${summary.exportedMemories} memories")
+                    }.joinToString(" & ")
+                    _notice.value = BannerNotice(
+                        title = "PDF Exported",
+                        message = "Saved ${summary.fileName} (${summary.pageCount} page${if (summary.pageCount == 1) "" else "s"}: $parts).",
+                    )
+                },
+                onFailure = { err ->
+                    triggerTaskCompletionReaction(success = false, kind = TaskCompletionKind.BACKUP_TRANSFERRED)
+                    _notice.value = BannerNotice(
+                        title = "PDF Export Failed",
+                        message = err.message ?: "Could not write PDF archive.",
                         isError = true,
                     )
                 },

@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,9 +76,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.agent.rememberMamaAgentSession
 import com.example.ai.configureAppCheck
+import com.example.data.backup.PdfArchiveLayoutEngine
+import com.example.data.backup.PdfExportOptions
 import com.example.ui.BannerNotice
 import com.example.ui.CompanionTab
 import com.example.ui.CompanionViewModel
+import com.example.ui.components.PdfExportDialog
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.JournalScreen
 import com.example.ui.screens.MemoryVaultScreen
@@ -347,6 +351,30 @@ fun MamaCompanionApp(
         }
     }
 
+    var showPdfExportDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingPdfOptions by remember { mutableStateOf<PdfExportOptions?>(null) }
+    val exportPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { pdfUri ->
+        val options = pendingPdfOptions
+        pendingPdfOptions = null
+        if (pdfUri != null && options != null) {
+            viewModel.exportArchiveToPdf(pdfUri, options)
+        }
+    }
+
+    if (showPdfExportDialog) {
+        PdfExportDialog(
+            counts = counts,
+            onDismiss = { showPdfExportDialog = false },
+            onConfirm = { options ->
+                showPdfExportDialog = false
+                pendingPdfOptions = options
+                exportPdfLauncher.launch(PdfArchiveLayoutEngine.suggestedFileName(options))
+            },
+        )
+    }
+
     // Secondary tabs return cleanly to Chat on system Back
     BackHandler(enabled = selectedTab != CompanionTab.CHAT) {
         viewModel.selectTab(CompanionTab.CHAT)
@@ -455,6 +483,7 @@ fun MamaCompanionApp(
                                         onRequestImportFile = {
                                             importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                         },
+                                        onRequestExportPdf = { showPdfExportDialog = true },
                                         notebooks = notebooks,
                                         notebookSources = notebookSources,
                                         notebookNotes = notebookNotes,
@@ -483,6 +512,8 @@ fun MamaCompanionApp(
                                         entries = journalEntries,
                                         onSaveEntry = viewModel::saveJournalEntry,
                                         onDeleteEntry = viewModel::deleteJournalEntry,
+                                        onRequestExportPdf = { showPdfExportDialog = true },
+                                        isExportingPdf = isTransferringSaf,
                                     )
                                     CompanionTab.SETTINGS -> SettingsStatusScreen(
                                         onOpenVault = { viewModel.selectTab(CompanionTab.VAULT) },

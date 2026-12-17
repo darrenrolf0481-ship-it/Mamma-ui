@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -78,6 +79,8 @@ fun JournalScreen(
     entries: List<JournalEntryEntity>,
     onSaveEntry: (JournalEntryEntity?, String, String, String, (String?) -> Unit) -> Unit,
     onDeleteEntry: (date: String) -> Unit,
+    onRequestExportPdf: () -> Unit = {},
+    isExportingPdf: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -153,7 +156,11 @@ fun JournalScreen(
                     }
 
                 val context = LocalContext.current
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     TextButton(onClick = { editor.open(entries, LocalDate.now()) }) { Text("Today") }
                     TextButton(onClick = {
                         showCalendar(context, selectedEntry?.date) { day ->
@@ -164,6 +171,20 @@ fun JournalScreen(
                     }) { Text("Calendar") }
                     if (editor.hasDraft && !editor.visible) {
                         TextButton(onClick = { editor.visible = true }) { Text("Resume") }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = onRequestExportPdf,
+                        enabled = !isExportingPdf,
+                        modifier = Modifier.testTag("journal_export_pdf_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PictureAsPdf,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(stringResource(R.string.journal_export_pdf_button))
                     }
                 }
                 if (selectedEntry != null) {

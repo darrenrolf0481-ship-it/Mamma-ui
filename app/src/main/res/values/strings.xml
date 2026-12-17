@@ -29,6 +29,11 @@
     <string name="vault_filter_pinned">Pinned</string>
     <string name="vault_export_button">Export</string>
     <string name="vault_import_button">Import</string>
+    <string name="vault_export_pdf_button">Export PDF Archive (Journal &amp; Vault)</string>
+    <string name="journal_export_pdf_button">Export PDF</string>
+    <string name="pdf_export_dialog_title">Export Archive as PDF</string>
+    <string name="pdf_export_dialog_subtitle">Creates a neatly formatted, multi-page PDF document stored wherever you choose via Android Files.</string>
+    <string name="pdf_export_confirm">Choose Save Location</string>
     <string name="vault_add_cd">New memory</string>
     <string name="vault_edit_cd">Edit memory</string>
     <string name="vault_delete_cd">Delete memory</string>

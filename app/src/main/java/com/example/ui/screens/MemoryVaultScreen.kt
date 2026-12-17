@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.ViewInAr
@@ -105,6 +106,7 @@ fun MemoryVaultScreen(
     onDeleteMemory: (String) -> Unit,
     onRequestExportFolder: () -> Unit,
     onRequestImportFile: () -> Unit,
+    onRequestExportPdf: () -> Unit = {},
     modifier: Modifier = Modifier,
     documents: List<DocumentEntity> = emptyList(),
     onUploadDocument: () -> Unit = {},
@@ -290,6 +292,28 @@ fun MemoryVaultScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = onRequestExportPdf,
+                            enabled = !isTransferringSaf && (counts.totalJournals > 0 || counts.totalMemories > 0),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("vault_export_pdf_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PictureAsPdf,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.vault_export_pdf_button),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
                         }
 
                         if (lastSafSummary != null) {

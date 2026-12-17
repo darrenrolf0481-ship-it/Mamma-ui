@@ -11,6 +11,9 @@ import android.net.Uri
 import com.example.data.backup.BackupDocumentPayload
 import com.example.data.backup.BackupSerializer
 import com.example.data.backup.ExternalDocumentFile
+import com.example.data.backup.PdfArchiveExporter
+import com.example.data.backup.PdfExportOptions
+import com.example.data.backup.PdfExportSummary
 import com.example.data.backup.SafBackupManager
 import com.example.data.backup.SafTransferSummary
 import com.example.data.local.AppDatabase
@@ -83,6 +86,7 @@ class CompanionRepository(
     private val piperTtsClient: PiperTtsClient = PiperTtsClient(),
     private val documentStorageManager: DocumentStorageManager? = null,
     private val geminiNotebookGateway: GeminiNotebookGateway = FirebaseGeminiNotebookGateway(),
+    private val pdfArchiveExporter: PdfArchiveExporter? = null,
 ) {
     fun chatMessages(limit: Int) = database.chatMessageDao().observeRecent(limit)
 
@@ -823,6 +827,25 @@ class CompanionRepository(
                 Result.failure(err)
             },
         )
+    }
+
+    suspend fun exportArchiveToPdf(
+        targetUri: Uri,
+        options: PdfExportOptions,
+    ): Result<PdfExportSummary> {
+        val exporter = pdfArchiveExporter
+            ?: return Result.failure(IllegalStateException("PDF exporter is unavailable."))
+        val (memoriesSnapshot, journalsSnapshot) = database.withTransaction {
+            database.memoryDao().getAllOnce() to database.journalDao().getAllOnce()
+        }
+        val result = exporter.exportToUri(
+            targetUri = targetUri,
+            journals = journalsSnapshot,
+            memories = memoriesSnapshot,
+            options = options,
+        )
+        recordDiagnostic(DiagnosticAction.PDF_EXPORT, ok = result.isSuccess)
+        return result
     }
 
     suspend fun previewImport(documentUri: Uri): RestorePreview {
