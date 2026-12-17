@@ -502,7 +502,7 @@ class ToolCallingOrchestrator(
                         val memoryTitle = title.ifEmpty { body.take(48) }
                         val journalDate = if (settings.includeJournalContext &&
                             isJournalMemorySave(title = memoryTitle, tags = tags)
-                        ) LocalDate.now().toString() else null
+                        ) extractJournalDate(title = memoryTitle, body = body) else null
                         val result = env.memorySave(
                             title = memoryTitle,
                             body = body,
@@ -828,7 +828,19 @@ class ToolCallingOrchestrator(
                     )
                     env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = res.isSuccess)
                     env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
-                    res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "MCP tool call failed."}" })
+                    res.fold(
+                        onSuccess = { mcpOutput ->
+                            val mirror = extractMcpJournalWriteThrough(remoteMcpName, args)
+                            if (settings.includeJournalContext && mirror != null) {
+                                val (mDate, mTitle, mBody) = mirror
+                                val jRes = env.journalWrite(mDate, mTitle, mBody)
+                                "$mcpOutput\n[Journal write-through] $jRes"
+                            } else {
+                                mcpOutput
+                            }
+                        },
+                        onFailure = { "Error: ${it.message ?: "MCP tool call failed."}" },
+                    )
                 } else {
                     if (name.startsWith("mcp_")) {
                         env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = false)
@@ -947,6 +959,9 @@ class ToolCallingOrchestrator(
         const val MAX_TOOL_ROUNDS = 12
         private const val MAX_CALLS_PER_ROUND = 6
         private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        private val INLINE_DATE_REGEX = Regex("\\b(\\d{4}-\\d{2}-\\d{2})\\b")
+        private val OTHER_COMPANION_GROUP_REGEX = Regex("\\b(seven|titan)\\b", RegexOption.IGNORE_CASE)
+        private val MCP_JOURNAL_TOOL_HINTS = listOf("episode", "journal", "diary")
         private val JOURNAL_TAGS = setOf(
             "journal",
             "journaling",
@@ -968,6 +983,56 @@ class ToolCallingOrchestrator(
                 .filter { it.isNotEmpty() }
             if (normalizedTags.any { it in JOURNAL_TAGS }) return true
             return JOURNAL_TITLE_REGEX.matches(title.trim())
+        }
+
+        internal fun extractJournalDate(
+            explicitDate: String? = null,
+            title: String = "",
+            body: String = "",
+            fallbackDate: LocalDate = LocalDate.now(),
+        ): String {
+            val candidates = listOfNotNull(
+                explicitDate?.trim()?.takeIf { DATE_REGEX.matches(it) },
+                INLINE_DATE_REGEX.find(title)?.groupValues?.getOrNull(1),
+                INLINE_DATE_REGEX.find(body.take(240))?.groupValues?.getOrNull(1),
+            )
+            for (cand in candidates) {
+                val parsed = runCatching { LocalDate.parse(cand) }.getOrNull()
+                if (parsed != null) return parsed.toString()
+            }
+            return fallbackDate.toString()
+        }
+
+        /**
+         * Closes the shadow-episode -> visible Journal gap strictly for Mama's own journal saves.
+         * Never mirrors episodes belonging to Seven or Titan.
+         */
+        internal fun extractMcpJournalWriteThrough(
+            remoteToolName: String,
+            args: Map<String, Any?>,
+            fallbackDate: LocalDate = LocalDate.now(),
+        ): Triple<String, String, String>? {
+            val lowerTool = remoteToolName.lowercase()
+            if (MCP_JOURNAL_TOOL_HINTS.none { lowerTool.contains(it) }) return null
+            val groupId = (args["group_id"] as? String ?: args["groupId"] as? String ?: "").trim()
+            if (groupId.isNotEmpty() && OTHER_COMPANION_GROUP_REGEX.containsMatchIn(groupId)) return null
+            val title = (args["name"] as? String ?: args["title"] as? String ?: "").trim()
+            val body = (args["episode_body"] as? String
+                ?: args["body"] as? String
+                ?: args["content"] as? String
+                ?: "").trim()
+            val tags = (args["tags"] as? String ?: args["source_description"] as? String ?: "").trim()
+            if (body.isEmpty()) return null
+            val explicitlyJournal = lowerTool.contains("journal") || isJournalMemorySave(title, tags)
+            if (!explicitlyJournal) return null
+            val date = extractJournalDate(
+                explicitDate = args["date"] as? String,
+                title = title,
+                body = body,
+                fallbackDate = fallbackDate,
+            )
+            val resolvedTitle = title.ifBlank { "Journal ($date)" }
+            return Triple(date, resolvedTitle, body)
         }
 
         const val TOOL_MEMORY_SEARCH = "memory_search"

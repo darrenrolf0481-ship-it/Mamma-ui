@@ -46,7 +46,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import com.example.ui.CompanionViewModel
+import java.util.WeakHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,15 +59,20 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
+private val activeMamaSessions = WeakHashMap<CompanionViewModel, MamaAgentSession>()
+
 @Composable
 internal fun rememberMamaAgentSession(vm: CompanionViewModel): MamaAgentSession {
     val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
-    val session = remember(vm) { MamaAgentSession(context, vm, scope) }
-    DisposableEffect(session) {
-        onDispose { session.disable("workspace_disposed") }
+    return remember(vm) {
+        synchronized(activeMamaSessions) {
+            activeMamaSessions.getOrPut(vm) {
+                val created = MamaAgentSession(context, vm, vm.viewModelScope)
+                vm.addCloseable(java.io.Closeable { created.disable("viewmodel_cleared") })
+                created
+            }
+        }
     }
-    return session
 }
 
 internal class MamaAgentSession(
@@ -226,7 +233,7 @@ internal class MamaAgentSession(
                 }
 
                 Text(
-                    text = "Loopback 127.0.0.1, mutual HMAC-SHA256, 20m dead-man TTL, and frequency-spike tripwire. Give chat_read to bridged agents (no shell, no settings, no deletes).",
+                    text = "Loopback 127.0.0.1, mutual HMAC-SHA256, manual kill switch (no auto-disconnect), and frequency-spike tripwire. Give chat_read to bridged agents (no shell, no settings, no deletes).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -261,7 +268,11 @@ internal class MamaAgentSession(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    "TTL %02d:%02d • %d/%d".format(mins, secs, breakerState.turnsUsed, breakerState.maxTurns),
+                                    if (ttlRemaining < 0L) {
+                                        "Manual Kill • %d/%d".format(breakerState.turnsUsed, breakerState.maxTurns)
+                                    } else {
+                                        "TTL %02d:%02d • %d/%d".format(mins, secs, breakerState.turnsUsed, breakerState.maxTurns)
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurface

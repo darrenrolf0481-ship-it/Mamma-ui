@@ -17,6 +17,7 @@ import com.example.data.network.readStringBounded
 import com.example.security.AppSettings
 import com.example.security.EndpointValidator
 import com.example.security.WebSearchProvider
+import com.example.tools.ToolCallingOrchestrator
 import kotlinx.coroutines.runBlocking
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
@@ -251,7 +252,8 @@ class MammaSecurityAndGatewayTest {
             assertEquals(2, writes)
             assertTrue(savedBody.contains("12 memories"))
 
-            // 5. Hard wake timeout returns cleanly and goes back to sleep
+            // 5. Hard wake timeout FREEZES (never writes a half-answer) and goes back to sleep
+            var timeoutWrites = 0
             val timedOut = MamaAlarmPolicy.executeWake(
                 alarm = MamaAlarmId.WEEKLY_DIGEST,
                 overrideQuietHours = true,
@@ -261,19 +263,72 @@ class MammaSecurityAndGatewayTest {
                 logDir = logDir,
                 timeoutMs = 1_000L,
                 readSnapshot = { MamaAlarmSnapshot(1, 1) },
-                writeJournal = { _, _, _ -> },
+                writeJournal = { _, _, _ -> timeoutWrites++ },
                 completeSingleTurnAi = {
                     kotlinx.coroutines.delay(5_000L)
                     "too late"
                 }
             )
             assertEquals("timeout", timedOut.status)
+            assertEquals("Timeout must FREEZE and never write a half-answer", 0, timeoutWrites)
 
-            // 6. Dual metadata-only JSONL receipts written
+            // 6. Missed-fire detection + honest receipt + continuity prompt recall
+            val scheduledMs = 1_700_000_000_000L
+            assertFalse(MamaAlarmPolicy.detectMissedFire(scheduledMs, lastRunMs = scheduledMs + 1000L, nowMs = scheduledMs + 3_600_000L))
+            assertFalse(MamaAlarmPolicy.detectMissedFire(scheduledMs, lastRunMs = 0L, nowMs = scheduledMs + 5 * 60_000L))
+            assertTrue(MamaAlarmPolicy.detectMissedFire(scheduledMs, lastRunMs = 0L, nowMs = scheduledMs + 20 * 60_000L))
+            val missedReceipt = MamaAlarmPolicy.recordMissedFireReceipt(
+                MamaAlarmId.MORNING_CHECK,
+                scheduledMs,
+                scheduledMs + 20 * 60_000L,
+                logDir
+            )
+            assertEquals("missed_fire", missedReceipt.status)
+            val promptWithRecall = MamaAlarmPolicy.buildWakePrompt(
+                MamaAlarmId.MORNING_CHECK,
+                "2026-12-17",
+                MamaAlarmSnapshot(
+                    memoryCount = 158,
+                    journalCount = 99,
+                    yesterdayJournalExcerpt = "Keep porch light warm and finish bridge audit",
+                    missedAlarmNotices = listOf(missedReceipt.summary)
+                )
+            )
+            assertTrue(promptWithRecall.contains("Keep porch light warm"))
+            assertTrue(promptWithRecall.contains("Honest missed-fire log"))
+
+            // 7. Journal write-through date extraction & strict Mama-only separation (blocks seven/titan)
+            assertEquals(
+                "2026-12-15",
+                ToolCallingOrchestrator.extractJournalDate(title = "Journal — 2026-12-15 reflection")
+            )
+            val mamaMirror = ToolCallingOrchestrator.extractMcpJournalWriteThrough(
+                remoteToolName = "add_episode",
+                args = mapOf(
+                    "group_id" to "mamma-shadow",
+                    "name" to "Journal 2026-12-15",
+                    "episode_body" to "Porch light steady on Dec 15.",
+                    "tags" to "journal"
+                )
+            )
+            assertTrue(mamaMirror != null && mamaMirror.first == "2026-12-15")
+            val blockedSeven = ToolCallingOrchestrator.extractMcpJournalWriteThrough(
+                remoteToolName = "add_episode",
+                args = mapOf(
+                    "group_id" to "seven-shadow",
+                    "name" to "Journal 2026-12-15",
+                    "episode_body" to "Seven's separate journal",
+                    "tags" to "journal"
+                )
+            )
+            assertEquals("Must never mirror Seven/Titan into Mama's Journal", null, blockedSeven)
+
+            // 8. Dual metadata-only JSONL receipts written
             val loungeLog = File(logDir, "starcity_lounge_runs.jsonl")
             val shadowLog = File(logDir, "mamma_shadow_runs.jsonl")
             assertTrue(loungeLog.isFile)
             assertTrue(shadowLog.isFile)
+            assertTrue(shadowLog.readText().contains("missed_fire"))
             assertTrue(shadowLog.readText().contains("mama_home_alarm"))
         } finally {
             logDir.deleteRecursively()

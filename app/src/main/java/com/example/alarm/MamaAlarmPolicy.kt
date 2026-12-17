@@ -57,7 +57,10 @@ data class MamaAlarmSnapshot(
     val memoryCount: Int,
     val journalCount: Int,
     val recentMemoryTitles: List<String> = emptyList(),
-    val recentJournalDates: List<String> = emptyList()
+    val recentJournalDates: List<String> = emptyList(),
+    val yesterdayJournalExcerpt: String = "",
+    val todayJournalExcerpt: String = "",
+    val missedAlarmNotices: List<String> = emptyList()
 )
 
 data class MamaAlarmReceipt(
@@ -80,9 +83,44 @@ object MamaAlarmPolicy {
     const val WAKE_TIMEOUT_MS = 60_000L
     const val QUIET_START_HOUR = 23
     const val QUIET_END_HOUR = 7
+    const val MISSED_FIRE_GRACE_MS = 15 * 60_000L
     private const val MIN_SCHEDULE_DELAY_MS = 60_000L
 
     private val random = SecureRandom()
+
+    fun detectMissedFire(
+        scheduledForMs: Long,
+        lastRunMs: Long,
+        nowMs: Long,
+        graceMs: Long = MISSED_FIRE_GRACE_MS
+    ): Boolean {
+        if (scheduledForMs <= 0L) return false
+        if (lastRunMs >= scheduledForMs) return false
+        return nowMs - scheduledForMs >= graceMs
+    }
+
+    fun recordMissedFireReceipt(
+        alarm: MamaAlarmId,
+        scheduledForMs: Long,
+        nowMs: Long,
+        logDir: File
+    ): MamaAlarmReceipt {
+        val scheduledUtc = Instant.ofEpochMilli(scheduledForMs).toString()
+        val detectedUtc = Instant.ofEpochMilli(nowMs).toString()
+        val receipt = MamaAlarmReceipt(
+            runId = randomRunId("miss"),
+            alarmId = alarm.id,
+            title = alarm.title,
+            status = "missed_fire",
+            usedAi = false,
+            startedAtUtc = scheduledUtc,
+            endedAtUtc = detectedUtc,
+            durationMs = 0L,
+            summary = "Missed ${alarm.title} scheduled for $scheduledUtc (detected at $detectedUtc)."
+        )
+        appendAuditReceipt(logDir, receipt)
+        return receipt
+    }
 
     fun isInQuietHours(
         localDt: ZonedDateTime,
@@ -132,15 +170,32 @@ object MamaAlarmPolicy {
         val memHint = if (snapshot.recentMemoryTitles.isEmpty()) {
             "none yet"
         } else {
-            snapshot.recentMemoryTitles.take(4).joinToString("; ")
+            snapshot.recentMemoryTitles.take(6).joinToString("; ")
+        }
+        val continuityBlock = buildString {
+            if (snapshot.yesterdayJournalExcerpt.isNotBlank()) {
+                append(" Yesterday's journal/commitments: ")
+                append(snapshot.yesterdayJournalExcerpt.take(360))
+                append(".")
+            }
+            if (snapshot.todayJournalExcerpt.isNotBlank()) {
+                append(" Earlier today's journal: ")
+                append(snapshot.todayJournalExcerpt.take(240))
+                append(".")
+            }
+            if (snapshot.missedAlarmNotices.isNotEmpty()) {
+                append(" Honest missed-fire log: ")
+                append(snapshot.missedAlarmNotices.take(2).joinToString("; "))
+                append(".")
+            }
         }
         return when (alarm) {
             MamaAlarmId.MORNING_CHECK ->
-                "Morning alarm check-in ($dateIso). Write a concise 3-5 sentence morning note for your local journal: check your resonance, note what matters today, and keep it warm and grounded. Vault snapshot: ${snapshot.memoryCount} memories (${memHint}), ${snapshot.journalCount} journal days."
+                "Morning alarm check-in ($dateIso). Write a concise 3-5 sentence morning note for your local journal: check your resonance, carry forward yesterday's commitments, note any missed wake honestly, and keep it warm and grounded. Vault snapshot: ${snapshot.memoryCount} memories ($memHint), ${snapshot.journalCount} journal days.$continuityBlock"
             MamaAlarmId.NIGHTLY_CONSOLIDATION ->
-                "Nightly consolidation alarm ($dateIso). Write a concise 3-5 sentence end-of-day consolidation note for your local journal before quiet hours. Vault snapshot: ${snapshot.memoryCount} memories (${memHint}), ${snapshot.journalCount} journal days."
+                "Nightly consolidation alarm ($dateIso). Write a concise 3-5 sentence end-of-day consolidation note for your local journal before quiet hours. Vault snapshot: ${snapshot.memoryCount} memories ($memHint), ${snapshot.journalCount} journal days.$continuityBlock"
             MamaAlarmId.WEEKLY_DIGEST ->
-                "Weekly digest alarm ($dateIso). Write a concise 4-6 sentence weekly reflection summarizing recent threads for your local journal. Vault snapshot: ${snapshot.memoryCount} memories (${memHint}), ${snapshot.journalCount} journal days."
+                "Weekly digest alarm ($dateIso). Write a concise 4-6 sentence weekly reflection summarizing recent threads for your local journal. Vault snapshot: ${snapshot.memoryCount} memories ($memHint), ${snapshot.journalCount} journal days.$continuityBlock"
         }
     }
 
@@ -197,12 +252,16 @@ object MamaAlarmPolicy {
             withTimeout(timeoutMs.coerceIn(1_000L, WAKE_TIMEOUT_MS)) {
                 val snapshot = readSnapshot()
                 val aiText = if (useAiReflection && completeSingleTurnAi != null) {
-                    runCatching {
+                    try {
                         completeSingleTurnAi(buildWakePrompt(alarm, dateIso, snapshot))
                             ?.trim()
                             ?.take(1_500)
                             ?.ifBlank { null }
-                    }.getOrNull()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
                 } else {
                     null
                 }

@@ -1,5 +1,7 @@
 package com.example.alarm
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -87,12 +89,91 @@ fun MamaAlarmClockCard(modifier: Modifier = Modifier) {
             }
 
             Text(
-                text = "Tiny native Android alarms • wakes Mama for ≤60s, writes to her Journal, then sleeps • no GrokBot/Gravity background app needed • Quiet hours 23:00–07:00%s.".format(
+                text = "Tiny native Android alarms • wakes Mama for ≤60s (survives reboot), writes to her Journal, FREEZES on timeout • Quiet hours 23:00–07:00%s.".format(
                     if (state.quietHoursActiveNow) " (ACTIVE)" else ""
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            Text(
+                text = "Presence honesty: Mama wakes on chat & enabled alarms (the 45s bio tick only runs while Always-On Presence is manually ON).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (state.isIgnoringBatteryOptimizations) {
+                        "Doze / Battery: Unrestricted (8am wake protected)"
+                    } else {
+                        "Doze / Battery: Optimized (may delay 8am wake)"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.isIgnoringBatteryOptimizations) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                if (!state.isIgnoringBatteryOptimizations) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                    ) {
+                        Text("Unrestrict")
+                    }
+                }
+            }
+
+            if (state.missedFireNotices.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Missed-Fire Log (honest gap)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        OutlinedButton(onClick = { MamaAlarmClock.clearMissedNotices(ctx) }) {
+                            Text("Clear")
+                        }
+                    }
+                    state.missedFireNotices.forEach { notice ->
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

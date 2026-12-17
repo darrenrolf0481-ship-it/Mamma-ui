@@ -4,6 +4,7 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import android.os.PowerManager
 import androidx.room.withTransaction
 import com.example.data.AssistantJournalWriteKind
 import com.example.data.local.AppDatabase
@@ -37,6 +38,8 @@ data class MamaAlarmUiState(
     val items: List<MamaAlarmItemState> = MamaAlarmId.entries.map { MamaAlarmItemState(it) },
     val useAiReflection: Boolean = true,
     val quietHoursActiveNow: Boolean = false,
+    val isIgnoringBatteryOptimizations: Boolean = false,
+    val missedFireNotices: List<String> = emptyList(),
     val runningAlarmId: String? = null,
     val recentReceipts: List<MamaAlarmReceipt> = emptyList(),
     val lastNotice: String = ""
@@ -71,11 +74,69 @@ object MamaAlarmClock {
     private fun quietOverrideKey(alarm: MamaAlarmId) = "quiet_override_${alarm.id}"
     private fun lastStatusKey(alarm: MamaAlarmId) = "last_status_${alarm.id}"
     private fun lastRunKey(alarm: MamaAlarmId) = "last_run_${alarm.id}"
+    private fun lastRunMsKey(alarm: MamaAlarmId) = "last_run_ms_${alarm.id}"
+    private fun scheduledForMsKey(alarm: MamaAlarmId) = "scheduled_for_ms_${alarm.id}"
+    private fun missedNoticeKey(alarm: MamaAlarmId) = "missed_notice_${alarm.id}"
 
     fun logDir(context: Context): File = File(context.applicationContext.filesDir, "alarm_logs")
 
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return runCatching { pm.isIgnoringBatteryOptimizations(context.applicationContext.packageName) }.getOrDefault(false)
+    }
+
+    fun checkMissedAlarms(context: Context): List<String> {
+        val ctx = context.applicationContext
+        val p = prefs(ctx)
+        val nowMs = System.currentTimeMillis()
+        val notices = mutableListOf<String>()
+        MamaAlarmId.entries.forEach { alarm ->
+            if (!p.getBoolean(enabledKey(alarm), false)) {
+                p.edit().remove(missedNoticeKey(alarm)).apply()
+                return@forEach
+            }
+            val scheduledForMs = p.getLong(scheduledForMsKey(alarm), 0L)
+            val lastRunMs = p.getLong(lastRunMsKey(alarm), 0L)
+            if (MamaAlarmPolicy.detectMissedFire(scheduledForMs, lastRunMs, nowMs)) {
+                val receipt = MamaAlarmPolicy.recordMissedFireReceipt(alarm, scheduledForMs, nowMs, logDir(ctx))
+                p.edit()
+                    .putString(lastStatusKey(alarm), "missed_fire")
+                    .putString(lastRunKey(alarm), receipt.endedAtUtc)
+                    .putString(missedNoticeKey(alarm), receipt.summary)
+                    .apply()
+                scheduleNext(ctx, alarm)
+                val updatedReceipts = (listOf(receipt) + _state.value.recentReceipts).take(20)
+                _state.value = _state.value.copy(recentReceipts = updatedReceipts)
+            }
+            val existingNotice = p.getString(missedNoticeKey(alarm), "")?.trim().orEmpty()
+            if (existingNotice.isNotEmpty()) notices += existingNotice
+        }
+        return notices
+    }
+
+    fun clearMissedNotices(context: Context) {
+        val ctx = context.applicationContext
+        val ed = prefs(ctx).edit()
+        MamaAlarmId.entries.forEach { ed.remove(missedNoticeKey(it)) }
+        ed.apply()
+        refresh(ctx, notice = "Cleared missed-fire notices")
+    }
+
+    fun restoreAfterBoot(context: Context) {
+        val ctx = context.applicationContext
+        checkMissedAlarms(ctx)
+        MamaAlarmId.entries.forEach { alarm ->
+            if (isEnabled(ctx, alarm)) {
+                scheduleNext(ctx, alarm)
+            }
+        }
+        refresh(ctx)
+    }
+
     fun refresh(context: Context, notice: String? = null) {
-        val p = prefs(context)
+        val ctx = context.applicationContext
+        val missed = checkMissedAlarms(ctx)
+        val p = prefs(ctx)
         val items = MamaAlarmId.entries.map { alarm ->
             MamaAlarmItemState(
                 alarm = alarm,
@@ -90,6 +151,8 @@ object MamaAlarmClock {
             items = items,
             useAiReflection = p.getBoolean(KEY_USE_AI, true),
             quietHoursActiveNow = MamaAlarmPolicy.isInQuietHours(ZonedDateTime.now()),
+            isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations(ctx),
+            missedFireNotices = missed,
             lastNotice = notice ?: cur.lastNotice
         )
     }
@@ -156,19 +219,30 @@ object MamaAlarmClock {
     fun scheduleNext(context: Context, alarm: MamaAlarmId): Boolean {
         val ctx = context.applicationContext
         val scheduler = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return false
-        val delayMs = MamaAlarmPolicy.computeNextDelayMillis(alarm, ZonedDateTime.now())
+        val now = ZonedDateTime.now()
+        val delayMs = MamaAlarmPolicy.computeNextDelayMillis(alarm, now)
+        val scheduledForMs = now.toInstant().toEpochMilli() + delayMs
         val component = ComponentName(ctx, MamaAlarmJobService::class.java)
         val info = JobInfo.Builder(alarm.jobId, component)
             .setMinimumLatency(delayMs)
             .setOverrideDeadline(delayMs + FLEX_WINDOW_MS)
-            .setPersisted(false)
+            .setPersisted(true)
             .build()
-        return scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS
+        val ok = scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS
+        if (ok) {
+            prefs(ctx).edit().putLong(scheduledForMsKey(alarm), scheduledForMs).apply()
+        }
+        return ok
     }
 
     fun cancel(context: Context, alarm: MamaAlarmId) {
-        val scheduler = context.applicationContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
+        val ctx = context.applicationContext
+        val scheduler = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
         scheduler?.cancel(alarm.jobId)
+        prefs(ctx).edit()
+            .remove(scheduledForMsKey(alarm))
+            .remove(missedNoticeKey(alarm))
+            .apply()
     }
 
     fun runNow(context: Context, alarm: MamaAlarmId) {
@@ -226,11 +300,22 @@ object MamaAlarmClock {
             readSnapshot = {
                 val memories = db.memoryDao().getAllOnce()
                 val journals = db.journalDao().getAllOnce()
+                val todayDate = ZonedDateTime.now().toLocalDate()
+                val yesterdayIso = todayDate.minusDays(1).toString()
+                val todayIso = todayDate.toString()
+                val yesterdayEntry = db.journalDao().find(yesterdayIso)
+                val todayEntry = db.journalDao().find(todayIso)
+                val missedNotices = MamaAlarmId.entries.mapNotNull { id ->
+                    p.getString(missedNoticeKey(id), "")?.trim()?.takeIf { it.isNotEmpty() }
+                }
                 MamaAlarmSnapshot(
                     memoryCount = memories.size,
                     journalCount = journals.size,
-                    recentMemoryTitles = memories.take(5).map { it.title },
-                    recentJournalDates = journals.take(5).map { it.date }
+                    recentMemoryTitles = memories.take(6).map { it.title },
+                    recentJournalDates = journals.take(5).map { it.date },
+                    yesterdayJournalExcerpt = yesterdayEntry?.let { "${it.title}: ${it.body}" }.orEmpty(),
+                    todayJournalExcerpt = todayEntry?.let { "${it.title}: ${it.body}" }.orEmpty(),
+                    missedAlarmNotices = missedNotices
                 )
             },
             writeJournal = { dateIso, title, body ->
@@ -275,6 +360,8 @@ object MamaAlarmClock {
         p.edit()
             .putString(lastStatusKey(alarm), receipt.status)
             .putString(lastRunKey(alarm), receipt.endedAtUtc)
+            .putLong(lastRunMsKey(alarm), System.currentTimeMillis())
+            .apply { if (receipt.status == "ok") remove(missedNoticeKey(alarm)) }
             .apply()
         val updatedReceipts = (listOf(receipt) + _state.value.recentReceipts).take(20)
         _state.value = _state.value.copy(recentReceipts = updatedReceipts)

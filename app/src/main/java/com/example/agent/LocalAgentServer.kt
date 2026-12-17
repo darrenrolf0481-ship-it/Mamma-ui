@@ -49,7 +49,8 @@ internal class LocalAgentServer(
     val chatToken: String get() = chatSlot.hex
 
     private val createdAtMs: Long = clockMs()
-    val expiresAtMs: Long = createdAtMs + (ttlSeconds.coerceAtLeast(1L) * 1000L)
+    val hasAutoExpiry: Boolean = ttlSeconds > 0L
+    val expiresAtMs: Long = if (hasAutoExpiry) createdAtMs + (ttlSeconds * 1000L) else Long.MAX_VALUE
 
     private val listener = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     val port: Int = listener.localPort
@@ -73,9 +74,9 @@ internal class LocalAgentServer(
     val lastIncidentLog: StateFlow<String> = _lastIncidentLog.asStateFlow()
 
     fun ttlRemainingSeconds(): Long =
-        ((expiresAtMs - clockMs()) / 1000L).coerceAtLeast(0L)
+        if (!hasAutoExpiry) -1L else ((expiresAtMs - clockMs()) / 1000L).coerceAtLeast(0L)
 
-    fun isExpired(): Boolean = sessionExpired || clockMs() >= expiresAtMs
+    fun isExpired(): Boolean = sessionExpired || (hasAutoExpiry && clockMs() >= expiresAtMs)
 
     fun recordAudit(event: String, tokenScope: String, toolName: String) {
         synchronized(auditLock) {
@@ -92,13 +93,15 @@ internal class LocalAgentServer(
     }
 
     fun start(dispatch: suspend (Map<String, Any?>, TokenScope) -> Map<String, Any?>) {
-        scope.launch {
-            while (isActive) {
-                if (clockMs() >= expiresAtMs) {
-                    handleTtlExpiry()
-                    break
+        if (hasAutoExpiry) {
+            scope.launch {
+                while (isActive) {
+                    if (clockMs() >= expiresAtMs) {
+                        handleTtlExpiry()
+                        break
+                    }
+                    delay(250)
                 }
-                delay(250)
             }
         }
 
@@ -329,7 +332,7 @@ internal class LocalAgentServer(
 
     companion object {
         const val MAX_REQUEST_BYTES = 64 * 1024
-        const val DEFAULT_TTL_SECONDS = 1200L
+        const val DEFAULT_TTL_SECONDS = 0L // Manual kill switch only (no auto-disconnect)
         private val MAGIC_GL2 = "GL2".toByteArray(Charsets.US_ASCII)
         private val MAGIC_OK = "OK!".toByteArray(Charsets.US_ASCII)
         private val MAGIC_ERR = "ERR".toByteArray(Charsets.US_ASCII)
