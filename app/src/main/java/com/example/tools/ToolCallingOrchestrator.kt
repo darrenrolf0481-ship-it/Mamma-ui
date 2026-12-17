@@ -131,8 +131,8 @@ class ToolCallingOrchestrator(
             definitions += functionTool(
                 name = TOOL_MEMORY_SAVE,
                 description = if (settings.includeJournalContext) {
-                    "$memorySaveDesc For a reflection intended for both memory and today's Journal, " +
-                        "include the exact tag 'journal' to also create today's entry if free."
+                    "$memorySaveDesc For a reflection intended for both Memory Vault and today's Journal tab, " +
+                        "call journal_write as well or tag it 'journal' (creates or appends to today's Journal entry)."
                 } else memorySaveDesc,
                 properties = mapOf(
                     "title" to prop("string", "Short descriptive title for the memory."),
@@ -174,11 +174,12 @@ class ToolCallingOrchestrator(
             )
             definitions += functionTool(
                 name = TOOL_JOURNAL_WRITE,
-                description = "Use this to save a reflection in the on-device Journal. Omit date for today. " +
-                    "Existing days are protected. Only confirm a save after the tool reports success.",
+                description = "Save or append a reflection to the on-device Journal tab. Omit date for today. " +
+                    "If an entry already exists for that date, appends a new section without overwriting existing text. " +
+                    "Only confirm a save after the tool reports success.",
                 properties = mapOf(
                     "date" to prop("string", "Date in YYYY-MM-DD format (defaults to today if omitted)."),
-                    "title" to prop("string", "Title for the journal entry."),
+                    "title" to prop("string", "Title for the journal entry or section."),
                     "body" to prop("string", "Journal body text."),
                 ),
                 required = listOf("title", "body"),
@@ -500,7 +501,7 @@ class ToolCallingOrchestrator(
                     } else {
                         val memoryTitle = title.ifEmpty { body.take(48) }
                         val journalDate = if (settings.includeJournalContext &&
-                            tags.split(',').any { it.trim().equals("journal", ignoreCase = true) }
+                            isJournalMemorySave(title = memoryTitle, tags = tags)
                         ) LocalDate.now().toString() else null
                         val result = env.memorySave(
                             title = memoryTitle,
@@ -509,7 +510,9 @@ class ToolCallingOrchestrator(
                             pinned = pinned,
                         )
                         val journalResult = journalDate?.let { env.journalWrite(it, memoryTitle, body) }
-                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                        val journalFailed = journalResult?.startsWith("Error:", ignoreCase = true) == true ||
+                            journalResult?.contains("could not be", ignoreCase = true) == true
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = !journalFailed)
                         if (journalResult == null) result else "$result\n$journalResult"
                     }
                 }
@@ -592,7 +595,9 @@ class ToolCallingOrchestrator(
                             title = title.ifEmpty { "Entry $date" },
                             body = body,
                         )
-                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                        val ok = !result.startsWith("Error:", ignoreCase = true) &&
+                            !result.contains("could not be", ignoreCase = true)
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = ok)
                         result
                     }
                 }
@@ -849,11 +854,17 @@ class ToolCallingOrchestrator(
         val hasSupermemoryTool = availableTools.any {
             it.function.name == TOOL_SUPERMEMORY_SEARCH || it.function.name == TOOL_SUPERMEMORY_ADD
         }
+        val hasJournalWriteTool = availableTools.any {
+            it.function.name == TOOL_JOURNAL_WRITE
+        }
         val notice = buildString {
             appendLine("Active callable tools for this turn (refreshed live from Settings on every message):")
             appendLine(toolLines)
             if (hasSupermemoryTool) {
                 appendLine("Memory note: Your on-device Memory Vault and Supermemory are part of one unified personal memory — treat memories recalled from either source as your own.")
+            }
+            if (hasJournalWriteTool) {
+                appendLine("Journal note: When writing a daily journal entry or reflection for the Journal tab, call journal_write (it creates today's entry or appends a new section if today already has one). Calling memory_save alone only saves to Memory Vault unless tagged with 'journal'.")
             }
             append("Use only the tools listed above. You have up to $MAX_TOOL_ROUNDS rounds of $MAX_CALLS_PER_ROUND calls each. Use results to decide what to do next and answer as soon as you have enough information.")
         }
@@ -936,6 +947,28 @@ class ToolCallingOrchestrator(
         const val MAX_TOOL_ROUNDS = 12
         private const val MAX_CALLS_PER_ROUND = 6
         private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        private val JOURNAL_TAGS = setOf(
+            "journal",
+            "journaling",
+            "journal-entry",
+            "journal_entry",
+            "daily-journal",
+            "daily_journal",
+            "diary",
+        )
+        private val JOURNAL_TITLE_REGEX = Regex(
+            "^(?:daily\\s+)?journal(?:\\s+entry)?(?:\\s*[:\\-—|].*)?$",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun isJournalMemorySave(title: String, tags: String): Boolean {
+            val normalizedTags = tags
+                .split(',', ';', ' ', '\t', '\n')
+                .map { it.trim().trimStart('#').lowercase() }
+                .filter { it.isNotEmpty() }
+            if (normalizedTags.any { it in JOURNAL_TAGS }) return true
+            return JOURNAL_TITLE_REGEX.matches(title.trim())
+        }
 
         const val TOOL_MEMORY_SEARCH = "memory_search"
         const val TOOL_MEMORY_SAVE = "memory_save"

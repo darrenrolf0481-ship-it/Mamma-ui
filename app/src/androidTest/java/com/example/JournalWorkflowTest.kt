@@ -54,22 +54,28 @@ class JournalWorkflowTest {
 
     @After fun closeDatabase() = db.close()
 
-    @Test fun bridgeCreatesTodayOnce() = runBlocking {
+    @Test fun bridgeCreatesAndAppendsTodayWithoutDuplicating() = runBlocking {
         val tools = ToolCallingOrchestrator(LlmClient(), repository.createToolExecutionEnvironment())
-        suspend fun save(title: String) = tools.executeToolCall(
+        suspend fun save(title: String, body: String = "Test reflection") = tools.executeToolCall(
             OpenAiToolCall("memory", function = OpenAiToolCallFunction(
-                "memory_save", """{"title":"$title","body":"Test reflection","tags":"daily, journal"}""",
+                "memory_save", """{"title":"$title","body":"$body","tags":"daily, journal"}""",
             )), repository.settings.value, emptyMap(),
         )
         val date = LocalDate.now().toString()
-        assertTrue("Saved local journal entry for $date." in save("First"))
-        val saved = db.journalDao().getAllOnce().single()
-        assertEquals("First", saved.title)
-        assertEquals("Test reflection", saved.body)
-        assertEquals(date, saved.date)
-        assertTrue("could not be created" in save("Second"))
-        assertEquals(saved, db.journalDao().getAllOnce().single())
-        assertEquals(2, db.memoryDao().getAllOnce().size)
+        assertTrue("Saved local journal entry for $date." in save("First", "Morning reflection"))
+        val first = db.journalDao().getAllOnce().single()
+        assertEquals("First", first.title)
+        assertEquals("Morning reflection", first.body)
+        assertEquals(date, first.date)
+
+        assertTrue("Appended to local journal entry for $date." in save("Second", "Evening reflection"))
+        val appended = db.journalDao().getAllOnce().single()
+        assertEquals("First", appended.title)
+        assertEquals("Morning reflection\n\n## Second\nEvening reflection", appended.body)
+
+        assertTrue("already includes" in save("Second", "Evening reflection"))
+        assertEquals(appended.body, db.journalDao().getAllOnce().single().body)
+        assertEquals(3, db.memoryDao().getAllOnce().size)
     }
 
     @Test fun todaySavesAndReopensTheSameReflection() {

@@ -145,28 +145,86 @@ class ToolCallingOrchestratorTest {
     }
 
     @Test
-    fun journalTagRequiresBothContextsAndAnExactTag() = runTest {
+    fun journalMirroringSupportsJournalTagsAndTitlesWhileRespectingSwitches() = runTest {
         val env = RecordingEnv()
         val tools = ToolCallingOrchestrator(LlmClient(), env)
-        suspend fun save(tags: String, settings: AppSettings = AppSettings()) = tools.executeToolCall(
+        suspend fun save(
+            tags: String,
+            title: String = "Notes",
+            settings: AppSettings = AppSettings(),
+        ) = tools.executeToolCall(
             OpenAiToolCall("save", function = OpenAiToolCallFunction(
-                "memory_save", """{"title":"Notes","body":"A journal reflection.","tags":"$tags"}""",
+                "memory_save", """{"title":"$title","body":"A journal reflection.","tags":"$tags"}""",
             )), settings, emptyMap(),
         )
 
-        save("journal", AppSettings(includeMemoryContext = false))
+        save("journal", settings = AppSettings(includeMemoryContext = false))
         assertEquals(0, env.memorySaveCalls)
-        save("journal", AppSettings(includeJournalContext = false))
-        save("journaling, travel-journal")
-        save("")
+        save("journal", settings = AppSettings(includeJournalContext = false))
+        save("travel-journal, ideas")
+        save("", title = "Journal app bug")
         assertEquals(3, env.memorySaveCalls)
         assertTrue(env.journalWrites.isEmpty())
 
         val today = LocalDate.now().toString()
-        val result = save("travel, Journal , journal")
-        assertEquals(4, env.memorySaveCalls)
-        assertEquals(Triple(today, "Notes", "A journal reflection."), env.journalWrites.single())
-        assertEquals("Saved 'Notes'\nSaved journal $today", result)
+        val result1 = save("travel, Journal , journal")
+        val result2 = save("#journaling")
+        val result3 = save("daily-journal")
+        val result4 = save("", title = "Daily Journal: Quiet night")
+        assertEquals(7, env.memorySaveCalls)
+        assertEquals(4, env.journalWrites.size)
+        assertEquals(Triple(today, "Notes", "A journal reflection."), env.journalWrites[0])
+        assertEquals(Triple(today, "Daily Journal: Quiet night", "A journal reflection."), env.journalWrites[3])
+        assertEquals("Saved 'Notes'\nSaved journal $today", result1)
+        assertTrue(result2.contains("Saved journal $today"))
+        assertTrue(result3.contains("Saved journal $today"))
+        assertTrue(result4.contains("Saved journal $today"))
+    }
+
+    @Test
+    fun journalWriteFailureRecordsFailedDiagnosticAndSystemPromptIncludesJournalNote() = runTest {
+        val env = object : ToolExecutionEnvironment by RecordingEnv() {
+            val recorded = mutableListOf<Pair<DiagnosticAction, Boolean>>()
+            override suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean) {
+                recorded += action to ok
+            }
+            override suspend fun journalWrite(date: String, title: String, body: String): String =
+                "Error: Journal entry could not be saved."
+        }
+        var capturedSystem = ""
+        val gateway = object : ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                capturedSystem = messages.firstOrNull { it.role == "system" }?.content.orEmpty()
+                return Result.success(LlmTurnResponse(content = "OK"))
+            }
+        }
+        val orchestrator = ToolCallingOrchestrator(gateway, env)
+        val writeRes = orchestrator.executeToolCall(
+            OpenAiToolCall("jw", function = OpenAiToolCallFunction(
+                "journal_write", """{"title":"Check","body":"Body"}""",
+            )),
+            AppSettings(),
+            emptyMap(),
+        )
+        assertTrue(writeRes.startsWith("Error:"))
+        assertEquals(listOf(DiagnosticAction.TOOL_CALL to false), env.recorded)
+
+        orchestrator.runConversation(
+            settings = AppSettings(llmApiKey = "sk-test-12345678"),
+            initialMessages = listOf(
+                OpenAiChatMessage(role = "system", content = "You are ADHD."),
+                OpenAiChatMessage(role = "user", content = "Write a journal entry"),
+            ),
+        )
+        assertTrue(capturedSystem.contains("Journal note:"))
+        assertTrue(capturedSystem.contains("journal_write"))
     }
 
     @Test

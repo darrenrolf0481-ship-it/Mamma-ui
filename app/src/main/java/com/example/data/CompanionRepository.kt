@@ -351,6 +351,36 @@ class CompanionRepository(
             recordDiagnostic(DiagnosticAction.JOURNAL_SAVE, ok = true)
         }
 
+    suspend fun saveOrAppendAssistantJournalEntry(date: String, title: String, body: String): Result<String> =
+        try {
+            val outcome = database.withTransaction {
+                val dao = database.journalDao()
+                val target = java.time.LocalDate.parse(date.trim()).toString()
+                val merged = mergeAssistantJournalEntry(
+                    existing = dao.find(target),
+                    targetDate = target,
+                    title = title,
+                    body = body,
+                    nowMillis = System.currentTimeMillis(),
+                )
+                if (merged.kind != AssistantJournalWriteKind.ALREADY_PRESENT) {
+                    dao.upsert(merged.entry)
+                    recordDiagnostic(DiagnosticAction.JOURNAL_SAVE, ok = true)
+                }
+                merged
+            }
+            val target = outcome.entry.date
+            val message = when (outcome.kind) {
+                AssistantJournalWriteKind.CREATED -> "Saved local journal entry for $target."
+                AssistantJournalWriteKind.APPENDED -> "Appended to local journal entry for $target."
+                AssistantJournalWriteKind.ALREADY_PRESENT -> "Local journal entry for $target already includes this reflection."
+            }
+            Result.success(message)
+        } catch (e: Exception) {
+            recordDiagnostic(DiagnosticAction.JOURNAL_SAVE, ok = false)
+            Result.failure(e)
+        }
+
     suspend fun deleteJournalEntry(date: String) {
         database.journalDao().deleteByDate(date)
         recordDiagnostic(DiagnosticAction.JOURNAL_DELETE, ok = true)
@@ -1158,12 +1188,14 @@ class CompanionRepository(
         }
 
         override suspend fun journalWrite(date: String, title: String, body: String): String {
-            try {
-                saveJournalEntry(null, date, transient.redact(title), transient.redact(body))
-            } catch (_: IllegalStateException) {
-                return "Journal entry could not be created. Existing days must be edited in Journal."
-            }
-            return "Saved local journal entry for $date."
+            return saveOrAppendAssistantJournalEntry(
+                date = date,
+                title = transient.redact(title),
+                body = transient.redact(body),
+            ).fold(
+                onSuccess = { it },
+                onFailure = { "Error: Journal entry could not be saved (${it.message ?: "invalid date or storage error"})." },
+            )
         }
 
         override suspend fun readDeviceStatus(): Result<String> =
