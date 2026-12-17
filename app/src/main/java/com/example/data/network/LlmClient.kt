@@ -267,7 +267,7 @@ class LlmClient : ChatCompletionGateway {
 
         try {
             client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "LLM").orEmpty()
                 if (!response.isSuccessful) {
                     val parsedError = try {
                         responseAdapter.fromJson(rawBody)?.error?.message

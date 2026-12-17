@@ -1,5 +1,7 @@
 package com.example.tools
 
+import com.example.data.network.MAX_API_RESPONSE_BYTES
+import com.example.data.network.readStringBounded
 import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor
 import com.example.security.EndpointValidator
@@ -67,7 +69,7 @@ class GitHubReadClient {
         val request = buildGetRequest(url = urlResult.getOrThrow(), pat = pat)
         try {
             client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "GitHub").orEmpty()
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(IOException(formatGitHubError(response.code, rawBody)))
                 }
@@ -130,7 +132,7 @@ class GitHubReadClient {
         val request = buildGetRequest(url = urlResult.getOrThrow(), pat = pat)
         try {
             client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "GitHub").orEmpty()
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(IOException(formatGitHubError(response.code, rawBody)))
                 }

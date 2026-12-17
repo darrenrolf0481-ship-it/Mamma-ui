@@ -1,5 +1,7 @@
 package com.example.tools
 
+import com.example.data.network.MAX_API_RESPONSE_BYTES
+import com.example.data.network.readStringBounded
 import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor
 import com.example.security.EndpointValidator
@@ -155,7 +157,7 @@ class SupermemoryClient(
 
         try {
             httpClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "Supermemory").orEmpty()
                 if (!response.isSuccessful) {
                     val safeDetail = extractErrorDetail(rawBody)
                         ?.let { DiagnosticRedactor.redactSecrets(it).take(140) }
@@ -210,7 +212,7 @@ class SupermemoryClient(
 
         try {
             client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "Supermemory").orEmpty()
                 if (!response.isSuccessful) {
                     val safeDetail = extractErrorDetail(rawBody)
                         ?.let { DiagnosticRedactor.redactSecrets(it).take(140) }

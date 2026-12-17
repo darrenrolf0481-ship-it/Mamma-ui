@@ -1,6 +1,8 @@
 package com.example.discord
 
 import com.example.data.DocumentStorageManager
+import com.example.data.network.MAX_API_RESPONSE_BYTES
+import com.example.data.network.readStringBounded
 import com.example.security.AppSettings
 import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
@@ -293,7 +295,7 @@ class DiscordGatewayClient(
         response.header("Retry-After")?.trim()?.toDoubleOrNull()?.let { seconds ->
             return (seconds * 1000).toLong().coerceIn(MIN_RETRY_DELAY_MS, MAX_RETRY_DELAY_MS)
         }
-        val body = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+        val body = runCatching { response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "Discord").orEmpty() }.getOrDefault("")
         val seconds = runCatching {
             (mapAdapter.fromJson(body)?.get("retry_after") as? Number)?.toDouble()
         }.getOrNull() ?: return DEFAULT_RETRY_DELAY_MS

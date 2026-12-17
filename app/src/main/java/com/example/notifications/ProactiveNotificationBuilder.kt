@@ -13,6 +13,8 @@ import androidx.core.content.ContextCompat
 import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.MainActivity
 import com.example.security.DiagnosticRedactor
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -111,6 +113,19 @@ object ProactiveNotificationBuilder {
 
     const val EXTRA_TARGET_TAB = "com.aistudio.mamacompanion.extra.TARGET_TAB"
     const val EXTRA_PROMPT_DRAFT = "com.aistudio.mamacompanion.extra.PROMPT_DRAFT"
+    const val EXTRA_INTERNAL_NONCE = "com.aistudio.mamacompanion.extra.INTERNAL_NONCE"
+
+    /** Per-process cryptographic nonce verifying notification deep-link intents originated inside this app. */
+    private val processNonceBytes: ByteArray = ByteArray(16).also { SecureRandom().nextBytes(it) }
+    private val processNonceHex: String = processNonceBytes.joinToString("") { "%02x".format(it) }
+
+    fun isVerifiedInternalIntent(intent: Intent?): Boolean {
+        val provided = intent?.getStringExtra(EXTRA_INTERNAL_NONCE) ?: return false
+        return MessageDigest.isEqual(
+            provided.toByteArray(Charsets.UTF_8),
+            processNonceHex.toByteArray(Charsets.UTF_8),
+        )
+    }
 
     fun createLaunchIntent(
         context: Context,
@@ -119,6 +134,7 @@ object ProactiveNotificationBuilder {
     ): Intent {
         return Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_INTERNAL_NONCE, processNonceHex)
             putExtra(EXTRA_TARGET_TAB, destination.wireName)
             val safeDraft = promptDraft?.let {
                 ProactiveNotificationPolicy.sanitize(it, ProactiveNotificationPolicy.MAX_PROMPT_DRAFT_CHARS)

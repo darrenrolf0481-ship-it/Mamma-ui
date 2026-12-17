@@ -171,6 +171,7 @@ fun SettingsStatusScreen(
     avatarReaction: AvatarReactionEvent = AvatarReactionEvent(),
     onUpdateAvatar: (AvatarState) -> Unit = {},
     onAskAiToCustomizeAvatar: () -> Unit = {},
+    agentGatewayPanel: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -275,6 +276,11 @@ fun SettingsStatusScreen(
                     }
                 }
             }
+        }
+
+        // Local Agent Gateway Card
+        item(key = "local_agent_gateway_card") {
+            agentGatewayPanel()
         }
 
         // Local Counts Card
@@ -602,7 +608,7 @@ fun SettingsStatusScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Attach recent daily journal entries on Send.",
+                                text = "Attach recent journal entries and enable assistant journal read/write tools.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aistudio.mamacompanion.kxtrmv.R
+import com.example.agent.rememberMamaAgentSession
 import com.example.ai.configureAppCheck
 import com.example.ui.BannerNotice
 import com.example.ui.CompanionTab
@@ -128,10 +129,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun captureNotificationIntent(intent: Intent?) {
+        // Security: reject external apps spoofing notification deep-link extras or injecting prompt drafts.
+        if (!ProactiveNotificationBuilder.isVerifiedInternalIntent(intent)) return
         val dest = NotificationDestination.fromWireOrNull(
             intent?.getStringExtra(ProactiveNotificationBuilder.EXTRA_TARGET_TAB)
         ) ?: return
         val draft = intent?.getStringExtra(ProactiveNotificationBuilder.EXTRA_PROMPT_DRAFT)
+            ?.let {
+                com.example.notifications.ProactiveNotificationPolicy.sanitize(
+                    it,
+                    com.example.notifications.ProactiveNotificationPolicy.MAX_PROMPT_DRAFT_CHARS,
+                )
+            }
             ?.takeIf { it.isNotBlank() }
         pendingDeepLink.value = NotificationDeepLink(
             id = ++deepLinkSeq,
@@ -249,6 +258,7 @@ fun MamaCompanionApp(
     val avatarReaction by viewModel.avatarReaction.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val preview by viewModel.restorePreview.collectAsStateWithLifecycle()
+    val agentSession = rememberMamaAgentSession(viewModel)
     val tabs = rememberSaveableStateHolder()
 
     LaunchedEffect(deepLink?.id) {
@@ -509,6 +519,7 @@ fun MamaCompanionApp(
                                         avatarReaction = avatarReaction,
                                         onUpdateAvatar = viewModel::updateAvatar,
                                         onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,
+                                        agentGatewayPanel = { agentSession.Panel() },
                                     )
                                 }
                             }

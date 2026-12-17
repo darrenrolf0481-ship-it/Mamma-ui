@@ -127,15 +127,31 @@ object EndpointValidator {
         ) {
             return true
         }
+        if (isIpv6Literal && host.startsWith("::ffff:")) {
+            val mapped = host.removePrefix("::ffff:")
+            if (mapped.isNotEmpty() && isPrivateOrLocalHost(mapped)) return true
+        }
+        // Reject single-integer / hex / octal non-standard IP literals (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+        if (host.all { it.isDigit() } || host.startsWith("0x")) {
+            return true
+        }
         val ipv4Parts = host.split('.')
-        if (ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull() in 0..255 }) {
-            val a = ipv4Parts[0].toInt()
-            val b = ipv4Parts[1].toInt()
-            if (a == 0 || a == 10 || a == 127) return true
-            if (a == 169 && b == 254) return true
-            if (a == 172 && b in 16..31) return true
-            if (a == 192 && b == 168) return true
-            if (a == 100 && b in 64..127) return true
+        if (ipv4Parts.size == 4 && ipv4Parts.all { part ->
+                part.isNotEmpty() && (part.all { it.isDigit() } || part.startsWith("0x"))
+            }
+        ) {
+            if (ipv4Parts.any { it.startsWith("0x") || (it.length > 1 && it.startsWith("0")) }) {
+                return true
+            }
+            if (ipv4Parts.all { it.toIntOrNull() in 0..255 }) {
+                val a = ipv4Parts[0].toInt()
+                val b = ipv4Parts[1].toInt()
+                if (a == 0 || a == 10 || a == 127) return true
+                if (a == 169 && b == 254) return true
+                if (a == 172 && b in 16..31) return true
+                if (a == 192 && b == 168) return true
+                if (a == 100 && b in 64..127) return true
+            }
         }
         return false
     }

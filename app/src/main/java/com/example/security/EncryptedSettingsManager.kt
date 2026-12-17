@@ -111,10 +111,11 @@ data class AppSettings(
         WebSearchProvider.OPENROUTER_SONAR -> {
             val searchKey = perplexityApiKey.trim()
             val chatKey = llmApiKey.trim()
+            val isOpenRouterEndpoint = EndpointValidator.validateOpenRouterEndpoint(llmEndpointUrl) is UrlValidationResult.Valid
             when {
                 searchKey.startsWith("sk-or-") -> searchKey
-                chatKey.isNotBlank() -> chatKey
-                else -> searchKey
+                isOpenRouterEndpoint && chatKey.startsWith("sk-or-") -> chatKey
+                else -> ""
             }
         }
         WebSearchProvider.PERPLEXITY_SEARCH,

@@ -1,5 +1,7 @@
 package com.example.tools
 
+import com.example.data.network.MAX_API_RESPONSE_BYTES
+import com.example.data.network.readStringBounded
 import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor
 import com.example.security.EndpointValidator
@@ -101,7 +103,7 @@ class PerplexityClient(
 
         return try {
             client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "Web search").orEmpty()
                 if (!response.isSuccessful) {
                     val errorDetail = extractErrorMessage(rawBody)
                     val safeDetail = errorDetail
@@ -149,7 +151,7 @@ class PerplexityClient(
 
         return try {
             client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "Web search").orEmpty()
                 if (!response.isSuccessful) {
                     val errorDetail = extractErrorMessage(rawBody)
                     val safeDetail = errorDetail
@@ -202,7 +204,7 @@ class PerplexityClient(
 
         return try {
             client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "Web search").orEmpty()
                 if (!response.isSuccessful) {
                     val errorDetail = extractErrorMessage(rawBody)
                     val safeDetail = errorDetail

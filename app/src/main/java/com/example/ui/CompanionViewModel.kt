@@ -297,7 +297,38 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         triggerAvatarReaction(type = event.type, badgeText = event.badgeText)
     }
 
+    private var activeChatJob: kotlinx.coroutines.Job? = null
+
     fun sendChatMessage() = submitMessage(_draft.value, fromComposer = true)
+
+    fun cancelActiveChatTurn() {
+        activeChatJob?.cancel()
+    }
+
+    /** Submits a single-flight chat turn from the local agent gateway (never attaches sensors/camera). */
+    suspend fun sendGatewayChat(rawPrompt: String): Result<String> {
+        val text = rawPrompt.trim()
+        if (text.isEmpty()) return Result.failure(IllegalArgumentException("Prompt cannot be empty."))
+        if (_isSendingChat.value) return Result.failure(IllegalStateException("Mama is already replying."))
+        if (!settings.value.isLlmReady) {
+            return Result.failure(IllegalStateException("Configure the model and API key in Settings first."))
+        }
+        _isSendingChat.value = true
+        return try {
+            val result = repository.sendUserMessage(
+                userText = text,
+                attachedCameraJpeg = null,
+                location = null,
+                allowSensors = false,
+                attachments = emptyList(),
+            )
+            result.map {
+                chatMessages.value.lastOrNull { it.role == "assistant" }?.content ?: "Done."
+            }
+        } finally {
+            _isSendingChat.value = false
+        }
+    }
 
     private fun submitMessage(text: String, fromComposer: Boolean) {
         if (_isSendingChat.value) return
@@ -322,7 +353,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         if (promptReaction != AvatarReactionType.IDLE) {
             triggerAvatarReaction(promptReaction)
         }
-        viewModelScope.launch {
+        activeChatJob = viewModelScope.launch {
             val result = attempt {
                 repository.sendUserMessage(
                     userText = text,

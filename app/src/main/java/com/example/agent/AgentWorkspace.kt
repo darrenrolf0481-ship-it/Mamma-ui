@@ -1,0 +1,153 @@
+package com.example.agent
+
+import com.example.data.local.ChatMessageEntity
+import com.example.data.local.JournalEntryEntity
+import com.example.data.local.MemoryEntity
+import com.example.ui.CompanionViewModel
+
+internal interface MamaGatewayBackend {
+    fun isSending(): Boolean
+    fun messages(): List<ChatMessageEntity>
+    fun memories(): List<MemoryEntity>
+    fun journals(): List<JournalEntryEntity>
+    fun cancelActiveChat()
+    suspend fun sendChat(prompt: String): Result<String>
+}
+
+internal class ViewModelMamaGatewayBackend(private val vm: CompanionViewModel) : MamaGatewayBackend {
+    override fun isSending(): Boolean = vm.isSendingChat.value
+    override fun messages(): List<ChatMessageEntity> = vm.chatMessages.value
+    override fun memories(): List<MemoryEntity> = vm.memories.value
+    override fun journals(): List<JournalEntryEntity> = vm.journalEntries.value
+    override fun cancelActiveChat() = vm.cancelActiveChatTurn()
+    override suspend fun sendChat(prompt: String): Result<String> = vm.sendGatewayChat(prompt)
+}
+
+internal class AgentWorkspace(
+    private val backend: MamaGatewayBackend,
+    val breaker: AgentCircuitBreaker = AgentCircuitBreaker(onTrip = { backend.cancelActiveChat() }),
+    private val onRevokeChatToken: ((String) -> String)? = null,
+    private val ttlRemainingProvider: (() -> Long)? = null,
+    private val lastIncidentLogProvider: (() -> String)? = null
+) {
+    private val tools = AgentTools()
+
+    init {
+        tools.tool(
+            "status",
+            "Inspect Mama's gateway scope, TTL, turn guard, and counts (never exposes secrets).",
+            requiredScope = TokenScope.READ_CHAT
+        ) { callerScope ->
+            val snap = breaker.snapshot()
+            json(
+                "companion" to "Mama",
+                "tokenScope" to callerScope.wireName,
+                "ttlRemainingSec" to (ttlRemainingProvider?.invoke() ?: 0L),
+                "isSending" to backend.isSending(),
+                "messageCount" to backend.messages().size,
+                "memoryCount" to backend.memories().size,
+                "journalCount" to backend.journals().size,
+                "lastIncidentLog" to (lastIncidentLogProvider?.invoke() ?: ""),
+                "breaker" to json(
+                    "turnsUsed" to snap.turnsUsed,
+                    "maxTurns" to snap.maxTurns,
+                    "burstCount" to snap.burstCount,
+                    "burstLimit" to snap.burstLimit,
+                    "tripped" to snap.tripped,
+                    "tripReason" to snap.tripReason
+                )
+            )
+        }
+
+        tools.tool(
+            "messages",
+            "Read recent Mama chat messages.",
+            count("limit", min = 1, max = 50, required = false),
+            requiredScope = TokenScope.READ_CHAT
+        ) { _ ->
+            val limit = optInt("limit", 20)
+            json(
+                "messages" to backend.messages().takeLast(limit).map { m ->
+                    json("id" to m.id, "role" to m.role, "content" to m.content, "createdAt" to m.createdAt)
+                }
+            )
+        }
+
+        tools.tool(
+            "memories",
+            "Read or search Mama's local Memory Vault (read-only).",
+            string("query", required = false, max = 200),
+            count("limit", min = 1, max = 50, required = false),
+            requiredScope = TokenScope.READ_CHAT
+        ) { _ ->
+            val q = optString("query", "").trim().lowercase()
+            val limit = optInt("limit", 20)
+            val rows = backend.memories().filter {
+                q.isEmpty() || it.title.lowercase().contains(q) || it.body.lowercase().contains(q) || it.tags.lowercase().contains(q)
+            }.take(limit)
+            json(
+                "memories" to rows.map { m ->
+                    json("id" to m.id, "title" to m.title, "body" to m.body, "tags" to m.tags, "pinned" to m.pinned)
+                }
+            )
+        }
+
+        tools.tool(
+            "journals",
+            "Read recent Mama daily journal entries (read-only).",
+            count("limit", min = 1, max = 30, required = false),
+            requiredScope = TokenScope.READ_CHAT
+        ) { _ ->
+            val limit = optInt("limit", 10)
+            json(
+                "journals" to backend.journals().take(limit).map { j ->
+                    json("date" to j.date, "title" to j.title, "body" to j.body, "updatedAt" to j.updatedAt)
+                }
+            )
+        }
+
+        tools.tool(
+            "send_chat",
+            "Send a direct chat turn to Mama (loop-guarded, single-flight, no autonomous sensors).",
+            string("prompt", required = true, max = 8_000),
+            requiredScope = TokenScope.READ_CHAT
+        ) { _ ->
+            if (backend.isSending()) throw AgentError("busy", "Mama is already replying.", 409)
+            breaker.acquireTurn()
+            val result = backend.sendChat(reqString("prompt"))
+            result.fold(
+                onSuccess = { reply ->
+                    breaker.recordOutcome(true)
+                    json("reply" to reply)
+                },
+                onFailure = { err ->
+                    breaker.recordOutcome(false)
+                    throw AgentError("chat_failed", err.message ?: "Chat turn failed.", 502)
+                }
+            )
+        }
+
+        tools.tool(
+            "stop_chat",
+            "Cancel an active Mama chat turn.",
+            requiredScope = TokenScope.READ_CHAT
+        ) { _ ->
+            backend.cancelActiveChat()
+            json("stopped" to true)
+        }
+
+        tools.tool(
+            "revoke_chat_token",
+            "Operator kill switch: hard-revoke ONLY the bridged chat_read token (instant 401).",
+            string("reason", required = false, max = 120),
+            requiredScope = TokenScope.ADMIN_CLI
+        ) { _ ->
+            val reason = optString("reason", "operator_yanked_chat").ifBlank { "operator_yanked_chat" }
+            val logPath = onRevokeChatToken?.invoke(reason) ?: ""
+            json("revoked" to true, "scope" to TokenScope.READ_CHAT.wireName, "incidentLog" to logPath)
+        }
+    }
+
+    suspend fun dispatch(request: Map<String, Any?>, callerScope: TokenScope = TokenScope.ADMIN_CLI): Map<String, Any?> =
+        tools.dispatch(request, callerScope)
+}

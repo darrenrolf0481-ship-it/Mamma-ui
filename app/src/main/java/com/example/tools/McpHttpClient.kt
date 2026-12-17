@@ -1,5 +1,7 @@
 package com.example.tools
 
+import com.example.data.network.MAX_API_RESPONSE_BYTES
+import com.example.data.network.readStringBounded
 import com.example.security.DiagnosticRedactor
 import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
@@ -213,7 +215,7 @@ class McpHttpClient {
 
         return try {
             client.newCall(builder.build()).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "MCP").orEmpty()
                 if (!response.isSuccessful) {
                     return Result.failure(IOException("MCP server returned HTTP ${response.code}."))
                 }
