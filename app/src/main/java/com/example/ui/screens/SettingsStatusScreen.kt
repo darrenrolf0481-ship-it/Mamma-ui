@@ -81,6 +81,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import com.aistudio.mamacompanion.kxtrmv.R
+import com.example.alarm.MamaAlarmClockCard
 import com.example.avatar.AvatarReactionEvent
 import com.example.avatar.AvatarState
 import com.example.bio.BioRuntimeStatus
@@ -281,6 +282,11 @@ fun SettingsStatusScreen(
         // Local Agent Gateway Card
         item(key = "local_agent_gateway_card") {
             agentGatewayPanel()
+        }
+
+        // Mama's Home Alarm Clock Card (OFF by default, native Android JobScheduler)
+        item(key = "mama_home_alarm_clock_card") {
+            MamaAlarmClockCard()
         }
 
         // Local Counts Card

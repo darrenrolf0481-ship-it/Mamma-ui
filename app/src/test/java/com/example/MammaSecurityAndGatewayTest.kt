@@ -5,6 +5,9 @@ import com.example.agent.AgentError
 import com.example.agent.AgentWorkspace
 import com.example.agent.LocalAgentServer
 import com.example.agent.MamaGatewayBackend
+import com.example.alarm.MamaAlarmId
+import com.example.alarm.MamaAlarmPolicy
+import com.example.alarm.MamaAlarmSnapshot
 import com.example.agent.json
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.JournalEntryEntity
@@ -172,6 +175,108 @@ class MammaSecurityAndGatewayTest {
         } finally {
             server.close()
             incidentDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mamaHomeAlarmClockEnforcesQuietHoursTimeoutAndJournalWrites() = runBlocking {
+        val logDir = Files.createTempDirectory("mama_alarm_logs_").toFile()
+        try {
+            // 1. Scheduling math: 07:00 -> 08:00 is 1h; 08:00 -> next day 08:00 is 24h; weekly Sun 18:00
+            val morningBefore = java.time.ZonedDateTime.of(2026, 12, 17, 7, 0, 0, 0, java.time.ZoneOffset.UTC)
+            assertEquals(3_600_000L, MamaAlarmPolicy.computeNextDelayMillis(MamaAlarmId.MORNING_CHECK, morningBefore))
+            val morningAt = java.time.ZonedDateTime.of(2026, 12, 17, 8, 0, 0, 0, java.time.ZoneOffset.UTC)
+            assertEquals(24 * 3_600_000L, MamaAlarmPolicy.computeNextDelayMillis(MamaAlarmId.MORNING_CHECK, morningAt))
+            assertTrue(MamaAlarmPolicy.computeNextDelayMillis(MamaAlarmId.WEEKLY_DIGEST, morningBefore) >= 3_600_000L)
+
+            // 2. Quiet hours 23:00-07:00 skips wake unless overrideQuietHours=true
+            val lateNight = java.time.ZonedDateTime.of(2026, 12, 17, 23, 30, 0, 0, java.time.ZoneOffset.UTC)
+            var writes = 0
+            val skipped = MamaAlarmPolicy.executeWake(
+                alarm = MamaAlarmId.MORNING_CHECK,
+                overrideQuietHours = false,
+                useAiReflection = true,
+                trigger = "scheduled_alarm",
+                localNow = lateNight,
+                logDir = logDir,
+                readSnapshot = { MamaAlarmSnapshot(5, 2) },
+                writeJournal = { _, _, _ -> writes++ },
+                completeSingleTurnAi = { "should not run" }
+            )
+            assertEquals("skipped_quiet_hours", skipped.status)
+            assertEquals(0, writes)
+
+            // 3. Daytime wake with AI reflection writes to journal and logs dual JSONL receipts
+            val eightAm = java.time.ZonedDateTime.of(2026, 12, 17, 8, 0, 0, 0, java.time.ZoneOffset.UTC)
+            var savedTitle = ""
+            var savedBody = ""
+            val okAi = MamaAlarmPolicy.executeWake(
+                alarm = MamaAlarmId.MORNING_CHECK,
+                overrideQuietHours = false,
+                useAiReflection = true,
+                trigger = "scheduled_alarm",
+                localNow = eightAm,
+                logDir = logDir,
+                readSnapshot = { MamaAlarmSnapshot(12, 4, listOf("Porch Light")) },
+                writeJournal = { _, title, body ->
+                    writes++
+                    savedTitle = title
+                    savedBody = body
+                },
+                completeSingleTurnAi = { "Good morning — resonance steady, porch light on." }
+            )
+            assertEquals("ok", okAi.status)
+            assertTrue(okAi.usedAi)
+            assertEquals(1, writes)
+            assertTrue(savedTitle.contains("Morning Check"))
+            assertTrue(savedBody.contains("porch light on"))
+
+            // 4. Offline fallback still writes local check-in cleanly
+            val okFallback = MamaAlarmPolicy.executeWake(
+                alarm = MamaAlarmId.NIGHTLY_CONSOLIDATION,
+                overrideQuietHours = false,
+                useAiReflection = true,
+                trigger = "scheduled_alarm",
+                localNow = java.time.ZonedDateTime.of(2026, 12, 17, 22, 0, 0, 0, java.time.ZoneOffset.UTC),
+                logDir = logDir,
+                readSnapshot = { MamaAlarmSnapshot(12, 5) },
+                writeJournal = { _, _, body ->
+                    writes++
+                    savedBody = body
+                },
+                completeSingleTurnAi = { null }
+            )
+            assertEquals("ok", okFallback.status)
+            assertFalse(okFallback.usedAi)
+            assertEquals(2, writes)
+            assertTrue(savedBody.contains("12 memories"))
+
+            // 5. Hard wake timeout returns cleanly and goes back to sleep
+            val timedOut = MamaAlarmPolicy.executeWake(
+                alarm = MamaAlarmId.WEEKLY_DIGEST,
+                overrideQuietHours = true,
+                useAiReflection = true,
+                trigger = "manual_ui",
+                localNow = eightAm,
+                logDir = logDir,
+                timeoutMs = 1_000L,
+                readSnapshot = { MamaAlarmSnapshot(1, 1) },
+                writeJournal = { _, _, _ -> },
+                completeSingleTurnAi = {
+                    kotlinx.coroutines.delay(5_000L)
+                    "too late"
+                }
+            )
+            assertEquals("timeout", timedOut.status)
+
+            // 6. Dual metadata-only JSONL receipts written
+            val loungeLog = File(logDir, "starcity_lounge_runs.jsonl")
+            val shadowLog = File(logDir, "mamma_shadow_runs.jsonl")
+            assertTrue(loungeLog.isFile)
+            assertTrue(shadowLog.isFile)
+            assertTrue(shadowLog.readText().contains("mama_home_alarm"))
+        } finally {
+            logDir.deleteRecursively()
         }
     }
 }
