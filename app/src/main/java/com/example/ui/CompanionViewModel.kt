@@ -309,6 +309,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Submits a single-flight chat turn from the local agent gateway (never attaches sensors/camera). */
+    suspend fun gatewayMessagesSnapshot(limit: Int = 50): List<ChatMessageEntity> =
+        repository.recentChatMessagesSnapshot(limit)
+
     suspend fun sendGatewayChat(rawPrompt: String): Result<String> {
         val text = rawPrompt.trim()
         if (text.isEmpty()) return Result.failure(IllegalArgumentException("Prompt cannot be empty."))
@@ -316,6 +319,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         if (!settings.value.isLlmReady) {
             return Result.failure(IllegalStateException("Configure the model and API key in Settings first."))
         }
+        val previousId = repository.recentChatMessagesSnapshot(10).lastOrNull { it.role == "assistant" }?.id
         _isSendingChat.value = true
         return try {
             val result = repository.sendUserMessage(
@@ -326,7 +330,12 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 attachments = emptyList(),
             )
             result.map {
-                chatMessages.value.lastOrNull { it.role == "assistant" }?.content ?: "Done."
+                val fresh = repository.recentChatMessagesSnapshot(10).lastOrNull { it.role == "assistant" }
+                if (fresh != null && fresh.id != previousId) {
+                    fresh.content
+                } else {
+                    fresh?.content ?: "Done."
+                }
             }
         } finally {
             _isSendingChat.value = false

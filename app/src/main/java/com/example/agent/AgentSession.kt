@@ -212,7 +212,11 @@ internal class MamaAgentSession(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Filled.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Local Agent Gateway (MCP / Direct Channel)", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Local Agent Gateway (MCP / Direct Channel)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     Text(
                         text = if (active != null) "ACTIVE" else "OFF",
@@ -243,13 +247,24 @@ internal class MamaAgentSession(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("127.0.0.1:${active.port}", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace)
+                            Text(
+                                "127.0.0.1:${active.port}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Icon(
+                                    Icons.Filled.Timer,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
                                 Text(
                                     "TTL %02d:%02d • %d/%d".format(mins, secs, breakerState.turnsUsed, breakerState.maxTurns),
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -263,7 +278,12 @@ internal class MamaAgentSession(
                                 )
                                 if (!chatRevoked) {
                                     SelectionContainer {
-                                        Text(active.chatToken, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                        Text(
+                                            active.chatToken,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
                                     }
                                 }
                             }
@@ -271,7 +291,12 @@ internal class MamaAgentSession(
                                 IconButton(onClick = {
                                     copyText(ctx, "Mama Chat Token", "export MAMA_PORT=${active.port} MAMA_TOKEN=${active.chatToken}")
                                 }) {
-                                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copy chat token", modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        Icons.Filled.ContentCopy,
+                                        contentDescription = "Copy chat token",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
@@ -289,15 +314,29 @@ internal class MamaAgentSession(
 
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Operator Admin Token (admin_cli — private)", style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    "Operator Admin Token (admin_cli — private)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 SelectionContainer {
-                                    Text(active.adminToken, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                    Text(
+                                        active.adminToken,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
                                 }
                             }
                             IconButton(onClick = {
                                 copyText(ctx, "Mama Admin Token", "export MAMA_PORT=${active.port} MAMA_TOKEN=${active.adminToken}")
                             }) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy admin token", modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Filled.ContentCopy,
+                                    contentDescription = "Copy admin token",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }

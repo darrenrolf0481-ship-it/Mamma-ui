@@ -73,7 +73,11 @@ fun MamaAlarmClockCard(modifier: Modifier = Modifier) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(Icons.Filled.Alarm, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Mama's Alarm Clock (Home)", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Mama's Alarm Clock (Home)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
                 Text(
                     text = if (state.anyEnabled) "ACTIVE" else "OFF",
@@ -96,7 +100,11 @@ fun MamaAlarmClockCard(modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Use AI reflection on wake", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Use AI reflection on wake",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                     Text(
                         "1 bounded turn via Mama's configured LLM (falls back to local check-in if offline).",
                         style = MaterialTheme.typography.bodySmall,
@@ -125,7 +133,11 @@ fun MamaAlarmClockCard(modifier: Modifier = Modifier) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.alarm.title, style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                item.alarm.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                             Text(
                                 "${item.alarm.scheduleLabel} • ≤60s wake • 1 turn max",
                                 style = MaterialTheme.typography.bodySmall,

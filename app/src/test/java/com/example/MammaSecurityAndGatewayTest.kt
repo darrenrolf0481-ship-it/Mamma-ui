@@ -35,7 +35,7 @@ class MammaSecurityAndGatewayTest {
 
     private class FakeBackend : MamaGatewayBackend {
         override fun isSending(): Boolean = false
-        override fun messages(): List<ChatMessageEntity> = emptyList()
+        override suspend fun messages(limit: Int): List<ChatMessageEntity> = emptyList()
         override fun memories(): List<MemoryEntity> = emptyList()
         override fun journals(): List<JournalEntryEntity> = emptyList()
         override fun cancelActiveChat() = Unit
