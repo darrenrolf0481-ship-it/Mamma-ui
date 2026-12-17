@@ -1084,7 +1084,8 @@ class CompanionRepository(
                 .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
             val supermemoryReady = currentSettings.supermemoryEnabled &&
                 currentSettings.supermemoryApiKey.isNotBlank() &&
-                EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid
+                EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid &&
+                !ToolCallingOrchestrator.isOtherCompanionTag(effectiveTag)
             val supermemoryHits = if (query.isNotBlank() && supermemoryReady) {
                 val recallResult = supermemoryClient.searchForContext(
                     query = query,
@@ -1098,11 +1099,22 @@ class CompanionRepository(
                 emptyList()
             }
 
+            val journalMatches = if (currentSettings.includeJournalContext) {
+                matchLocalJournals(
+                    allJournals = database.journalDao().getAllOnce(),
+                    tokens = tokens,
+                    limit = 3,
+                )
+            } else {
+                emptyList()
+            }
+
             return formatUnifiedMemorySearchResults(
                 localMatches = localMatches,
                 supermemoryHits = supermemoryHits,
                 hasAnyLocalMemories = all.isNotEmpty(),
                 supermemoryReady = supermemoryReady,
+                journalMatches = journalMatches,
             )
         }
 
@@ -1124,7 +1136,8 @@ class CompanionRepository(
                 .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
             val supermemoryReady = currentSettings.supermemoryEnabled &&
                 currentSettings.supermemoryApiKey.isNotBlank() &&
-                EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid
+                EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid &&
+                !ToolCallingOrchestrator.isOtherCompanionTag(effectiveTag)
             if (supermemoryReady) {
                 val mirrorContent = formatMemoryForSupermemory(
                     title = safeTitle,
@@ -1213,13 +1226,49 @@ class CompanionRepository(
             }
         }
 
-        override suspend fun journalWrite(date: String, title: String, body: String): String {
+        override suspend fun journalWriteLocalOnly(date: String, title: String, body: String): String {
             return saveOrAppendAssistantJournalEntry(
                 date = date,
                 title = transient.redact(title),
                 body = transient.redact(body),
             ).fold(
                 onSuccess = { it },
+                onFailure = { "Error: Journal entry could not be saved (${it.message ?: "invalid date or storage error"})." },
+            )
+        }
+
+        override suspend fun journalWrite(date: String, title: String, body: String): String {
+            val safeTitle = transient.redact(title)
+            val safeBody = transient.redact(body)
+            val localOutcome = saveOrAppendAssistantJournalEntry(
+                date = date,
+                title = safeTitle,
+                body = safeBody,
+            )
+            return localOutcome.fold(
+                onSuccess = { msg ->
+                    val alreadyPresent = msg.contains("already includes", ignoreCase = true)
+                    if (!alreadyPresent) {
+                        val currentSettings = settingsManager.current()
+                        val effectiveTag = currentSettings.supermemoryContainerTag
+                            .trim()
+                            .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
+                        val supermemoryReady = currentSettings.supermemoryEnabled &&
+                            currentSettings.supermemoryApiKey.isNotBlank() &&
+                            EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid &&
+                            !ToolCallingOrchestrator.isOtherCompanionTag(effectiveTag)
+                        if (supermemoryReady) {
+                            val mirrorContent = "[Journal $date] $safeTitle: $safeBody".trim()
+                            val mirrorResult = supermemoryClient.addMemory(
+                                content = mirrorContent,
+                                apiKey = currentSettings.supermemoryApiKey,
+                                containerTag = effectiveTag,
+                            )
+                            recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = mirrorResult.isSuccess)
+                        }
+                    }
+                    msg
+                },
                 onFailure = { "Error: Journal entry could not be saved (${it.message ?: "invalid date or storage error"})." },
             )
         }
@@ -1288,22 +1337,72 @@ class CompanionRepository(
             apiKey: String,
             containerTag: String,
             limit: Int,
-        ): Result<String> = supermemoryClient.searchMemories(
-            query = query,
-            apiKey = apiKey,
-            containerTag = containerTag,
-            limit = limit,
-        )
+        ): Result<String> {
+            val smRes = supermemoryClient.searchMemories(
+                query = query,
+                apiKey = apiKey,
+                containerTag = containerTag,
+                limit = limit,
+            )
+            val currentSettings = settingsManager.current()
+            if (!currentSettings.includeJournalContext || ToolCallingOrchestrator.isOtherCompanionTag(containerTag)) {
+                return smRes
+            }
+            val tokens = query.lowercase()
+                .split(Regex("[^a-z0-9]+"))
+                .filter { it.length >= 2 }
+                .toSet()
+            val journalMatches = matchLocalJournals(
+                allJournals = database.journalDao().getAllOnce(),
+                tokens = tokens,
+                limit = 3,
+            )
+            if (journalMatches.isEmpty()) return smRes
+            val journalSection = journalMatches.joinToString("\n") { j ->
+                "- [Journal ${j.date}] ${j.title}: ${j.body.take(400)}"
+            }
+            return smRes.map { smText ->
+                "$smText\n\nMatching on-device journal entries:\n$journalSection"
+            }
+        }
 
         override suspend fun supermemoryAdd(
             content: String,
             apiKey: String,
             containerTag: String,
-        ): Result<String> = supermemoryClient.addMemory(
-            content = content,
-            apiKey = apiKey,
-            containerTag = containerTag,
-        )
+        ): Result<String> {
+            val safeContent = transient.redact(content).trim()
+            val res = supermemoryClient.addMemory(
+                content = safeContent,
+                apiKey = apiKey,
+                containerTag = containerTag,
+            )
+            if (res.isSuccess && safeContent.isNotEmpty() && !ToolCallingOrchestrator.isOtherCompanionTag(containerTag)) {
+                val currentSettings = settingsManager.current()
+                if (currentSettings.includeMemoryContext) {
+                    val existing = database.memoryDao().getAllOnce()
+                    val normalizedNew = normalizeMemoryKey(safeContent)
+                    val alreadySaved = existing.any {
+                        normalizeMemoryKey(it.body) == normalizedNew ||
+                            normalizeMemoryKey("${it.title}: ${it.body}") == normalizedNew
+                    }
+                    if (!alreadySaved) {
+                        val firstLine = safeContent.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                        val localTitle = firstLine.take(64).ifBlank { "Memory" }
+                        saveMemory(
+                            existingId = null,
+                            title = localTitle,
+                            body = safeContent,
+                            tags = "supermemory",
+                            pinned = false,
+                            existingCreatedAt = null,
+                        )
+                    }
+                    return res.map { "$it\nSaved local copy to Memory Vault." }
+                }
+            }
+            return res
+        }
 
         override suspend fun notebookList(query: String, limit: Int): String {
             val all = database.notebookDao().getAllNotebooksOnce()
@@ -1579,11 +1678,30 @@ class CompanionRepository(
             }
         }.trim()
 
+        internal fun matchLocalJournals(
+            allJournals: List<JournalEntryEntity>,
+            tokens: Set<String>,
+            limit: Int = 3,
+        ): List<JournalEntryEntity> {
+            if (allJournals.isEmpty()) return emptyList()
+            if (tokens.isEmpty()) return allJournals.take(limit)
+            return allJournals.map { j ->
+                val haystack = "${j.date} ${j.title} ${j.body}".lowercase()
+                val score = tokens.count { token -> haystack.contains(token) }
+                j to score
+            }
+                .filter { it.second > 0 }
+                .sortedByDescending { it.second }
+                .map { it.first }
+                .take(limit)
+        }
+
         internal fun formatUnifiedMemorySearchResults(
             localMatches: List<MemoryEntity>,
             supermemoryHits: List<com.example.tools.SupermemoryHit>,
             hasAnyLocalMemories: Boolean,
             supermemoryReady: Boolean,
+            journalMatches: List<JournalEntryEntity> = emptyList(),
         ): String {
             val seen = mutableSetOf<String>()
             val lines = buildList {
@@ -1604,6 +1722,15 @@ class CompanionRepository(
                     if (snippet.isNotEmpty() && key !in seen) {
                         seen += key
                         add("- $snippet")
+                    }
+                }
+                journalMatches.forEach { j ->
+                    val snippet = j.body.trim().take(400)
+                    val entry = "[Journal ${j.date}] ${j.title}: $snippet"
+                    val key = normalizeMemoryKey(entry)
+                    if (snippet.isNotEmpty() && key !in seen) {
+                        seen += key
+                        add("- $entry")
                     }
                 }
             }

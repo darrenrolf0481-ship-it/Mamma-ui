@@ -11,9 +11,12 @@ import com.example.data.local.AppDatabase
 import com.example.data.mergeAssistantJournalEntry
 import com.example.data.network.LlmClient
 import com.example.data.network.OpenAiChatMessage
+import com.example.security.AppSettings
 import com.example.security.EncryptedSettingsManager
 import com.example.security.EndpointValidator
 import com.example.security.UrlValidationResult
+import com.example.tools.SupermemoryClient
+import com.example.tools.ToolCallingOrchestrator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -319,6 +322,7 @@ object MamaAlarmClock {
                 )
             },
             writeJournal = { dateIso, title, body ->
+                var wroteLocal = false
                 db.withTransaction {
                     val dao = db.journalDao()
                     val merged = mergeAssistantJournalEntry(
@@ -330,6 +334,30 @@ object MamaAlarmClock {
                     )
                     if (merged.kind != AssistantJournalWriteKind.ALREADY_PRESENT) {
                         dao.upsert(merged.entry)
+                        wroteLocal = true
+                    }
+                }
+                if (wroteLocal) {
+                    val settings = settingsManager.current()
+                    val effectiveTag = settings.supermemoryContainerTag
+                        .trim()
+                        .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
+                    val supermemoryReady = settings.supermemoryEnabled &&
+                        settings.supermemoryApiKey.isNotBlank() &&
+                        EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid &&
+                        !ToolCallingOrchestrator.isOtherCompanionTag(effectiveTag)
+                    if (supermemoryReady) {
+                        try {
+                            SupermemoryClient().addMemory(
+                                content = "[Journal $dateIso] $title: $body".trim(),
+                                apiKey = settings.supermemoryApiKey,
+                                containerTag = effectiveTag,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Best-effort cloud sync: never fail a local home alarm write when offline.
+                        }
                     }
                 }
             },

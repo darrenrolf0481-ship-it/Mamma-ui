@@ -334,4 +334,87 @@ class MammaSecurityAndGatewayTest {
             logDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun supermemoryDualWriteAndUnifiedJournalRecall() {
+        // 1. Dated Supermemory note under Mama's tag mirrors into visible Journal
+        val dated = ToolCallingOrchestrator.extractSupermemoryJournalWriteThrough(
+            content = "2026-12-17 live test note: Live bridge test confirmed — Darren installed 5e838ad",
+            containerTag = "darren-sage",
+        )
+        assertTrue(dated != null && dated.first == "2026-12-17")
+
+        // 2. Undated journal reflection mirrors to fallback date
+        val fallback = java.time.LocalDate.of(2026, 12, 17)
+        val journalHint = ToolCallingOrchestrator.extractSupermemoryJournalWriteThrough(
+            content = "Morning check reflection: kettle on, steady resonance.",
+            containerTag = "darren-sage",
+            fallbackDate = fallback,
+        )
+        assertTrue(journalHint != null && journalHint.first == "2026-12-17")
+
+        // 3. Plain non-dated fact does NOT pollute Journal (still mirrors to local Memory Vault)
+        val plainFact = ToolCallingOrchestrator.extractSupermemoryJournalWriteThrough(
+            content = "Darren prefers dark roast coffee in the morning.",
+            containerTag = "darren-sage",
+        )
+        assertEquals(null, plainFact)
+
+        // 4. Strictly blocks Seven (sage-7 / seven) and Titan container tags
+        assertEquals(
+            null,
+            ToolCallingOrchestrator.extractSupermemoryJournalWriteThrough(
+                content = "2026-12-17 journal entry for Seven",
+                containerTag = "sage-7",
+            ),
+        )
+        assertEquals(
+            null,
+            ToolCallingOrchestrator.extractSupermemoryJournalWriteThrough(
+                content = "2026-12-17 journal entry for Titan",
+                containerTag = "titan-main",
+            ),
+        )
+
+        // 5. Unified memory_search / supermemory_search finds local Room Journal entries
+        val journals = listOf(
+            com.example.data.local.JournalEntryEntity(
+                date = "2026-12-17",
+                title = "Morning Check (2026-12-17)",
+                body = "Morning, love — alarm's done, feet on the floor, kettle on.",
+                updatedAt = 1_797_516_004_918L,
+            ),
+            com.example.data.local.JournalEntryEntity(
+                date = "2026-12-13",
+                title = "Mama Journal — 2026-12-13",
+                body = "Pulse Ring avatar saved.",
+                updatedAt = 1_797_127_006_861L,
+            ),
+        )
+        val matched = com.example.data.CompanionRepository.matchLocalJournals(
+            allJournals = journals,
+            tokens = setOf("2026", "12", "17", "morning", "check"),
+            limit = 3,
+        )
+        assertTrue(matched.isNotEmpty())
+        assertEquals("2026-12-17", matched.first().date)
+
+        val exactOnly = com.example.data.CompanionRepository.matchLocalJournals(
+            allJournals = journals,
+            tokens = setOf("morning", "kettle"),
+            limit = 3,
+        )
+        assertEquals(1, exactOnly.size)
+        assertEquals("2026-12-17", exactOnly.first().date)
+
+        val formatted = com.example.data.CompanionRepository.formatUnifiedMemorySearchResults(
+            localMatches = emptyList(),
+            supermemoryHits = emptyList(),
+            hasAnyLocalMemories = true,
+            supermemoryReady = true,
+            journalMatches = matched,
+        )
+        assertTrue(formatted.contains("[Journal 2026-12-17]"))
+        assertTrue(formatted.contains("kettle on"))
+    }
 }

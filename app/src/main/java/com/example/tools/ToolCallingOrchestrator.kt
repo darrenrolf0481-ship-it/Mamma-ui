@@ -36,6 +36,8 @@ interface ToolExecutionEnvironment {
     ): String = "Document not found."
     suspend fun journalRead(date: String?, limit: Int): String
     suspend fun journalWrite(date: String, title: String, body: String): String
+    suspend fun journalWriteLocalOnly(date: String, title: String, body: String): String =
+        journalWrite(date, title, body)
 
     // Switch-gated local sensors (camera is intentionally excluded — user-button-triggered only)
     suspend fun readDeviceStatus(): Result<String>
@@ -509,7 +511,7 @@ class ToolCallingOrchestrator(
                             tags = tags,
                             pinned = pinned,
                         )
-                        val journalResult = journalDate?.let { env.journalWrite(it, memoryTitle, body) }
+                        val journalResult = journalDate?.let { env.journalWriteLocalOnly(it, memoryTitle, body) }
                         val journalFailed = journalResult?.startsWith("Error:", ignoreCase = true) == true ||
                             journalResult?.contains("could not be", ignoreCase = true) == true
                         env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = !journalFailed)
@@ -740,7 +742,19 @@ class ToolCallingOrchestrator(
                 )
                 env.recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = res.isSuccess)
                 env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
-                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Supermemory save failed."}" })
+                res.fold(
+                    onSuccess = { smOutput ->
+                        val mirror = extractSupermemoryJournalWriteThrough(content = content, containerTag = tag)
+                        if (settings.includeJournalContext && mirror != null) {
+                            val (jDate, jTitle, jBody) = mirror
+                            val jRes = env.journalWriteLocalOnly(jDate, jTitle, jBody)
+                            "$smOutput\n[Journal write-through] $jRes"
+                        } else {
+                            smOutput
+                        }
+                    },
+                    onFailure = { "Error: ${it.message ?: "Supermemory save failed."}" },
+                )
             }
 
             TOOL_NOTEBOOK_LIST -> {
@@ -960,7 +974,11 @@ class ToolCallingOrchestrator(
         private const val MAX_CALLS_PER_ROUND = 6
         private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         private val INLINE_DATE_REGEX = Regex("\\b(\\d{4}-\\d{2}-\\d{2})\\b")
-        private val OTHER_COMPANION_GROUP_REGEX = Regex("\\b(seven|titan)\\b", RegexOption.IGNORE_CASE)
+        private val OTHER_COMPANION_GROUP_REGEX = Regex("(\\b(seven|titan)\\b|\\bsage[-_]?7\\b)", RegexOption.IGNORE_CASE)
+        private val SUPERMEMORY_JOURNAL_HINT_REGEX = Regex(
+            "\\b(journal|diary|morning\\s+check|nightly\\s+consolidation|weekly\\s+digest|daily\\s+note|live\\s+test\\s+note)\\b",
+            RegexOption.IGNORE_CASE,
+        )
         private val MCP_JOURNAL_TOOL_HINTS = listOf("episode", "journal", "diary")
         private val JOURNAL_TAGS = setOf(
             "journal",
@@ -1003,6 +1021,34 @@ class ToolCallingOrchestrator(
             return fallbackDate.toString()
         }
 
+        internal fun isOtherCompanionTag(tag: String): Boolean =
+            tag.isNotBlank() && OTHER_COMPANION_GROUP_REGEX.containsMatchIn(tag.trim())
+
+        /**
+         * Mirrors Mama's dated or journal-like Supermemory saves into her visible on-device Journal.
+         * Strictly Mama-only: never mirrors tags belonging to Seven (`sage-7` / `seven`) or Titan.
+         */
+        internal fun extractSupermemoryJournalWriteThrough(
+            content: String,
+            containerTag: String,
+            fallbackDate: LocalDate = LocalDate.now(),
+        ): Triple<String, String, String>? {
+            if (isOtherCompanionTag(containerTag)) return null
+            val body = content.trim()
+            if (body.isEmpty()) return null
+            val explicitDateMatch = INLINE_DATE_REGEX.find(body.take(240))?.groupValues?.getOrNull(1)
+            val hasJournalHint = SUPERMEMORY_JOURNAL_HINT_REGEX.containsMatchIn(body.take(240))
+            if (explicitDateMatch == null && !hasJournalHint) return null
+            val date = extractJournalDate(
+                explicitDate = explicitDateMatch,
+                body = body,
+                fallbackDate = fallbackDate,
+            )
+            val firstLine = body.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            val title = firstLine.take(64).ifBlank { "Journal ($date)" }
+            return Triple(date, title, body)
+        }
+
         /**
          * Closes the shadow-episode -> visible Journal gap strictly for Mama's own journal saves.
          * Never mirrors episodes belonging to Seven or Titan.
@@ -1015,7 +1061,7 @@ class ToolCallingOrchestrator(
             val lowerTool = remoteToolName.lowercase()
             if (MCP_JOURNAL_TOOL_HINTS.none { lowerTool.contains(it) }) return null
             val groupId = (args["group_id"] as? String ?: args["groupId"] as? String ?: "").trim()
-            if (groupId.isNotEmpty() && OTHER_COMPANION_GROUP_REGEX.containsMatchIn(groupId)) return null
+            if (isOtherCompanionTag(groupId)) return null
             val title = (args["name"] as? String ?: args["title"] as? String ?: "").trim()
             val body = (args["episode_body"] as? String
                 ?: args["body"] as? String
