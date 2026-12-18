@@ -396,7 +396,7 @@ class ToolCallingOrchestrator(
             val imageForRound = if (round == 0) attachedImageJpeg else null
 
             val turnResult = ModelFallbackRouter.executeWithFallback(candidates) { candidateModel ->
-                gateway.sendChatCompletionTurn(
+                val rawTurn = gateway.sendChatCompletionTurn(
                     endpointUrl = settings.llmEndpointUrl,
                     modelId = candidateModel,
                     apiKey = settings.llmApiKey,
@@ -404,9 +404,31 @@ class ToolCallingOrchestrator(
                     tools = toolsForRound,
                     attachedImageJpeg = imageForRound,
                 )
+                rawTurn.fold(
+                    onSuccess = { candidateTurn ->
+                        if ((candidateTurn.toolCalls.isEmpty() || isFinalForcedRound) &&
+                            candidateTurn.content.isNullOrBlank()
+                        ) {
+                            Result.failure(IOException("Endpoint returned an empty final reply."))
+                        } else {
+                            Result.success(candidateTurn)
+                        }
+                    },
+                    onFailure = { Result.failure(it) },
+                )
             }
 
             if (turnResult.isFailure) {
+                if (toolHistory.isNotEmpty()) {
+                    val recovered = synthesizeFinalReplyWithoutToolHistory(
+                        gateway = gateway,
+                        settings = settings,
+                        candidates = candidates,
+                        initialMessages = initialMessages,
+                        toolHistory = toolHistory,
+                    )
+                    if (recovered != null) return Result.success(recovered)
+                }
                 return Result.failure(turnResult.exceptionOrNull() ?: IOException("LLM turn failed."))
             }
 
@@ -414,10 +436,20 @@ class ToolCallingOrchestrator(
 
             if (turn.toolCalls.isEmpty() || isFinalForcedRound) {
                 val finalContent = turn.content?.trim()
-                if (finalContent.isNullOrEmpty()) {
-                    return Result.failure(IOException("Endpoint returned an empty final reply."))
+                if (!finalContent.isNullOrEmpty()) {
+                    return Result.success(finalContent)
                 }
-                return Result.success(finalContent)
+                if (toolHistory.isNotEmpty()) {
+                    val recovered = synthesizeFinalReplyWithoutToolHistory(
+                        gateway = gateway,
+                        settings = settings,
+                        candidates = candidates,
+                        initialMessages = initialMessages,
+                        toolHistory = toolHistory,
+                    )
+                    if (recovered != null) return Result.success(recovered)
+                }
+                return Result.failure(IOException("Endpoint returned an empty final reply."))
             }
 
             // Cap BEFORE recording the assistant turn: every recorded tool_call must have a
@@ -866,6 +898,38 @@ class ToolCallingOrchestrator(
         }
     }
 
+    private suspend fun synthesizeFinalReplyWithoutToolHistory(
+        gateway: ChatCompletionGateway,
+        settings: AppSettings,
+        candidates: List<String>,
+        initialMessages: List<OpenAiChatMessage>,
+        toolHistory: List<OpenAiChatMessage>,
+    ): String? {
+        val recoveryMessages = buildToolFreeSynthesisMessages(initialMessages, toolHistory)
+        val recoveryResult = ModelFallbackRouter.executeWithFallback(candidates) { candidateModel ->
+            val turn = gateway.sendChatCompletionTurn(
+                endpointUrl = settings.llmEndpointUrl,
+                modelId = candidateModel,
+                apiKey = settings.llmApiKey,
+                messages = recoveryMessages,
+                tools = emptyList(),
+                attachedImageJpeg = null,
+            )
+            turn.fold(
+                onSuccess = { resp ->
+                    val text = resp.content?.trim()
+                    if (text.isNullOrEmpty()) {
+                        Result.failure(IOException("Endpoint returned an empty final reply."))
+                    } else {
+                        Result.success(text)
+                    }
+                },
+                onFailure = { Result.failure(it) },
+            )
+        }
+        return recoveryResult.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     private fun appendActiveToolsSummary(
         messages: List<OpenAiChatMessage>,
         availableTools: List<OpenAiToolDefinition>,
@@ -972,6 +1036,30 @@ class ToolCallingOrchestrator(
     companion object {
         const val MAX_TOOL_ROUNDS = 12
         private const val MAX_CALLS_PER_ROUND = 6
+        private const val MAX_RECOVERY_DIGEST_CHARS = 8_000
+        private const val FINAL_ROUND_SYNTHESIS_NUDGE =
+            "Tool-call limit reached for this turn. Do not call any more tools — summarize what you already found and answer directly in plain text."
+
+        internal fun buildToolFreeSynthesisMessages(
+            initialMessages: List<OpenAiChatMessage>,
+            toolHistory: List<OpenAiChatMessage>,
+        ): List<OpenAiChatMessage> {
+            val digest = buildString {
+                appendLine("Summary of tool results already collected in this turn (tools are now disabled — answer directly in plain text without calling tools):")
+                var used = 0
+                for (msg in toolHistory) {
+                    if (msg.role != "tool") continue
+                    val label = msg.name?.ifBlank { "tool" } ?: "tool"
+                    val snippet = msg.content.orEmpty().trim().take(1_200)
+                    if (snippet.isEmpty()) continue
+                    val line = "\n[$label]\n$snippet\n"
+                    if (used + line.length > MAX_RECOVERY_DIGEST_CHARS) break
+                    append(line)
+                    used += line.length
+                }
+            }.trim()
+            return initialMessages + OpenAiChatMessage(role = "user", content = digest)
+        }
         private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         private val INLINE_DATE_REGEX = Regex("\\b(\\d{4}-\\d{2}-\\d{2})\\b")
         private val OTHER_COMPANION_GROUP_REGEX = Regex("(\\b(seven|titan)\\b|\\bsage[-_]?7\\b)", RegexOption.IGNORE_CASE)

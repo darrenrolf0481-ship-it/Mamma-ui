@@ -8,8 +8,8 @@ import com.example.ui.CompanionViewModel
 internal interface MamaGatewayBackend {
     fun isSending(): Boolean
     suspend fun messages(limit: Int = 50): List<ChatMessageEntity>
-    fun memories(): List<MemoryEntity>
-    fun journals(): List<JournalEntryEntity>
+    suspend fun memories(): List<MemoryEntity>
+    suspend fun journals(): List<JournalEntryEntity>
     fun cancelActiveChat()
     suspend fun sendChat(prompt: String): Result<String>
 }
@@ -17,8 +17,8 @@ internal interface MamaGatewayBackend {
 internal class ViewModelMamaGatewayBackend(private val vm: CompanionViewModel) : MamaGatewayBackend {
     override fun isSending(): Boolean = vm.isSendingChat.value
     override suspend fun messages(limit: Int): List<ChatMessageEntity> = vm.gatewayMessagesSnapshot(limit)
-    override fun memories(): List<MemoryEntity> = vm.memories.value
-    override fun journals(): List<JournalEntryEntity> = vm.journalEntries.value
+    override suspend fun memories(): List<MemoryEntity> = vm.gatewayMemoriesSnapshot()
+    override suspend fun journals(): List<JournalEntryEntity> = vm.gatewayJournalsSnapshot()
     override fun cancelActiveChat() = vm.cancelActiveChatTurn()
     override suspend fun sendChat(prompt: String): Result<String> = vm.sendGatewayChat(prompt)
 }

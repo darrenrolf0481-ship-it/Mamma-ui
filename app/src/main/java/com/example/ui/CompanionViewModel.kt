@@ -312,6 +312,12 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     suspend fun gatewayMessagesSnapshot(limit: Int = 50): List<ChatMessageEntity> =
         repository.recentChatMessagesSnapshot(limit)
 
+    suspend fun gatewayMemoriesSnapshot(): List<MemoryEntity> =
+        repository.memoriesSnapshot()
+
+    suspend fun gatewayJournalsSnapshot(): List<JournalEntryEntity> =
+        repository.journalsSnapshot()
+
     suspend fun sendGatewayChat(rawPrompt: String): Result<String> {
         val text = rawPrompt.trim()
         if (text.isEmpty()) return Result.failure(IllegalArgumentException("Prompt cannot be empty."))

@@ -93,6 +93,12 @@ class CompanionRepository(
     suspend fun recentChatMessagesSnapshot(limit: Int): List<ChatMessageEntity> =
         database.chatMessageDao().recentConversation(limit.coerceIn(1, 100)).asReversed()
 
+    suspend fun memoriesSnapshot(): List<MemoryEntity> =
+        database.memoryDao().getAllOnce()
+
+    suspend fun journalsSnapshot(): List<JournalEntryEntity> =
+        database.journalDao().getAllOnce()
+
     fun chatMessageCount() = database.chatMessageDao().observeTotalCount()
     val memories: Flow<List<MemoryEntity>> = database.memoryDao().observeAll()
     val journalEntries: Flow<List<JournalEntryEntity>> = database.journalDao().observeAll()

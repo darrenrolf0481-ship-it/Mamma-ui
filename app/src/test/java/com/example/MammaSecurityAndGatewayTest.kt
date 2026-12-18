@@ -37,8 +37,8 @@ class MammaSecurityAndGatewayTest {
     private class FakeBackend : MamaGatewayBackend {
         override fun isSending(): Boolean = false
         override suspend fun messages(limit: Int): List<ChatMessageEntity> = emptyList()
-        override fun memories(): List<MemoryEntity> = emptyList()
-        override fun journals(): List<JournalEntryEntity> = emptyList()
+        override suspend fun memories(): List<MemoryEntity> = emptyList()
+        override suspend fun journals(): List<JournalEntryEntity> = emptyList()
         override fun cancelActiveChat() = Unit
         override suspend fun sendChat(prompt: String): Result<String> = Result.success("Mama reply to: $prompt")
     }
@@ -416,5 +416,84 @@ class MammaSecurityAndGatewayTest {
         )
         assertTrue(formatted.contains("[Journal 2026-12-17]"))
         assertTrue(formatted.contains("kettle on"))
+    }
+
+    @Test
+    fun recoversCleanlyWhenModelExhaustsToolRoundsWithEmptyFinalReply() = runBlocking {
+        var gatewayCalls = 0
+        var sawRecoveryDigest = false
+        val gateway = object : com.example.data.network.ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<com.example.data.network.OpenAiChatMessage>,
+                tools: List<com.example.data.network.OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<com.example.data.network.LlmTurnResponse> {
+                gatewayCalls++
+                // If this is the tool-free recovery digest call (no role=="tool" messages), synthesize reply!
+                val hasRawToolMessages = messages.any { it.role == "tool" }
+                val lastUser = messages.lastOrNull { it.role == "user" }?.content.orEmpty()
+                if (tools.isEmpty() && !hasRawToolMessages && lastUser.contains("Summary of tool results")) {
+                    sawRecoveryDigest = true
+                    return Result.success(
+                        com.example.data.network.LlmTurnResponse(
+                            content = "Recovered summary from inspected files.",
+                            toolCalls = emptyList(),
+                        )
+                    )
+                }
+                // Otherwise simulate a model that keeps trying to emit tool_calls with null content
+                // even on the final forced round!
+                return Result.success(
+                    com.example.data.network.LlmTurnResponse(
+                        content = null,
+                        toolCalls = listOf(
+                            com.example.data.network.OpenAiToolCall(
+                                id = "call_$gatewayCalls",
+                                function = com.example.data.network.OpenAiToolCallFunction(
+                                    name = "memory_search",
+                                    arguments = """{"query":"4d8e4f0"}""",
+                                ),
+                            )
+                        ),
+                    )
+                )
+            }
+        }
+        val env = object : com.example.tools.ToolExecutionEnvironment {
+            override suspend fun recordDiagnostic(action: com.example.security.DiagnosticAction, ok: Boolean) = Unit
+            override suspend fun memorySearch(query: String, limit: Int): String = "Found commit 4d8e4f0 notes."
+            override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String = "ok"
+            override suspend fun journalRead(date: String?, limit: Int): String = "ok"
+            override suspend fun journalWrite(date: String, title: String, body: String): String = "ok"
+            override suspend fun readDeviceStatus(): Result<String> = Result.success("ok")
+            override suspend fun readCoarseLocation(): Result<String> = Result.success("ok")
+            override suspend fun speakText(text: String): Result<Unit> = Result.success(Unit)
+            override suspend fun perplexitySearch(query: String, apiKey: String, model: String): Result<String> = Result.success("ok")
+            override suspend fun githubListFiles(ownerRepo: String, path: String, ref: String?, pat: String): Result<String> = Result.success("ok")
+            override suspend fun githubGetFile(ownerRepo: String, path: String, ref: String?, pat: String): Result<String> = Result.success("ok")
+            override suspend fun mcpListTools(serverUrl: String, bearerToken: String): Result<List<com.example.tools.McpDiscoveredTool>> = Result.success(emptyList())
+            override suspend fun mcpCallTool(serverUrl: String, bearerToken: String, toolName: String, arguments: Map<String, Any?>): Result<String> = Result.success("ok")
+            override suspend fun supermemorySearch(query: String, apiKey: String, containerTag: String, limit: Int): Result<String> = Result.success("ok")
+            override suspend fun supermemoryAdd(content: String, apiKey: String, containerTag: String): Result<String> = Result.success("ok")
+        }
+        val orchestrator = ToolCallingOrchestrator(gateway, env)
+        val res = orchestrator.runConversation(
+            settings = AppSettings(
+                llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+                llmModelId = "test-model",
+                llmApiKey = "sk-test-12345678",
+                llmFallbackModels = "",
+            ),
+            initialMessages = listOf(
+                com.example.data.network.OpenAiChatMessage(role = "system", content = "You are Mama."),
+                com.example.data.network.OpenAiChatMessage(role = "user", content = "Review 4d8e4f0"),
+            ),
+        )
+        assertTrue("Expected recovery to succeed instead of empty final reply: ${res.exceptionOrNull()}", res.isSuccess)
+        assertTrue("Expected tool-free synthesis recovery path to run", sawRecoveryDigest)
+        assertEquals("Recovered summary from inspected files.", res.getOrNull())
     }
 }
