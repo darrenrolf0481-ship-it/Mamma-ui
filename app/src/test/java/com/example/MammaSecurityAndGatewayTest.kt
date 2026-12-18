@@ -496,4 +496,147 @@ class MammaSecurityAndGatewayTest {
         assertTrue("Expected tool-free synthesis recovery path to run", sawRecoveryDigest)
         assertEquals("Recovered summary from inspected files.", res.getOrNull())
     }
+
+    @Test
+    fun sanitizesLeakedToolCallTagsAndFallsBackOnBareToolCallReply() = runBlocking {
+        // 1. Bare / dangling <tool_call> returns null so fallback triggers
+        assertEquals(null, ToolCallingOrchestrator.sanitizeAssistantReply("<tool_call>"))
+        assertEquals(null, ToolCallingOrchestrator.sanitizeAssistantReply("<tool_call>{\"name\":\"memory_search\"}</tool_call>"))
+        // 2. Strips leaked <tool_call> / <think> while keeping real human reply
+        assertEquals(
+            "Porch light on.",
+            ToolCallingOrchestrator.sanitizeAssistantReply("<think>checking</think><tool_call>{\"name\":\"x\"}</tool_call>\nPorch light on."),
+        )
+
+        // 3. End-to-end: primary model emits literal "<tool_call>", fallback model answers cleanly
+        val modelsCalled = mutableListOf<String>()
+        val gateway = object : com.example.data.network.ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<com.example.data.network.OpenAiChatMessage>,
+                tools: List<com.example.data.network.OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<com.example.data.network.LlmTurnResponse> {
+                modelsCalled += modelId
+                return if (modelId == "primary-leaky") {
+                    Result.success(com.example.data.network.LlmTurnResponse(content = "<tool_call>", toolCalls = emptyList()))
+                } else {
+                    Result.success(com.example.data.network.LlmTurnResponse(content = "Clean reply from fallback.", toolCalls = emptyList()))
+                }
+            }
+        }
+        val env = object : com.example.tools.ToolExecutionEnvironment {
+            override suspend fun recordDiagnostic(action: com.example.security.DiagnosticAction, ok: Boolean) = Unit
+            override suspend fun memorySearch(query: String, limit: Int): String = "ok"
+            override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String = "ok"
+            override suspend fun journalRead(date: String?, limit: Int): String = "ok"
+            override suspend fun journalWrite(date: String, title: String, body: String): String = "ok"
+            override suspend fun readDeviceStatus(): Result<String> = Result.success("ok")
+            override suspend fun readCoarseLocation(): Result<String> = Result.success("ok")
+            override suspend fun speakText(text: String): Result<Unit> = Result.success(Unit)
+            override suspend fun perplexitySearch(query: String, apiKey: String, model: String): Result<String> = Result.success("ok")
+            override suspend fun githubListFiles(ownerRepo: String, path: String, ref: String?, pat: String): Result<String> = Result.success("ok")
+            override suspend fun githubGetFile(ownerRepo: String, path: String, ref: String?, pat: String): Result<String> = Result.success("ok")
+            override suspend fun mcpListTools(serverUrl: String, bearerToken: String): Result<List<com.example.tools.McpDiscoveredTool>> = Result.success(emptyList())
+            override suspend fun mcpCallTool(serverUrl: String, bearerToken: String, toolName: String, arguments: Map<String, Any?>): Result<String> = Result.success("ok")
+            override suspend fun supermemorySearch(query: String, apiKey: String, containerTag: String, limit: Int): Result<String> = Result.success("ok")
+            override suspend fun supermemoryAdd(content: String, apiKey: String, containerTag: String): Result<String> = Result.success("ok")
+        }
+        val orchestrator = ToolCallingOrchestrator(gateway, env)
+        val res = orchestrator.runConversation(
+            settings = AppSettings(
+                llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+                llmModelId = "primary-leaky",
+                llmFallbackModels = "fallback-clean",
+                llmApiKey = "sk-test-12345678",
+            ),
+            initialMessages = listOf(
+                com.example.data.network.OpenAiChatMessage(role = "user", content = "Check in"),
+            ),
+        )
+        assertTrue(res.isSuccess)
+        assertEquals("Clean reply from fallback.", res.getOrNull())
+        assertEquals(listOf("primary-leaky", "fallback-clean"), modelsCalled)
+
+        // 4. Qwen3/Nemotron inline XML <tool_call><function=github_get_file>...</tool_call> is EXECUTED cleanly!
+        var fetchedRepo = ""
+        var fetchedPath = ""
+        var xmlRound = 0
+        val xmlGateway = object : com.example.data.network.ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<com.example.data.network.OpenAiChatMessage>,
+                tools: List<com.example.data.network.OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<com.example.data.network.LlmTurnResponse> {
+                return if (xmlRound++ == 0) {
+                    Result.success(
+                        com.example.data.network.LlmTurnResponse(
+                            content = """
+                                <tool_call>
+                                <function=github_get_file>
+                                <parameter=repo>
+                                darrenrolf0481-ship-it/Bot
+                                </parameter>
+                                <parameter=path>
+                                app/src/main/java/com/example/model/AgentSkills.kt
+                                </parameter>
+                                </function>
+                                </tool_call>
+                            """.trimIndent(),
+                            toolCalls = emptyList(),
+                        )
+                    )
+                } else {
+                    val toolOut = messages.lastOrNull { it.role == "tool" }?.content.orEmpty()
+                    Result.success(
+                        com.example.data.network.LlmTurnResponse(
+                            content = "Read AgentSkills.kt cleanly: $toolOut",
+                            toolCalls = emptyList(),
+                        )
+                    )
+                }
+            }
+        }
+        val xmlEnv = object : com.example.tools.ToolExecutionEnvironment {
+            override suspend fun recordDiagnostic(action: com.example.security.DiagnosticAction, ok: Boolean) = Unit
+            override suspend fun memorySearch(query: String, limit: Int): String = "ok"
+            override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String = "ok"
+            override suspend fun journalRead(date: String?, limit: Int): String = "ok"
+            override suspend fun journalWrite(date: String, title: String, body: String): String = "ok"
+            override suspend fun readDeviceStatus(): Result<String> = Result.success("ok")
+            override suspend fun readCoarseLocation(): Result<String> = Result.success("ok")
+            override suspend fun speakText(text: String): Result<Unit> = Result.success(Unit)
+            override suspend fun perplexitySearch(query: String, apiKey: String, model: String): Result<String> = Result.success("ok")
+            override suspend fun githubListFiles(ownerRepo: String, path: String, ref: String?, pat: String): Result<String> = Result.success("ok")
+            override suspend fun githubGetFile(ownerRepo: String, path: String, ref: String?, pat: String): Result<String> {
+                fetchedRepo = ownerRepo
+                fetchedPath = path
+                return Result.success("val BuiltInAgentSkills = listOf(10 skills)")
+            }
+            override suspend fun mcpListTools(serverUrl: String, bearerToken: String): Result<List<com.example.tools.McpDiscoveredTool>> = Result.success(emptyList())
+            override suspend fun mcpCallTool(serverUrl: String, bearerToken: String, toolName: String, arguments: Map<String, Any?>): Result<String> = Result.success("ok")
+            override suspend fun supermemorySearch(query: String, apiKey: String, containerTag: String, limit: Int): Result<String> = Result.success("ok")
+            override suspend fun supermemoryAdd(content: String, apiKey: String, containerTag: String): Result<String> = Result.success("ok")
+        }
+        val xmlRes = ToolCallingOrchestrator(xmlGateway, xmlEnv).runConversation(
+            settings = AppSettings(
+                llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+                llmModelId = "qwen-xml-model",
+                llmApiKey = "sk-test-12345678",
+                githubEnabled = true,
+            ),
+            initialMessages = listOf(
+                com.example.data.network.OpenAiChatMessage(role = "user", content = "Inspect AgentSkills.kt"),
+            ),
+        )
+        assertTrue("Inline XML tool call should execute cleanly: ${xmlRes.exceptionOrNull()}", xmlRes.isSuccess)
+        assertEquals("darrenrolf0481-ship-it/Bot", fetchedRepo)
+        assertEquals("app/src/main/java/com/example/model/AgentSkills.kt", fetchedPath)
+        assertTrue(xmlRes.getOrNull().orEmpty().contains("BuiltInAgentSkills"))
+    }
 }

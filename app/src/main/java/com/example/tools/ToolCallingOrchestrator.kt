@@ -6,6 +6,7 @@ import com.example.data.network.ModelFallbackRouter
 import com.example.data.network.OpenAiChatMessage
 import com.example.data.network.OpenAiFunctionDefinition
 import com.example.data.network.OpenAiToolCall
+import com.example.data.network.OpenAiToolCallFunction
 import com.example.data.network.OpenAiToolDefinition
 import com.example.security.AppSettings
 import com.example.security.DiagnosticAction
@@ -406,12 +407,36 @@ class ToolCallingOrchestrator(
                 )
                 rawTurn.fold(
                     onSuccess = { candidateTurn ->
-                        if ((candidateTurn.toolCalls.isEmpty() || isFinalForcedRound) &&
-                            candidateTurn.content.isNullOrBlank()
+                        val resolvedTurn = if (candidateTurn.toolCalls.isEmpty() &&
+                            !isFinalForcedRound &&
+                            toolsForRound.isNotEmpty()
                         ) {
-                            Result.failure(IOException("Endpoint returned an empty final reply."))
+                            val allowedNames = toolsForRound.map { it.function.name }.toSet()
+                            val parsedInline = extractInlineTextToolCalls(
+                                rawContent = candidateTurn.content,
+                                allowedToolNames = allowedNames,
+                                roundIndex = round,
+                            )
+                            if (parsedInline.isNotEmpty()) {
+                                candidateTurn.copy(
+                                    content = sanitizeAssistantReply(candidateTurn.content),
+                                    toolCalls = parsedInline,
+                                )
+                            } else {
+                                candidateTurn
+                            }
                         } else {
-                            Result.success(candidateTurn)
+                            candidateTurn
+                        }
+                        if (resolvedTurn.toolCalls.isEmpty() || isFinalForcedRound) {
+                            val cleanText = sanitizeAssistantReply(resolvedTurn.content)
+                            if (cleanText.isNullOrEmpty()) {
+                                Result.failure(IOException("Endpoint returned an empty final reply."))
+                            } else {
+                                Result.success(resolvedTurn.copy(content = cleanText))
+                            }
+                        } else {
+                            Result.success(resolvedTurn)
                         }
                     },
                     onFailure = { Result.failure(it) },
@@ -435,7 +460,7 @@ class ToolCallingOrchestrator(
             val turn = turnResult.getOrThrow()
 
             if (turn.toolCalls.isEmpty() || isFinalForcedRound) {
-                val finalContent = turn.content?.trim()
+                val finalContent = sanitizeAssistantReply(turn.content)
                 if (!finalContent.isNullOrEmpty()) {
                     return Result.success(finalContent)
                 }
@@ -917,7 +942,7 @@ class ToolCallingOrchestrator(
             )
             turn.fold(
                 onSuccess = { resp ->
-                    val text = resp.content?.trim()
+                    val text = sanitizeAssistantReply(resp.content)
                     if (text.isNullOrEmpty()) {
                         Result.failure(IOException("Endpoint returned an empty final reply."))
                     } else {
@@ -1039,6 +1064,116 @@ class ToolCallingOrchestrator(
         private const val MAX_RECOVERY_DIGEST_CHARS = 8_000
         private const val FINAL_ROUND_SYNTHESIS_NUDGE =
             "Tool-call limit reached for this turn. Do not call any more tools — summarize what you already found and answer directly in plain text."
+
+        private val CLOSED_INTERNAL_TAG_REGEX = Regex(
+            "<(tool_call|function_call|tool_code|think)\\b[^>]*>.*?</\\1>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val CLOSED_XML_FUNCTION_REGEX = Regex(
+            "<function=([A-Za-z0-9_.-]+)\\s*>(.*?)</function>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val XML_PARAMETER_REGEX = Regex(
+            "<parameter=([A-Za-z0-9_.-]+)\\s*>(.*?)</parameter>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val DANGLING_INTERNAL_TAG_REGEX = Regex(
+            "<(tool_call|function_call|tool_code|think|function=|parameter=)\\b[^>]*>.*$",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val STRAY_CLOSING_INTERNAL_TAG_REGEX = Regex(
+            "</(?:tool_call|function_call|tool_code|think|function|parameter)>",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /**
+         * Parses Qwen3/Nemotron XML tool calls (`<tool_call><function=name><parameter=k>v</parameter></function></tool_call>`)
+         * and JSON-in-XML `<tool_call>{"name":...,"arguments":{...}}</tool_call>` when an OpenRouter model emits
+         * tool calls inside `message.content` instead of structured `tool_calls`.
+         * Strictly allowlists against [allowedToolNames] so disabled/unknown tools are never invoked.
+         */
+        internal fun extractInlineTextToolCalls(
+            rawContent: String?,
+            allowedToolNames: Set<String>,
+            roundIndex: Int = 0,
+        ): List<OpenAiToolCall> {
+            if (rawContent.isNullOrBlank() || allowedToolNames.isEmpty()) return emptyList()
+            val results = mutableListOf<OpenAiToolCall>()
+            val moshiMapAdapter = Moshi.Builder().build().adapter<Map<String, Any?>>(
+                Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+            )
+            var idx = 0
+
+            // 1. Qwen3 / Nemotron `<function=NAME><parameter=KEY>VAL</parameter></function>` blocks
+            CLOSED_XML_FUNCTION_REGEX.findAll(rawContent).forEach { match ->
+                val toolName = match.groupValues[1].trim()
+                if (toolName !in allowedToolNames) return@forEach
+                val inner = match.groupValues[2]
+                val argsMap = linkedMapOf<String, Any?>()
+                XML_PARAMETER_REGEX.findAll(inner).forEach { paramMatch ->
+                    val key = paramMatch.groupValues[1].trim()
+                    val value = paramMatch.groupValues[2].trim()
+                    if (key.isNotEmpty()) {
+                        argsMap[key] = when {
+                            value.equals("true", ignoreCase = true) -> true
+                            value.equals("false", ignoreCase = true) -> false
+                            value.toLongOrNull() != null && !value.startsWith("0") -> value.toLong()
+                            else -> value
+                        }
+                    }
+                }
+                val argsJson = moshiMapAdapter.toJson(argsMap)
+                results += OpenAiToolCall(
+                    id = "inline_xml_${roundIndex}_${idx++}",
+                    function = OpenAiToolCallFunction(name = toolName, arguments = argsJson),
+                )
+            }
+            if (results.isNotEmpty()) return results
+
+            // 2. JSON inside `<tool_call>{...}</tool_call>`
+            CLOSED_INTERNAL_TAG_REGEX.findAll(rawContent).forEach { match ->
+                val tag = match.groupValues[1].lowercase()
+                if (tag != "tool_call" && tag != "function_call") return@forEach
+                val body = match.value
+                    .substringAfter('>')
+                    .substringBeforeLast("</")
+                    .trim()
+                if (!body.startsWith("{")) return@forEach
+                val obj = runCatching { moshiMapAdapter.fromJson(body) }.getOrNull() ?: return@forEach
+                val toolName = (obj["name"] as? String)?.trim().orEmpty()
+                if (toolName !in allowedToolNames) return@forEach
+                val rawArgs = obj["arguments"]
+                val argsJson = when (rawArgs) {
+                    is String -> rawArgs.ifBlank { "{}" }
+                    is Map<*, *> -> {
+                        val cleaned = rawArgs.entries.mapNotNull { (k, v) -> (k as? String)?.let { it to v } }.toMap()
+                        moshiMapAdapter.toJson(cleaned)
+                    }
+                    else -> "{}"
+                }
+                results += OpenAiToolCall(
+                    id = "inline_json_${roundIndex}_${idx++}",
+                    function = OpenAiToolCallFunction(name = toolName, arguments = argsJson),
+                )
+            }
+            return results
+        }
+
+        /**
+         * Strips leaked pseudo-XML `<tool_call>` / `<function=...>` / `<function_call>` / `<think>` blocks
+         * or dangling tags emitted by open-weights / reasoning endpoints. Returns null if nothing
+         * human-readable remains, allowing [ModelFallbackRouter] or synthesis recovery to retry automatically.
+         */
+        internal fun sanitizeAssistantReply(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val stripped = raw
+                .replace(CLOSED_INTERNAL_TAG_REGEX, "")
+                .replace(CLOSED_XML_FUNCTION_REGEX, "")
+                .replace(DANGLING_INTERNAL_TAG_REGEX, "")
+                .replace(STRAY_CLOSING_INTERNAL_TAG_REGEX, "")
+                .trim()
+            return stripped.takeIf { it.isNotEmpty() }
+        }
 
         internal fun buildToolFreeSynthesisMessages(
             initialMessages: List<OpenAiChatMessage>,
