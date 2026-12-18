@@ -40,7 +40,8 @@ enum class DiagnosticAction(val code: String) {
     NOTEBOOK_DELETE("notebook_delete"),
     DISCORD_CONNECT("discord_connect"),
     DISCORD_DISCONNECT("discord_disconnect"),
-    DISCORD_REPLY("discord_reply");
+    DISCORD_REPLY("discord_reply"),
+    GROKBOT_OFFICE("grokbot_office");
 
     companion object {
         private val byCode = entries.associateBy { it.code }

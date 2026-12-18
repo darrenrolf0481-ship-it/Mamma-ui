@@ -78,6 +78,11 @@ interface ToolExecutionEnvironment {
     suspend fun notebookAsk(idOrTitle: String, question: String, saveNote: Boolean): Result<String> =
         Result.failure(IllegalStateException("Gemini Notebook AI is unavailable."))
     suspend fun notebookSaveNote(idOrTitle: String, title: String, content: String): String = "Notebook not found."
+
+    // RAM-only on-demand GrokBot Office lane (OFF by default; keyed in manually by Darren)
+    fun isGrokBotOfficeConnected(): Boolean = false
+    suspend fun callGrokBotOffice(action: String, args: Map<String, Any?>): Result<String> =
+        Result.failure(IllegalStateException("GrokBot Office is not keyed in."))
 }
 
 /**
@@ -350,6 +355,30 @@ class ToolCallingOrchestrator(
                     )
                 }
             }
+        }
+
+        // 5. On-demand RAM-only GrokBot Office lane (ONLY exposed while keyed in)
+        if (env.isGrokBotOfficeConnected()) {
+            definitions += functionTool(
+                name = TOOL_GROKBOT_OFFICE,
+                description = "Work inside your isolated on-demand GrokBot Office lane ([mama-office], draft-only, max 8 turns). " +
+                    "Use action='ask' to run a prompt with GrokBot's AI and receive the completed draft reply; " +
+                    "action='skills'/'activate_skills' to list/enable your Mama Office skills; " +
+                    "action='status'/'threads'/'messages'/'github'/'flush' to inspect or flush ephemeral Office state.",
+                properties = mapOf(
+                    "action" to prop("string", "One of: status, skills, activate_skills, ask, threads, messages, github, flush."),
+                    "prompt" to prop("string", "Prompt to send to GrokBot Office when action='ask'."),
+                    "thread_id" to prop("string", "Optional Office thread ID (defaults to 'new' for ask; required for messages)."),
+                    "skill_ids" to prop("string", "Comma-separated Mama Office skill IDs for action='activate_skills' (empty clears)."),
+                    "persona" to prop("string", "Optional GrokBot persona override for action='ask'."),
+                    "operation" to prop("string", "GitHub operation when action='github' (VIEWER, REPOS, SEARCH, DIRECTORY, FILE, OVERVIEW, ISSUES, ISSUE, COMMITS)."),
+                    "repo" to prop("string", "Optional owner/repo when action='github'."),
+                    "path" to prop("string", "Optional path when action='github'."),
+                    "query" to prop("string", "Optional query when action='github'."),
+                    "number" to prop("integer", "Optional issue number when action='github'."),
+                ),
+                required = listOf("action"),
+            )
         }
 
         return definitions to mcpWireToRemoteName
@@ -886,6 +915,24 @@ class ToolCallingOrchestrator(
                 result
             }
 
+            TOOL_GROKBOT_OFFICE -> {
+                if (!env.isGrokBotOfficeConnected()) {
+                    env.recordDiagnostic(DiagnosticAction.GROKBOT_OFFICE, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val action = args.stringArg("action").orEmpty().trim()
+                if (action.isEmpty()) {
+                    env.recordDiagnostic(DiagnosticAction.GROKBOT_OFFICE, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return "Error: grokbot_office requires 'action' (status, skills, activate_skills, ask, threads, messages, github, flush)."
+                }
+                val res = env.callGrokBotOffice(action = action, args = args)
+                env.recordDiagnostic(DiagnosticAction.GROKBOT_OFFICE, ok = res.isSuccess)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "GrokBot Office call failed."}" })
+            }
+
             else -> {
                 val remoteMcpName = mcpWireToRemoteName[name]
                 if (remoteMcpName != null && settings.mcpEnabled &&
@@ -1322,5 +1369,6 @@ class ToolCallingOrchestrator(
         const val TOOL_NOTEBOOK_READ = "notebook_read"
         const val TOOL_NOTEBOOK_ASK = "notebook_ask"
         const val TOOL_NOTEBOOK_SAVE_NOTE = "notebook_save_note"
+        const val TOOL_GROKBOT_OFFICE = "grokbot_office"
     }
 }

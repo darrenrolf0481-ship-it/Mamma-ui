@@ -1323,6 +1323,12 @@ class CompanionRepository(
             pat = pat,
         )
 
+        override fun isGrokBotOfficeConnected(): Boolean =
+            com.example.agent.MamaOfficeSession.instance.isConnected
+
+        override suspend fun callGrokBotOffice(action: String, args: Map<String, Any?>): Result<String> =
+            com.example.agent.MamaOfficeSession.instance.executeToolAction(action, args)
+
         override suspend fun mcpListTools(serverUrl: String, bearerToken: String): Result<List<McpDiscoveredTool>> =
             mcpHttpClient.listTools(serverUrl = serverUrl, bearerToken = bearerToken)
 
@@ -1588,6 +1594,7 @@ class CompanionRepository(
             uploadedDocuments = uploadedDocuments,
             recentJournals = recentJournals,
             supermemoryReady = supermemoryReady,
+            officeConnected = com.example.agent.MamaOfficeSession.instance.isConnected,
         )
     }
 
@@ -1626,8 +1633,16 @@ class CompanionRepository(
             uploadedDocuments: List<DocumentContextSummary>,
             recentJournals: List<JournalEntryEntity>,
             supermemoryReady: Boolean,
+            officeConnected: Boolean = false,
         ): String = buildString {
             appendLine("You are ADHD, a private, helpful personal assistant.")
+            if (officeConnected) {
+                appendLine()
+                appendLine(
+                    "[GrokBot Office Connected] You are currently keyed into your isolated on-demand Mama Office lane ([mama-office], draft-only) via the grokbot_office tool. " +
+                        "Use it for focused Office work, skills, or drafting when requested, and keep final memory/journal saves in your Home vault."
+                )
+            }
             if (supermemoryReady) {
                 appendLine()
                 appendLine(
