@@ -16,5 +16,6 @@ class MamaBootReceiver : BroadcastReceiver() {
             return
         }
         MamaAlarmClock.restoreAfterBoot(context.applicationContext)
+        MamaScheduledTaskManager.restoreAfterBoot(context.applicationContext)
     }
 }

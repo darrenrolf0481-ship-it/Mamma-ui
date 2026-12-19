@@ -83,6 +83,11 @@ interface ToolExecutionEnvironment {
     fun isGrokBotOfficeConnected(): Boolean = false
     suspend fun callGrokBotOffice(action: String, args: Map<String, Any?>): Result<String> =
         Result.failure(IllegalStateException("GrokBot Office is not keyed in."))
+
+    // Local draft-only scheduled task proposal (ALWAYS starts OFF & Pending Darren's 1-tap approval)
+    fun canProposeScheduledTasks(): Boolean = false
+    suspend fun proposeScheduledTask(args: Map<String, Any?>): Result<String> =
+        Result.failure(IllegalStateException("Scheduled task proposals are not wired."))
 }
 
 /**
@@ -361,16 +366,21 @@ class ToolCallingOrchestrator(
         if (env.isGrokBotOfficeConnected()) {
             definitions += functionTool(
                 name = TOOL_GROKBOT_OFFICE,
-                description = "Work inside your isolated on-demand GrokBot Office lane ([mama-office], draft-only, max 8 turns). " +
-                    "Use action='ask' to run a prompt with GrokBot's AI and receive the completed draft reply; " +
-                    "action='skills'/'activate_skills' to list/enable your Mama Office skills; " +
-                    "action='status'/'threads'/'messages'/'github'/'flush' to inspect or flush ephemeral Office state.",
+                description = "Work inside your isolated on-demand GrokBot Office lane ([mama-office], draft-only, max 8 turns) " +
+                    "and read/post plain-text notes on the shared Sister Notepad (Mama <-> Seven). " +
+                    "Use action='notepad_list'/'notepad_read'/'notepad_post' for Sister Notepad notes; " +
+                    "action='ask' to run a prompt with GrokBot's AI; " +
+                    "action='skills'/'activate_skills'/'status'/'threads'/'messages'/'github'/'flush' for Office work.",
                 properties = mapOf(
-                    "action" to prop("string", "One of: status, skills, activate_skills, ask, threads, messages, github, flush."),
+                    "action" to prop("string", "One of: status, skills, activate_skills, ask, threads, messages, github, flush, notepad_list, notepad_read, notepad_post."),
                     "prompt" to prop("string", "Prompt to send to GrokBot Office when action='ask'."),
                     "thread_id" to prop("string", "Optional Office thread ID (defaults to 'new' for ask; required for messages)."),
                     "skill_ids" to prop("string", "Comma-separated Mama Office skill IDs for action='activate_skills' (empty clears)."),
                     "persona" to prop("string", "Optional GrokBot persona override for action='ask'."),
+                    "note_id" to prop("string", "Note ID when action='notepad_read'."),
+                    "title" to prop("string", "Short plain-text title when action='notepad_post'."),
+                    "body" to prop("string", "Plain-text note body when action='notepad_post' (max 2000 chars)."),
+                    "recipient" to prop("string", "Optional recipient for action='notepad_post' ('Seven', 'Darren', or 'Both')."),
                     "operation" to prop("string", "GitHub operation when action='github' (VIEWER, REPOS, SEARCH, DIRECTORY, FILE, OVERVIEW, ISSUES, ISSUE, COMMITS)."),
                     "repo" to prop("string", "Optional owner/repo when action='github'."),
                     "path" to prop("string", "Optional path when action='github'."),
@@ -378,6 +388,27 @@ class ToolCallingOrchestrator(
                     "number" to prop("integer", "Optional issue number when action='github'."),
                 ),
                 required = listOf("action"),
+            )
+        }
+
+        // 6. Local draft-only scheduled task proposal (gated on Journal context; ALWAYS saved OFF & pending approval)
+        if (settings.includeJournalContext && env.canProposeScheduledTasks()) {
+            definitions += functionTool(
+                name = TOOL_PROPOSE_SCHEDULED_TASK,
+                description = "Propose a custom scheduled Home task for Darren to review in Settings -> Mama's Picked Tasks. " +
+                    "All proposed tasks are saved OFF and marked PENDING APPROVAL until Darren taps them ON; never executes automatically.",
+                properties = mapOf(
+                    "title" to prop("string", "Short descriptive task title (e.g. 'Midday Breathing Check')."),
+                    "task" to prop("string", "Specific draft-only instruction to run when woken."),
+                    "cadence" to prop("string", "One of: daily, weekly, interval."),
+                    "hour" to prop("integer", "Local hour 0-23 (for daily or weekly)."),
+                    "minute" to prop("integer", "Local minute 0-59 (for daily or weekly, default 0)."),
+                    "weekday" to prop("integer", "ISO weekday 1=Mon..7=Sun (for weekly, default 7=Sun)."),
+                    "interval_hours" to prop("integer", "Interval in hours 1-24 (for interval, default 6)."),
+                    "skills" to prop("string", "Optional comma-separated skill names to reference."),
+                    "allow_quiet_hours_silent" to prop("boolean", "Optional: request silent overnight run permission during 23:00-07:00 (default false)."),
+                ),
+                required = listOf("title", "task"),
             )
         }
 
@@ -933,6 +964,16 @@ class ToolCallingOrchestrator(
                 res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "GrokBot Office call failed."}" })
             }
 
+            TOOL_PROPOSE_SCHEDULED_TASK -> {
+                if (!settings.includeJournalContext || !env.canProposeScheduledTasks()) {
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val res = env.proposeScheduledTask(args)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Could not propose scheduled task."}" })
+            }
+
             else -> {
                 val remoteMcpName = mcpWireToRemoteName[name]
                 if (remoteMcpName != null && settings.mcpEnabled &&
@@ -1370,5 +1411,6 @@ class ToolCallingOrchestrator(
         const val TOOL_NOTEBOOK_ASK = "notebook_ask"
         const val TOOL_NOTEBOOK_SAVE_NOTE = "notebook_save_note"
         const val TOOL_GROKBOT_OFFICE = "grokbot_office"
+        const val TOOL_PROPOSE_SCHEDULED_TASK = "propose_scheduled_task"
     }
 }

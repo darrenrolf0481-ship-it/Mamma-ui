@@ -70,6 +70,7 @@ class DiscordBridgeService : Service() {
             safBackupManager = SafBackupManager(applicationContext),
             sensorsManager = PhoneSensorsManager(applicationContext),
             documentStorageManager = DocumentStorageManager(applicationContext),
+            appContext = applicationContext,
         )
         serviceScope.launch(Dispatchers.Main.immediate) {
             settingsManager.settings.collect { current ->

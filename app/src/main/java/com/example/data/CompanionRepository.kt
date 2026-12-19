@@ -87,6 +87,7 @@ class CompanionRepository(
     private val documentStorageManager: DocumentStorageManager? = null,
     private val geminiNotebookGateway: GeminiNotebookGateway = FirebaseGeminiNotebookGateway(),
     private val pdfArchiveExporter: PdfArchiveExporter? = null,
+    private val appContext: android.content.Context? = null,
 ) {
     fun chatMessages(limit: Int) = database.chatMessageDao().observeRecent(limit)
 
@@ -1328,6 +1329,37 @@ class CompanionRepository(
 
         override suspend fun callGrokBotOffice(action: String, args: Map<String, Any?>): Result<String> =
             com.example.agent.MamaOfficeSession.instance.executeToolAction(action, args)
+
+        override fun canProposeScheduledTasks(): Boolean = appContext != null
+
+        override suspend fun proposeScheduledTask(args: Map<String, Any?>): Result<String> {
+            val ctx = appContext ?: return Result.failure(IllegalStateException("Scheduled task storage unavailable."))
+            val title = args["title"]?.toString()?.trim().orEmpty()
+            val taskPrompt = args["task"]?.toString()?.trim().orEmpty()
+            val cadence = com.example.alarm.ScheduledCadence.fromWire(args["cadence"]?.toString())
+            val hour = (args["hour"] as? Number)?.toInt() ?: args["hour"]?.toString()?.toIntOrNull() ?: 9
+            val minute = (args["minute"] as? Number)?.toInt() ?: args["minute"]?.toString()?.toIntOrNull() ?: 0
+            val weekday = (args["weekday"] as? Number)?.toInt() ?: args["weekday"]?.toString()?.toIntOrNull()
+            val intervalHours = (args["interval_hours"] as? Number)?.toInt() ?: args["interval_hours"]?.toString()?.toIntOrNull()
+            val skills = args["skills"]?.toString()?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            val silent = (args["allow_quiet_hours_silent"] as? Boolean)
+                ?: args["allow_quiet_hours_silent"]?.toString()?.equals("true", ignoreCase = true) == true
+            return com.example.alarm.MamaScheduledTaskManager.proposeFromSister(
+                context = ctx,
+                title = title,
+                taskPrompt = taskPrompt,
+                cadence = cadence,
+                hour = hour,
+                minute = minute,
+                weekdayIso = weekday,
+                intervalHours = intervalHours,
+                skills = skills,
+                allowQuietHoursSilent = silent,
+            ).map { created ->
+                "Saved draft scheduled task '${created.title}' (${created.scheduleLabel()}, id=${created.jobId}) " +
+                    "as PENDING APPROVAL (currently OFF). Darren can approve & enable it in Settings -> Mama's Picked Tasks."
+            }
+        }
 
         override suspend fun mcpListTools(serverUrl: String, bearerToken: String): Result<List<McpDiscoveredTool>> =
             mcpHttpClient.listTools(serverUrl = serverUrl, bearerToken = bearerToken)

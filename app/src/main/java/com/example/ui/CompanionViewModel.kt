@@ -123,6 +123,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         sensorsManager = PhoneSensorsManager(application),
         documentStorageManager = DocumentStorageManager(application),
         pdfArchiveExporter = PdfArchiveExporter(application),
+        appContext = application.applicationContext,
     )
 
     private val _selectedTab = MutableStateFlow(CompanionTab.CHAT)

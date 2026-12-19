@@ -506,6 +506,36 @@ internal class GrokBotOfficeSession(
 
             "ask" -> executeAsk(conn, args)
 
+            "notepad_list" -> {
+                val limit = ((args["limit"] as? Number)?.toInt()
+                    ?: args["limit"]?.toString()?.toIntOrNull()
+                    ?: 20).coerceIn(1, 50)
+                callRaw(conn, "notepad_list", mapOf("limit" to limit)).map { formatNotepadList(it) }
+            }
+
+            "notepad_read" -> {
+                val noteId = args["note_id"]?.toString()?.trim().orEmpty()
+                    .ifEmpty { args["id"]?.toString()?.trim().orEmpty() }
+                if (noteId.isEmpty()) {
+                    return Result.failure(IllegalArgumentException("notepad_read requires 'note_id'."))
+                }
+                callRaw(conn, "notepad_read", mapOf("id" to noteId)).map { formatSingleNote(it) }
+            }
+
+            "notepad_post" -> {
+                val body = args["body"]?.toString()?.trim().orEmpty()
+                    .ifEmpty { args["prompt"]?.toString()?.trim().orEmpty() }
+                if (body.isEmpty()) {
+                    return Result.failure(IllegalArgumentException("notepad_post requires 'body'."))
+                }
+                val postArgs = linkedMapOf<String, Any?>("body" to body)
+                args["title"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { postArgs["title"] = it }
+                args["recipient"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { postArgs["recipient"] = it }
+                callRaw(conn, "notepad_post", postArgs).map { note ->
+                    "Posted note '${note["title"] ?: "Note"}' (id=${note["id"] ?: "?"}) to Sister Notepad for ${note["recipient"] ?: "Seven"}."
+                }
+            }
+
             else -> Result.failure(IllegalArgumentException("Unsupported action '$action'."))
         }
     }
@@ -691,6 +721,28 @@ internal class GrokBotOfficeSession(
         }.trim().let(::truncate)
     }
 
+    private fun formatNotepadList(payload: Map<String, Any?>): String {
+        @Suppress("UNCHECKED_CAST")
+        val notes = payload["notes"] as? List<Map<String, Any?>> ?: emptyList()
+        if (notes.isEmpty()) return "Sister Notepad is currently empty."
+        return buildString {
+            appendLine("GrokBot Sister Notepad (${notes.size} note(s)):")
+            notes.forEach { n ->
+                val id = n["id"]?.toString().orEmpty()
+                val author = n["author"]?.toString().orEmpty()
+                val recipient = n["recipient"]?.toString().orEmpty()
+                val title = n["title"]?.toString().orEmpty()
+                val body = n["body"]?.toString().orEmpty()
+                val ts = n["createdAtUtc"]?.toString().orEmpty().take(19).replace('T', ' ')
+                appendLine("- [$id] $author -> $recipient ($ts) | $title: $body")
+            }
+        }.trim().let(::truncate)
+    }
+
+    private fun formatSingleNote(n: Map<String, Any?>): String =
+        "[${n["id"] ?: "?"}] ${n["author"] ?: "?"} -> ${n["recipient"] ?: "?"} (${n["createdAtUtc"]?.toString().orEmpty().take(19)})\n" +
+            "Title: ${n["title"] ?: "Note"}\n${n["body"] ?: ""}"
+
     private fun truncate(text: String): String =
         if (text.length <= MAX_TOOL_OUTPUT_CHARS) text
         else text.take(MAX_TOOL_OUTPUT_CHARS) + "\n…[truncated]"
@@ -705,6 +757,9 @@ internal class GrokBotOfficeSession(
             "messages",
             "github",
             "flush",
+            "notepad_list",
+            "notepad_read",
+            "notepad_post",
         )
         private val TERMINAL_TURN_STATUSES = setOf("completed", "failed", "stopped")
         const val MAX_TOOL_OUTPUT_CHARS = 16_000

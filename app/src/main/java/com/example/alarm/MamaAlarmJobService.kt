@@ -23,20 +23,33 @@ class MamaAlarmJobService : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         val alarm = MamaAlarmId.fromJobId(params.jobId)
-        if (alarm == null || !MamaAlarmClock.isEnabled(applicationContext, alarm)) {
-            jobFinished(params, false)
-            return false
-        }
-        val handle = scope.launch {
-            try {
-                MamaAlarmClock.executeScheduledWake(applicationContext, alarm)
-            } finally {
-                runningJobs.remove(params.jobId)
-                jobFinished(params, false)
+        if (alarm != null && MamaAlarmClock.isEnabled(applicationContext, alarm)) {
+            val handle = scope.launch {
+                try {
+                    MamaAlarmClock.executeScheduledWake(applicationContext, alarm)
+                } finally {
+                    runningJobs.remove(params.jobId)
+                    jobFinished(params, false)
+                }
             }
+            runningJobs[params.jobId] = handle
+            return true
         }
-        runningJobs[params.jobId] = handle
-        return true
+        val customTask = MamaScheduledTaskManager.findEnabledByOsJobId(applicationContext, params.jobId)
+        if (customTask != null) {
+            val handle = scope.launch {
+                try {
+                    MamaScheduledTaskManager.executeScheduledWake(applicationContext, customTask)
+                } finally {
+                    runningJobs.remove(params.jobId)
+                    jobFinished(params, false)
+                }
+            }
+            runningJobs[params.jobId] = handle
+            return true
+        }
+        jobFinished(params, false)
+        return false
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
