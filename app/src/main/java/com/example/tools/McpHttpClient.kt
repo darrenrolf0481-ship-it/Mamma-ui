@@ -14,6 +14,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -26,14 +28,16 @@ data class McpDiscoveredTool(
 /**
  * Minimal HTTP JSON-RPC 2.0 MCP client supporting ONLY `tools/list` and `tools/call`.
  * Performs the required MCP `initialize` handshake (and best-effort `notifications/initialized`)
- * before tool operations. Strictly validates server URLs via [EndpointValidator.validateMcpEndpoint]
+ * before tool operations, tracks optional Streamable HTTP `Mcp-Session-Id` headers, parses both
+ * plain JSON and `text/event-stream` JSON-RPC responses, and automatically re-initializes once if
+ * a local server restarts. Strictly validates server URLs via [EndpointValidator.validateMcpEndpoint]
  * (HTTPS or 127.0.0.1 only). Zero stdio, zero process spawning, zero logging interceptors, and no redirects.
  */
 class McpHttpClient {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
@@ -48,19 +52,16 @@ class McpHttpClient {
 
     @Volatile
     private var initializedKey: String? = null
+
+    @Volatile
+    private var sessionId: String? = null
     private val initLock = Any()
 
     suspend fun listTools(
         serverUrl: String,
         bearerToken: String = "",
     ): Result<List<McpDiscoveredTool>> = withContext(Dispatchers.IO) {
-        val initResult = ensureInitialized(serverUrl = serverUrl, bearerToken = bearerToken)
-        if (initResult.isFailure) {
-            return@withContext Result.failure(
-                initResult.exceptionOrNull() ?: IOException("MCP initialize failed.")
-            )
-        }
-        val rpcResult = postJsonRpc(
+        val rpcResult = callWithReinitRetry(
             serverUrl = serverUrl,
             bearerToken = bearerToken,
             method = "tools/list",
@@ -96,13 +97,7 @@ class McpHttpClient {
         if (trimmedName.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("MCP tool name cannot be empty."))
         }
-        val initResult = ensureInitialized(serverUrl = serverUrl, bearerToken = bearerToken)
-        if (initResult.isFailure) {
-            return@withContext Result.failure(
-                initResult.exceptionOrNull() ?: IOException("MCP initialize failed.")
-            )
-        }
-        val rpcResult = postJsonRpc(
+        val rpcResult = callWithReinitRetry(
             serverUrl = serverUrl,
             bearerToken = bearerToken,
             method = "tools/call",
@@ -129,9 +124,59 @@ class McpHttpClient {
             val finalText = extracted.ifEmpty { mapAdapter.toJson(resultObj) }
                 .take(MAX_OUTPUT_CHARS)
             if (isError) {
-                throw IOException("MCP tool error: ${DiagnosticRedactor.redactSecrets(finalText).take(200)}")
+                throw IOException("MCP tool error: ${DiagnosticRedactor.redactSecrets(finalText).take(300)}")
             }
             finalText
+        }
+    }
+
+    private fun callWithReinitRetry(
+        serverUrl: String,
+        bearerToken: String,
+        method: String,
+        params: Map<String, Any?>,
+    ): Result<Map<String, Any?>> {
+        val wasCached = synchronized(initLock) { initializedKey != null }
+        val initResult = ensureInitialized(serverUrl = serverUrl, bearerToken = bearerToken)
+        if (initResult.isFailure) {
+            return Result.failure(
+                initResult.exceptionOrNull() ?: IOException("MCP initialize failed.")
+            )
+        }
+        val firstAttempt = postJsonRpc(
+            serverUrl = serverUrl,
+            bearerToken = bearerToken,
+            method = method,
+            params = params,
+        )
+        if (firstAttempt.isSuccess || !wasCached) {
+            return firstAttempt
+        }
+        // If we had a cached session/init key and the server restarted or invalidated the session,
+        // clear the cached handshake and retry once cleanly.
+        val errMsg = firstAttempt.exceptionOrNull()?.message.orEmpty()
+        val retryableSessionError = errMsg.contains("HTTP 400") ||
+            errMsg.contains("HTTP 404") ||
+            errMsg.contains("session", ignoreCase = true) ||
+            errMsg.contains("initialized", ignoreCase = true)
+        if (!retryableSessionError) {
+            return firstAttempt
+        }
+        invalidateSession()
+        val reinit = ensureInitialized(serverUrl = serverUrl, bearerToken = bearerToken)
+        if (reinit.isFailure) return firstAttempt
+        return postJsonRpc(
+            serverUrl = serverUrl,
+            bearerToken = bearerToken,
+            method = method,
+            params = params,
+        )
+    }
+
+    private fun invalidateSession() {
+        synchronized(initLock) {
+            initializedKey = null
+            sessionId = null
         }
     }
 
@@ -145,6 +190,7 @@ class McpHttpClient {
         val key = validation.normalizedUrl + "\u0000" + bearerToken.trim()
         synchronized(initLock) {
             if (initializedKey == key) return Result.success(Unit)
+            sessionId = null
 
             val initResult = postJsonRpc(
                 serverUrl = serverUrl,
@@ -158,6 +204,7 @@ class McpHttpClient {
                         "version" to "1.0.0",
                     ),
                 ),
+                captureSessionId = true,
             )
             if (initResult.isFailure) {
                 return Result.failure(initResult.exceptionOrNull() ?: IOException("MCP initialize failed."))
@@ -186,6 +233,7 @@ class McpHttpClient {
         bearerToken: String,
         method: String,
         params: Map<String, Any?>,
+        captureSessionId: Boolean = false,
     ): Result<Map<String, Any?>> {
         val validation = EndpointValidator.validateMcpEndpoint(serverUrl)
         if (validation !is UrlValidationResult.Valid) {
@@ -205,30 +253,42 @@ class McpHttpClient {
         val builder = Request.Builder()
             .url(validation.normalizedUrl)
             .addHeader("Content-Type", "application/json")
-            .addHeader("Accept", "application/json")
+            .addHeader("Accept", "application/json, text/event-stream")
             .post(bodyJson.toRequestBody(jsonMediaType))
 
         val trimmedToken = bearerToken.trim()
         if (trimmedToken.isNotEmpty()) {
             builder.addHeader("Authorization", "Bearer $trimmedToken")
         }
+        val activeSession = sessionId
+        if (!captureSessionId && !activeSession.isNullOrBlank()) {
+            builder.addHeader("Mcp-Session-Id", activeSession)
+        }
 
         return try {
             client.newCall(builder.build()).execute().use { response ->
                 val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "MCP").orEmpty()
                 if (!response.isSuccessful) {
+                    if (response.code == 400 || response.code == 404 || response.code >= 500) {
+                        invalidateSession()
+                    }
                     return Result.failure(IOException("MCP server returned HTTP ${response.code}."))
                 }
-                val parsed = try {
-                    mapAdapter.fromJson(rawBody)
-                } catch (_: Exception) {
-                    null
-                } ?: return Result.failure(IOException("Invalid JSON-RPC response from MCP server."))
+                if (captureSessionId) {
+                    val returnedSid = response.header("Mcp-Session-Id")?.trim()
+                    if (!returnedSid.isNullOrEmpty()) {
+                        sessionId = returnedSid
+                    }
+                }
+                val parsed = parseJsonRpcObject(
+                    rawBody = rawBody,
+                    contentType = response.header("Content-Type").orEmpty(),
+                ) ?: return Result.failure(IOException("Invalid JSON-RPC response from MCP server."))
 
                 val rpcError = parsed["error"] as? Map<*, *>
                 if (rpcError != null) {
                     val errMsg = (rpcError["message"] as? String)
-                        ?.let { DiagnosticRedactor.redactSecrets(it).take(140) }
+                        ?.let { DiagnosticRedactor.redactSecrets(it).take(200) }
                         ?: "JSON-RPC error"
                     return Result.failure(IOException("MCP error: $errMsg"))
                 }
@@ -238,9 +298,18 @@ class McpHttpClient {
                     ?: return Result.failure(IOException("MCP JSON-RPC response missing result."))
                 Result.success(resultObj)
             }
-        } catch (_: IOException) {
-            Result.failure(IOException("MCP request failed. Check MCP server URL and connection."))
+        } catch (_: SocketTimeoutException) {
+            Result.failure(IOException("MCP request timed out after 60s. For large notebooks, try notebook_query_start/status or source_search."))
+        } catch (_: ConnectException) {
+            invalidateSession()
+            Result.failure(IOException("MCP server connection refused. Make sure the local MCP server is running."))
+        } catch (e: IOException) {
+            invalidateSession()
+            val detail = DiagnosticRedactor.redactSecrets(e.message.orEmpty()).take(120)
+            val suffix = if (detail.isNotBlank()) " ($detail)" else ""
+            Result.failure(IOException("MCP request failed$suffix. Check MCP server URL and connection."))
         } catch (_: Exception) {
+            invalidateSession()
             Result.failure(IOException("Unexpected error while calling MCP server."))
         }
     }
@@ -264,12 +333,16 @@ class McpHttpClient {
         val builder = Request.Builder()
             .url(validation.normalizedUrl)
             .addHeader("Content-Type", "application/json")
-            .addHeader("Accept", "application/json")
+            .addHeader("Accept", "application/json, text/event-stream")
             .post(bodyJson.toRequestBody(jsonMediaType))
 
         val trimmedToken = bearerToken.trim()
         if (trimmedToken.isNotEmpty()) {
             builder.addHeader("Authorization", "Bearer $trimmedToken")
+        }
+        val activeSession = sessionId
+        if (!activeSession.isNullOrBlank()) {
+            builder.addHeader("Mcp-Session-Id", activeSession)
         }
 
         try {
@@ -277,6 +350,28 @@ class McpHttpClient {
         } catch (_: Exception) {
             // Best-effort only; initialize already succeeded.
         }
+    }
+
+    internal fun parseJsonRpcObject(rawBody: String, contentType: String = ""): Map<String, Any?>? {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) return null
+        if (!contentType.contains("text/event-stream", ignoreCase = true) && trimmed.startsWith("{")) {
+            return runCatching { mapAdapter.fromJson(trimmed) }.getOrNull()
+        }
+        // Streamable HTTP / SSE payload: extract JSON object from `data:` lines.
+        val dataLines = trimmed.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("data:") }
+            .map { it.removePrefix("data:").trim() }
+            .filter { it.isNotEmpty() && it != "[DONE]" }
+            .toList()
+        for (candidate in dataLines.asReversed()) {
+            val parsed = runCatching { mapAdapter.fromJson(candidate) }.getOrNull()
+            if (parsed != null && (parsed.containsKey("result") || parsed.containsKey("error"))) {
+                return parsed
+            }
+        }
+        return runCatching { mapAdapter.fromJson(trimmed) }.getOrNull()
     }
 
     companion object {

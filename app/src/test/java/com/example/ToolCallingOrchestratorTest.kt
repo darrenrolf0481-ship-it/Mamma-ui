@@ -12,6 +12,7 @@ import com.example.data.network.OpenAiToolDefinition
 import com.example.security.AppSettings
 import com.example.security.DiagnosticAction
 import com.example.tools.McpDiscoveredTool
+import com.example.tools.McpHttpClient
 import com.example.tools.ToolCallingOrchestrator
 import com.example.tools.ToolExecutionEnvironment
 import java.time.LocalDate
@@ -845,5 +846,111 @@ class ToolCallingOrchestratorTest {
         )
         assertTrue(env.savedNote)
         assertTrue(saveOut.contains("Key Rule"))
+    }
+
+    @Test
+    fun mcpNotebookLmAliasesAndUnprefixedCallsRouteToDiscoveredMcpTools() = runTest {
+        val env = RecordingEnv()
+        val orchestrator = ToolCallingOrchestrator(LlmClient(), env)
+        val settings = AppSettings(
+            mcpEnabled = true,
+            mcpServerUrl = "http://127.0.0.1:8765/mcp",
+            mcpBearerToken = "tok",
+            geminiNotebookToolsEnabled = false,
+        )
+        val discovered = listOf(
+            McpDiscoveredTool("notebook_list", "List NotebookLM notebooks", mapOf("type" to "object")),
+            McpDiscoveredTool("notebook_query", "Query a NotebookLM notebook", mapOf("type" to "object")),
+            McpDiscoveredTool("note", "Read/create NotebookLM notes", mapOf("type" to "object")),
+        )
+        val (defs, wireMap) = orchestrator.buildAvailableTools(settings, discovered)
+        assertTrue(defs.any { it.function.name == "mcp_notebook_query" })
+
+        // 1. Standard mcp_ prefixed call
+        val r1 = orchestrator.executeToolCall(
+            OpenAiToolCall("c1", function = OpenAiToolCallFunction("mcp_notebook_query", """{"notebook_id":"starcity-lounge","query":"status"}""")),
+            settings,
+            wireMap,
+        )
+        assertEquals("MCP result for notebook_query", r1)
+
+        // 2. Unprefixed NotebookLM tool call
+        val r2 = orchestrator.executeToolCall(
+            OpenAiToolCall("c2", function = OpenAiToolCallFunction("notebook_query", """{"notebook_id":"starcity-lounge","query":"status"}""")),
+            settings,
+            wireMap,
+        )
+        assertEquals("MCP result for notebook_query", r2)
+
+        // 3. notebooklm__ prefixed alias
+        val r3 = orchestrator.executeToolCall(
+            OpenAiToolCall("c3", function = OpenAiToolCallFunction("notebooklm__note", """{"notebook_id":"starcity-lounge","action":"list"}""")),
+            settings,
+            wireMap,
+        )
+        assertEquals("MCP result for note", r3)
+
+        // 4. Generic mcp_call_tool wrapper
+        val r4 = orchestrator.executeToolCall(
+            OpenAiToolCall("c4", function = OpenAiToolCallFunction("mcp_call_tool", """{"name":"notebook_query","arguments":{"notebook_id":"starcity-lounge"}}""")),
+            settings,
+            wireMap,
+        )
+        assertEquals("MCP result for notebook_query", r4)
+
+        // 5. Built-in notebook_list routes to MCP when Gemini Notebooks are OFF
+        val r5 = orchestrator.executeToolCall(
+            OpenAiToolCall("c5", function = OpenAiToolCallFunction("notebook_list", """{}""")),
+            settings,
+            wireMap,
+        )
+        assertEquals("MCP result for notebook_list", r5)
+        assertEquals(5, env.mcpCallCount)
+    }
+
+    @Test
+    fun mcpFallbackToolsExposedWhenDiscoveryIsEmptyAndSseResponseParses() = runTest {
+        val env = RecordingEnv()
+        val orchestrator = ToolCallingOrchestrator(LlmClient(), env)
+        val settings = AppSettings(
+            mcpEnabled = true,
+            mcpServerUrl = "http://127.0.0.1:8765/mcp",
+            mcpBearerToken = "tok",
+        )
+        val (defs, wireMap) = orchestrator.buildAvailableTools(settings, emptyList())
+        assertTrue(defs.any { it.function.name == ToolCallingOrchestrator.TOOL_MCP_LIST_TOOLS })
+        assertTrue(defs.any { it.function.name == ToolCallingOrchestrator.TOOL_MCP_CALL_TOOL })
+
+        val out = orchestrator.executeToolCall(
+            OpenAiToolCall("f1", function = OpenAiToolCallFunction("mcp_call_tool", """{"name":"notebooklm__notebook_list","arguments":{}}""")),
+            settings,
+            wireMap,
+        )
+        assertEquals("MCP result for notebook_list", out)
+
+        val client = McpHttpClient()
+        val sseBody = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n"
+        val parsed = client.parseJsonRpcObject(sseBody, contentType = "text/event-stream")
+        assertTrue(parsed != null && parsed.containsKey("result"))
+    }
+
+    @Test
+    fun inlineXmlToolCallExtractsUnprefixedAndNotebookLmPrefixedMcpTools() {
+        val settings = AppSettings(
+            mcpEnabled = true,
+            mcpServerUrl = "http://127.0.0.1:8765/mcp",
+        )
+        val orchestrator = ToolCallingOrchestrator(LlmClient(), RecordingEnv())
+        val (defs, wireMap) = orchestrator.buildAvailableTools(
+            settings,
+            listOf(McpDiscoveredTool("notebook_query", "Query notebook", mapOf("type" to "object"))),
+        )
+        val allowed = ToolCallingOrchestrator.buildInlineAllowedToolNames(defs, wireMap, mcpEnabled = true)
+        val parsed = ToolCallingOrchestrator.extractInlineTextToolCalls(
+            rawContent = "<tool_call><function=notebooklm__notebook_query><parameter=notebook_id>starcity-lounge</parameter></function></tool_call>",
+            allowedToolNames = allowed,
+        )
+        assertEquals(1, parsed.size)
+        assertEquals("notebooklm__notebook_query", parsed.first().function.name)
     }
 }

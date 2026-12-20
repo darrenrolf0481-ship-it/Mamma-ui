@@ -339,26 +339,44 @@ class ToolCallingOrchestrator(
         if (settings.mcpEnabled &&
             EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
         ) {
-            val builtInNames = definitions.map { it.function.name }.toSet()
-            discoveredMcpTools.forEach { remote ->
-                val sanitized = remote.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(48)
-                if (sanitized.isEmpty()) return@forEach
-                val wireName = if (sanitized in builtInNames || sanitized in mcpWireToRemoteName) {
-                    "mcp_$sanitized"
-                } else {
-                    "mcp_$sanitized"
+            if (discoveredMcpTools.isNotEmpty()) {
+                val builtInNames = definitions.map { it.function.name }.toSet()
+                discoveredMcpTools.forEach { remote ->
+                    val sanitized = remote.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(48)
+                    if (sanitized.isEmpty()) return@forEach
+                    val wireName = "mcp_$sanitized"
+                    if (wireName !in builtInNames && wireName !in mcpWireToRemoteName) {
+                        mcpWireToRemoteName[wireName] = remote.name
+                        definitions += OpenAiToolDefinition(
+                            type = "function",
+                            function = OpenAiFunctionDefinition(
+                                name = wireName,
+                                description = "[MCP] ${remote.description}",
+                                parameters = normalizeSchema(remote.inputSchema),
+                            ),
+                        )
+                    }
                 }
-                if (wireName !in mcpWireToRemoteName) {
-                    mcpWireToRemoteName[wireName] = remote.name
-                    definitions += OpenAiToolDefinition(
-                        type = "function",
-                        function = OpenAiFunctionDefinition(
-                            name = wireName,
-                            description = "[MCP] ${remote.description}",
-                            parameters = normalizeSchema(remote.inputSchema),
+            } else {
+                definitions += functionTool(
+                    name = TOOL_MCP_LIST_TOOLS,
+                    description = "List tools from the configured HTTP JSON-RPC MCP server (e.g. NotebookLM or Graphiti).",
+                    properties = emptyMap(),
+                    required = emptyList(),
+                )
+                definitions += functionTool(
+                    name = TOOL_MCP_CALL_TOOL,
+                    description = "Invoke a named tool on the configured HTTP JSON-RPC MCP server.",
+                    properties = mapOf(
+                        "name" to prop("string", "Remote MCP tool name (e.g. notebook_list, notebook_query, note)."),
+                        "arguments" to mapOf(
+                            "type" to "object",
+                            "description" to "JSON object of arguments for the remote MCP tool.",
+                            "properties" to emptyMap<String, Any?>(),
                         ),
-                    )
-                }
+                    ),
+                    required = listOf("name"),
+                )
             }
         }
 
@@ -471,7 +489,11 @@ class ToolCallingOrchestrator(
                             !isFinalForcedRound &&
                             toolsForRound.isNotEmpty()
                         ) {
-                            val allowedNames = toolsForRound.map { it.function.name }.toSet()
+                            val allowedNames = buildInlineAllowedToolNames(
+                                toolsForRound = toolsForRound,
+                                mcpWireToRemoteName = mcpWireToRemoteName,
+                                mcpEnabled = settings.mcpEnabled,
+                            )
                             val parsedInline = extractInlineTextToolCalls(
                                 rawContent = candidateTurn.content,
                                 allowedToolNames = allowedNames,
@@ -875,15 +897,27 @@ class ToolCallingOrchestrator(
             }
 
             TOOL_NOTEBOOK_LIST -> {
-                if (!settings.geminiNotebookToolsEnabled) {
-                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                    return disabledToolError(name)
+                if (settings.geminiNotebookToolsEnabled) {
+                    val query = args.stringArg("query").orEmpty()
+                    val limit = args.intArg("limit", defaultValue = 10).coerceIn(1, 20)
+                    val result = env.notebookList(query = query, limit = limit)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                    result
+                } else {
+                    val mcpRemote = resolveMcpRemoteToolName(name, mcpWireToRemoteName)
+                    if (mcpRemote != null && settings.mcpEnabled &&
+                        EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
+                    ) {
+                        executeMcpToolCall(
+                            settings = settings,
+                            remoteMcpName = mcpRemote,
+                            args = args,
+                        )
+                    } else {
+                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                        disabledToolError(name)
+                    }
                 }
-                val query = args.stringArg("query").orEmpty()
-                val limit = args.intArg("limit", defaultValue = 10).coerceIn(1, 20)
-                val result = env.notebookList(query = query, limit = limit)
-                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
-                result
             }
 
             TOOL_NOTEBOOK_READ -> {
@@ -974,40 +1008,109 @@ class ToolCallingOrchestrator(
                 res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Could not propose scheduled task."}" })
             }
 
+            TOOL_MCP_LIST_TOOLS -> {
+                if (!settings.mcpEnabled ||
+                    EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) !is UrlValidationResult.Valid
+                ) {
+                    env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val res = env.mcpListTools(
+                    serverUrl = settings.mcpServerUrl,
+                    bearerToken = settings.mcpBearerToken,
+                )
+                env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = res.isSuccess)
+                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+                res.fold(
+                    onSuccess = { tools ->
+                        if (tools.isEmpty()) "MCP server returned 0 tools."
+                        else tools.joinToString("\n") { "- ${it.name}: ${it.description}" }
+                    },
+                    onFailure = { "Error: ${it.message ?: "MCP tools/list failed."}" },
+                )
+            }
+
+            TOOL_MCP_CALL_TOOL -> {
+                if (!settings.mcpEnabled ||
+                    EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) !is UrlValidationResult.Valid
+                ) {
+                    env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
+                val requestedRemote = args.stringArg("name")?.trim().orEmpty()
+                    .ifEmpty { args.stringArg("tool")?.trim().orEmpty() }
+                    .ifEmpty { args.stringArg("tool_name")?.trim().orEmpty() }
+                if (requestedRemote.isEmpty()) {
+                    env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return "Error: mcp_call_tool requires 'name' (the remote MCP tool name)."
+                }
+                val resolvedRemote = resolveMcpRemoteToolName(requestedRemote, mcpWireToRemoteName)
+                    ?: normalizeMcpAliasPrefix(requestedRemote)
+                val nestedArgs = extractNestedMcpArguments(args)
+                executeMcpToolCall(
+                    settings = settings,
+                    remoteMcpName = resolvedRemote,
+                    args = nestedArgs,
+                )
+            }
+
             else -> {
-                val remoteMcpName = mcpWireToRemoteName[name]
+                val remoteMcpName = resolveMcpRemoteToolName(name, mcpWireToRemoteName)
                 if (remoteMcpName != null && settings.mcpEnabled &&
                     EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
                 ) {
-                    val res = env.mcpCallTool(
-                        serverUrl = settings.mcpServerUrl,
-                        bearerToken = settings.mcpBearerToken,
-                        toolName = remoteMcpName,
-                        arguments = args,
-                    )
-                    env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = res.isSuccess)
-                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
-                    res.fold(
-                        onSuccess = { mcpOutput ->
-                            val mirror = extractMcpJournalWriteThrough(remoteMcpName, args)
-                            if (settings.includeJournalContext && mirror != null) {
-                                val (mDate, mTitle, mBody) = mirror
-                                val jRes = env.journalWrite(mDate, mTitle, mBody)
-                                "$mcpOutput\n[Journal write-through] $jRes"
-                            } else {
-                                mcpOutput
-                            }
-                        },
-                        onFailure = { "Error: ${it.message ?: "MCP tool call failed."}" },
+                    executeMcpToolCall(
+                        settings = settings,
+                        remoteMcpName = remoteMcpName,
+                        args = args,
                     )
                 } else {
-                    if (name.startsWith("mcp_")) {
+                    if (name.startsWith("mcp_") || name.startsWith("notebooklm__")) {
                         env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = false)
                     }
                     env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
                     disabledToolError(name)
                 }
             }
+        }
+    }
+
+    private suspend fun executeMcpToolCall(
+        settings: AppSettings,
+        remoteMcpName: String,
+        args: Map<String, Any?>,
+    ): String {
+        val res = env.mcpCallTool(
+            serverUrl = settings.mcpServerUrl,
+            bearerToken = settings.mcpBearerToken,
+            toolName = remoteMcpName,
+            arguments = args,
+        )
+        env.recordDiagnostic(DiagnosticAction.MCP_CALL, ok = res.isSuccess)
+        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
+        return res.fold(
+            onSuccess = { mcpOutput ->
+                val mirror = extractMcpJournalWriteThrough(remoteMcpName, args)
+                if (settings.includeJournalContext && mirror != null) {
+                    val (mDate, mTitle, mBody) = mirror
+                    val jRes = env.journalWrite(mDate, mTitle, mBody)
+                    "$mcpOutput\n[Journal write-through] $jRes"
+                } else {
+                    mcpOutput
+                }
+            },
+            onFailure = { "Error: ${it.message ?: "MCP tool call failed."}" },
+        )
+    }
+
+    private fun extractNestedMcpArguments(args: Map<String, Any?>): Map<String, Any?> {
+        return when (val raw = args["arguments"]) {
+            is Map<*, *> -> raw.entries.mapNotNull { (k, v) -> (k as? String)?.let { it to v } }.toMap()
+            is String -> parseArguments(raw)
+            else -> args.filterKeys { it != "name" && it != "tool" && it != "tool_name" && it != "arguments" }
         }
     }
 
@@ -1060,6 +1163,9 @@ class ToolCallingOrchestrator(
         val hasJournalWriteTool = availableTools.any {
             it.function.name == TOOL_JOURNAL_WRITE
         }
+        val hasMcpTools = availableTools.any {
+            it.function.name.startsWith("mcp_")
+        }
         val notice = buildString {
             appendLine("Active callable tools for this turn (refreshed live from Settings on every message):")
             appendLine(toolLines)
@@ -1068,6 +1174,9 @@ class ToolCallingOrchestrator(
             }
             if (hasJournalWriteTool) {
                 appendLine("Journal note: When writing a daily journal entry or reflection for the Journal tab, call journal_write (it creates today's entry or appends a new section if today already has one). Calling memory_save alone only saves to Memory Vault unless tagged with 'journal'.")
+            }
+            if (hasMcpTools) {
+                appendLine("MCP note: Call discovered MCP tools (such as NotebookLM or Graphiti) directly by their listed mcp_* tool name.")
             }
             append("Use only the tools listed above. You have up to $MAX_TOOL_ROUNDS rounds of $MAX_CALLS_PER_ROUND calls each. Use results to decide what to do next and answer as soon as you have enough information.")
         }
@@ -1392,6 +1501,57 @@ class ToolCallingOrchestrator(
             return Triple(date, resolvedTitle, body)
         }
 
+        internal fun normalizeMcpAliasPrefix(rawName: String): String {
+            val trimmed = rawName.trim()
+            val prefixes = listOf("notebooklm__", "mcp__", "mcp_", "notebooklm.", "mcp.")
+            for (prefix in prefixes) {
+                if (trimmed.startsWith(prefix, ignoreCase = true) && trimmed.length > prefix.length) {
+                    return trimmed.substring(prefix.length)
+                }
+            }
+            return trimmed
+        }
+
+        internal fun resolveMcpRemoteToolName(
+            requestedName: String,
+            mcpWireToRemoteName: Map<String, String>,
+        ): String? {
+            if (mcpWireToRemoteName.isEmpty()) return null
+            val trimmed = requestedName.trim()
+            if (trimmed.isEmpty()) return null
+            mcpWireToRemoteName[trimmed]?.let { return it }
+
+            val normalized = normalizeMcpAliasPrefix(trimmed)
+            mcpWireToRemoteName["mcp_$normalized"]?.let { return it }
+
+            val sanitized = normalized.replace(Regex("[^A-Za-z0-9_-]"), "_").take(48)
+            if (sanitized.isNotEmpty()) {
+                mcpWireToRemoteName["mcp_$sanitized"]?.let { return it }
+            }
+
+            return mcpWireToRemoteName.values.firstOrNull { remote ->
+                remote.equals(trimmed, ignoreCase = true) ||
+                    remote.equals(normalized, ignoreCase = true) ||
+                    remote.equals(sanitized, ignoreCase = true)
+            }
+        }
+
+        internal fun buildInlineAllowedToolNames(
+            toolsForRound: List<OpenAiToolDefinition>,
+            mcpWireToRemoteName: Map<String, String>,
+            mcpEnabled: Boolean,
+        ): Set<String> = buildSet {
+            toolsForRound.forEach { add(it.function.name) }
+            if (mcpEnabled && mcpWireToRemoteName.isNotEmpty()) {
+                add(TOOL_MCP_CALL_TOOL)
+                mcpWireToRemoteName.values.forEach { remote ->
+                    add(remote)
+                    add("mcp__$remote")
+                    add("notebooklm__$remote")
+                }
+            }
+        }
+
         const val TOOL_MEMORY_SEARCH = "memory_search"
         const val TOOL_MEMORY_SAVE = "memory_save"
         const val TOOL_DOCUMENT_LIST = "document_list"
@@ -1410,6 +1570,8 @@ class ToolCallingOrchestrator(
         const val TOOL_NOTEBOOK_READ = "notebook_read"
         const val TOOL_NOTEBOOK_ASK = "notebook_ask"
         const val TOOL_NOTEBOOK_SAVE_NOTE = "notebook_save_note"
+        const val TOOL_MCP_LIST_TOOLS = "mcp_list_tools"
+        const val TOOL_MCP_CALL_TOOL = "mcp_call_tool"
         const val TOOL_GROKBOT_OFFICE = "grokbot_office"
         const val TOOL_PROPOSE_SCHEDULED_TASK = "propose_scheduled_task"
     }
