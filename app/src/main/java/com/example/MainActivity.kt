@@ -550,6 +550,7 @@ fun MamaCompanionApp(
                                         avatarReaction = avatarReaction,
                                         onUpdateAvatar = viewModel::updateAvatar,
                                         onAskAiToCustomizeAvatar = viewModel::askAiToCustomizeAvatar,
+                                        onEnsureAdhdPromptInVault = viewModel::ensureAdhdPromptPdfInVault,
                                         agentGatewayPanel = { agentSession.Panel() },
                                     )
                                 }

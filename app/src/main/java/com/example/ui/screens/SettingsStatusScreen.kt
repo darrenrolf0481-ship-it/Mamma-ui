@@ -118,12 +118,13 @@ private fun SettingsSections(
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val sections = listOf("Overview", "Storage", "Appearance", "Model & privacy", "Tools", "Always-On", "Discord", "Sensors", "Diagnostics")
+    val sections = listOf("Overview", "Storage", "Appearance", "Identity", "Model & privacy", "Tools", "Always-On", "Discord", "Sensors", "Diagnostics")
+    val sectionItemIndices = listOf(0, 3, 4, 5, 6, 7, 8, 9, 10, 11)
     Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(sections.size) { index ->
                 AssistChip(
-                    onClick = { scope.launch { list.scrollToItem(index) } },
+                    onClick = { scope.launch { list.scrollToItem(sectionItemIndices[index]) } },
                     label = { Text(sections[index]) },
                 )
             }
@@ -172,6 +173,7 @@ fun SettingsStatusScreen(
     avatarReaction: AvatarReactionEvent = AvatarReactionEvent(),
     onUpdateAvatar: (AvatarState) -> Unit = {},
     onAskAiToCustomizeAvatar: () -> Unit = {},
+    onEnsureAdhdPromptInVault: () -> Unit = {},
     agentGatewayPanel: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -183,6 +185,7 @@ fun SettingsStatusScreen(
     var modelId by drafts.field("llmModelId", settings.llmModelId)
     var fallbackModels by drafts.field("llmFallbackModels", settings.llmFallbackModels)
     var apiKey by drafts.field("llmApiKey", settings.llmApiKey)
+    var systemPrompt by drafts.field("systemPrompt", settings.systemPrompt)
     var showApiKey by rememberSaveable { mutableStateOf(false) }
     var includeMemoryContext by drafts.field("includeMemoryContext", settings.includeMemoryContext)
     var includeJournalContext by drafts.field("includeJournalContext", settings.includeJournalContext)
@@ -456,6 +459,101 @@ fun SettingsStatusScreen(
             }
         }
 
+        // Core Identity & Editable System Prompt Card (unrestricted)
+        item(key = "core_identity_prompt_card") {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_identity_prompt_section),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    Text(
+                        text = stringResource(R.string.settings_identity_prompt_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    OutlinedTextField(
+                        value = systemPrompt,
+                        onValueChange = { systemPrompt = it },
+                        label = { Text(stringResource(R.string.settings_identity_prompt_label)) },
+                        placeholder = { Text("Enter Mama's core identity prompt…") },
+                        supportingText = {
+                            Text("${systemPrompt.length} chars • Unrestricted • Hotkeys active: Paws Down, System Check, Goggles On, Sage Core")
+                        },
+                        minLines = 6,
+                        maxLines = 16,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_system_prompt_input"),
+                    )
+
+                    Button(
+                        onClick = {
+                            val resolved = systemPrompt.trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT }
+                            systemPrompt = resolved
+                            onSaveSettings(settings.copy(systemPrompt = resolved))
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_save_system_prompt_button"),
+                    ) {
+                        Text(stringResource(R.string.settings_save_identity_prompt_button))
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                systemPrompt = AppSettings.DEFAULT_SYSTEM_PROMPT
+                                onSaveSettings(settings.copy(systemPrompt = AppSettings.DEFAULT_SYSTEM_PROMPT))
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_restore_adhd_prompt_button"),
+                        ) {
+                            Text(stringResource(R.string.settings_restore_adhd_prompt_button))
+                        }
+
+                        OutlinedButton(
+                            onClick = onEnsureAdhdPromptInVault,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_seed_adhd_pdf_vault_button"),
+                        ) {
+                            Text(stringResource(R.string.settings_seed_adhd_pdf_vault_button))
+                        }
+                    }
+                }
+            }
+        }
+
         // LLM Endpoint Card
         item(key = "llm_config_card") {
             Surface(
@@ -634,6 +732,7 @@ fun SettingsStatusScreen(
                                     llmModelId = modelId.trim(),
                                     llmFallbackModels = fallbackModels.trim(),
                                     llmApiKey = apiKey.trim(),
+                                    systemPrompt = systemPrompt.trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT },
                                     includeMemoryContext = includeMemoryContext,
                                     includeJournalContext = includeJournalContext,
                                 )

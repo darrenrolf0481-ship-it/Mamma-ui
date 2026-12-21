@@ -229,12 +229,40 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         CompanionNotificationManager.ensureChannels(application)
+        // Ensure Mama's verbatim `ADHD prompt .pdf` is persisted in her local Vault on first launch
+        viewModelScope.launch {
+            repository.ensureBundledIdentityPromptInVault()
+        }
         // 1s idle endocrine tick loop so hormone bars evolve smoothly even with no messages
         viewModelScope.launch {
             brain.runTicks()
         }
         if (settings.value.alwaysOnBackgroundEnabled && !BioRuntimeStateHolder.status.value.isRunning) {
             runCatching { BioBackgroundService.start(application) }
+        }
+    }
+
+    fun ensureAdhdPromptPdfInVault() {
+        viewModelScope.launch {
+            repository.ensureBundledIdentityPromptInVault(force = true).fold(
+                onSuccess = { added ->
+                    showNotice(
+                        title = "Vault Identity Reference",
+                        message = if (added) {
+                            "ADHD prompt .pdf saved to Mama's local Vault."
+                        } else {
+                            "ADHD prompt .pdf is already present in Mama's local Vault."
+                        },
+                    )
+                },
+                onFailure = { err ->
+                    showNotice(
+                        title = "Vault Save Failed",
+                        message = err.message ?: "Could not save ADHD prompt .pdf to Vault.",
+                        isError = true,
+                    )
+                },
+            )
         }
     }
 

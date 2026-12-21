@@ -1580,7 +1580,10 @@ class CompanionRepository(
             AppSettings.MIN_CONTEXT_MEMORIES,
             AppSettings.MAX_CONTEXT_MEMORIES,
         )
-        val pinned = allMemories.filter { it.pinned }.take(maxMemories)
+        val pinned = allMemories
+            .filter { it.pinned }
+            .sortedByDescending { if (isCoreIdentityMemory(it)) 1 else 0 }
+            .take(maxMemories)
         val remainingSlots = (maxMemories - pinned.size).coerceAtLeast(0)
         val matched = if (remainingSlots > 0) {
             allMemories
@@ -1627,11 +1630,86 @@ class CompanionRepository(
             recentJournals = recentJournals,
             supermemoryReady = supermemoryReady,
             officeConnected = com.example.agent.MamaOfficeSession.instance.isConnected,
+            userPrompt = userPrompt,
         )
     }
 
+    /**
+     * Ensures Mama's verbatim `ADHD prompt .pdf` is persisted in her local Vault (`documents`
+     * table + app-private `filesDir/documents/`) so she can reflect on it with `document_read`
+     * and include it in SAF exports. Idempotent: seeds once automatically unless [force] is true.
+     * Returns true if newly written/restored, false if already present or previously seeded.
+     */
+    suspend fun ensureBundledIdentityPromptInVault(force: Boolean = false): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            val ctx = appContext ?: return@withContext Result.success(false)
+            val storage = documentStorageManager ?: return@withContext Result.success(false)
+            if (!force && settingsManager.hasSeededBundledAdhdPromptPdf()) {
+                return@withContext Result.success(false)
+            }
+            attempt {
+                val existingById = database.documentDao().findById(MamaCorePrompt.BUNDLED_PDF_DOCUMENT_ID)
+                val existingByName = existingById ?: database.documentDao().getAllOnce().firstOrNull {
+                    it.fileName.equals(MamaCorePrompt.BUNDLED_PDF_ASSET_NAME, ignoreCase = true)
+                }
+                val assetBytes = ctx.assets.open(MamaCorePrompt.BUNDLED_PDF_ASSET_NAME).use { it.readBytes() }
+                if (existingByName != null) {
+                    val hasBackingFile = storage.readBytes(existingByName.storageFileName) != null
+                    val needsTextUpdate = existingByName.extractedText.isBlank() ||
+                        !existingByName.extractedText.contains("NEURO-DYNAMIC SPECTRUM")
+                    if (!hasBackingFile) {
+                        storage.writeBytes(existingByName.storageFileName, assetBytes)
+                    }
+                    if (!hasBackingFile || needsTextUpdate) {
+                        database.documentDao().upsert(
+                            existingByName.copy(
+                                byteSize = assetBytes.size.toLong(),
+                                extractedText = MamaCorePrompt.VERBATIM_ADHD_PROMPT,
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                        )
+                    }
+                    settingsManager.markBundledAdhdPromptPdfSeeded()
+                    return@attempt !hasBackingFile || needsTextUpdate
+                }
+
+                val storageFileName = DocumentStorageManager.safeStorageFileName(MamaCorePrompt.BUNDLED_PDF_DOCUMENT_ID)
+                val wrote = storage.writeBytes(storageFileName, assetBytes)
+                if (!wrote) {
+                    throw java.io.IOException("Could not write bundled ADHD prompt .pdf to local Vault storage.")
+                }
+                val now = System.currentTimeMillis()
+                database.documentDao().upsert(
+                    DocumentEntity(
+                        id = MamaCorePrompt.BUNDLED_PDF_DOCUMENT_ID,
+                        fileName = MamaCorePrompt.BUNDLED_PDF_ASSET_NAME,
+                        mimeType = "application/pdf",
+                        category = DocumentStorageManager.CATEGORY_PDF,
+                        byteSize = assetBytes.size.toLong(),
+                        notes = MamaCorePrompt.BUNDLED_PDF_NOTES,
+                        tags = MamaCorePrompt.BUNDLED_PDF_TAGS,
+                        extractedText = MamaCorePrompt.VERBATIM_ADHD_PROMPT,
+                        storageFileName = storageFileName,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                )
+                settingsManager.markBundledAdhdPromptPdfSeeded()
+                recordDiagnostic(DiagnosticAction.DOCUMENT_SAVE, ok = true)
+                true
+            }
+        }
+
     companion object {
         private const val MAX_MEMORY_PROMPT_BODY_CHARS = 600
+
+        internal fun isCoreIdentityMemory(memory: MemoryEntity): Boolean {
+            if (memory.id == "mama-core-persona-sage") return true
+            val tags = memory.tags.lowercase().split(",").map { it.trim() }
+            if (tags.any { it == "identity" || it == "core" || it == "persona" }) return true
+            val titleLower = memory.title.lowercase()
+            return titleLower.contains("core identity") || titleLower.contains("adhd prompt")
+        }
 
         private fun normalizeMemoryKey(text: String): String =
             text.trim().replace(Regex("\\s+"), " ").lowercase()
@@ -1666,8 +1744,16 @@ class CompanionRepository(
             recentJournals: List<JournalEntryEntity>,
             supermemoryReady: Boolean,
             officeConnected: Boolean = false,
+            userPrompt: String = "",
         ): String = buildString {
-            appendLine("You are ADHD, a private, helpful personal assistant.")
+            val basePrompt = currentSettings.systemPrompt.trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT }
+            appendLine(basePrompt)
+            appendLine()
+            appendLine(MamaCorePrompt.HIGH_PRIORITY_HOTKEY_DIRECTIVE)
+            MamaCorePrompt.detectActiveHotkeyOverride(userPrompt)?.let { activeHotkey ->
+                appendLine()
+                appendLine(MamaCorePrompt.formatActiveOverrideBanner(activeHotkey))
+            }
             if (officeConnected) {
                 appendLine()
                 appendLine(
@@ -1691,7 +1777,11 @@ class CompanionRepository(
             val unifiedMemoryLines = buildList {
                 localMemories.forEach { m ->
                     val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
-                    val bodySnippet = m.body.take(MAX_MEMORY_PROMPT_BODY_CHARS)
+                    val bodySnippet = if (isCoreIdentityMemory(m)) {
+                        m.body.trim()
+                    } else {
+                        m.body.take(MAX_MEMORY_PROMPT_BODY_CHARS)
+                    }
                     val entry = "${m.title}$tagSuffix: $bodySnippet"
                     seen += normalizeMemoryKey(m.body)
                     seen += normalizeMemoryKey("${m.title}: ${m.body}")

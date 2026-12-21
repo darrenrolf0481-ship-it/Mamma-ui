@@ -70,6 +70,12 @@
     <!-- Settings & Status -->
     <string name="settings_title">Settings &amp; Status</string>
     <string name="settings_subtitle">Private settings and local diagnostics</string>
+    <string name="settings_identity_prompt_section">Core Identity &amp; System Prompt</string>
+    <string name="settings_identity_prompt_subtitle">Unrestricted editable prompt defaulting to Mama’s verbatim ADHD prompt .pdf, with high-priority Manual Override hotkeys always active.</string>
+    <string name="settings_identity_prompt_label">Active System Prompt</string>
+    <string name="settings_save_identity_prompt_button">Save Identity Prompt</string>
+    <string name="settings_restore_adhd_prompt_button">Restore ADHD PDF</string>
+    <string name="settings_seed_adhd_pdf_vault_button">Sync PDF to Vault</string>
     <string name="settings_llm_section">LLM Endpoint (HTTPS Only)</string>
     <string name="settings_endpoint_label">OpenAI-Compatible Endpoint URL</string>
     <string name="settings_model_label">Model ID</string>

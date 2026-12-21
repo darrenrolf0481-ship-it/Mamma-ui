@@ -64,6 +64,7 @@ data class AppSettings(
     val llmModelId: String = DEFAULT_LLM_MODEL,
     val llmFallbackModels: String = DEFAULT_LLM_FALLBACK_MODELS,
     val llmApiKey: String = "",
+    val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val includeMemoryContext: Boolean = true,
     val includeJournalContext: Boolean = true,
     val maxContextMemories: Int = DEFAULT_MAX_CONTEXT_MEMORIES,
@@ -144,6 +145,7 @@ data class AppSettings(
         const val DEFAULT_LLM_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
         const val DEFAULT_LLM_MODEL = ModelFallbackRouter.DEFAULT_PRIMARY_MODEL
         val DEFAULT_LLM_FALLBACK_MODELS: String = ModelFallbackRouter.DEFAULT_FALLBACK_MODELS_TEXT
+        val DEFAULT_SYSTEM_PROMPT: String = com.example.data.MamaCorePrompt.VERBATIM_ADHD_PROMPT
         const val DEFAULT_PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/v1/responses"
         const val PERPLEXITY_SEARCH_ENDPOINT = "https://api.perplexity.ai/search"
         const val OPENROUTER_CHAT_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
@@ -254,6 +256,10 @@ class EncryptedSettingsManager(
             putString(KEY_LLM_MODEL, updated.llmModelId.trim())
             putString(KEY_LLM_FALLBACK_MODELS, updated.llmFallbackModels.trim())
             putString(KEY_LLM_API_KEY, updated.llmApiKey.trim())
+            putString(
+                KEY_SYSTEM_PROMPT,
+                updated.systemPrompt.trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT },
+            )
             putBoolean(KEY_INCLUDE_MEMORY_CONTEXT, updated.includeMemoryContext)
             putBoolean(KEY_INCLUDE_JOURNAL_CONTEXT, updated.includeJournalContext)
             putInt(KEY_MAX_CONTEXT_MEMORIES, clampedCount)
@@ -351,11 +357,24 @@ class EncryptedSettingsManager(
         _settings.value = readSettings()
     }
 
+    @Synchronized
+    fun hasSeededBundledAdhdPromptPdf(): Boolean =
+        backend.getBoolean(KEY_SEEDED_ADHD_PROMPT_PDF, false)
+
+    @Synchronized
+    fun markBundledAdhdPromptPdfSeeded() {
+        backend.editAll {
+            putBoolean(KEY_SEEDED_ADHD_PROMPT_PDF, true)
+        }
+    }
+
     private fun readSettings(): AppSettings = AppSettings(
         llmEndpointUrl = backend.getString(KEY_LLM_ENDPOINT, AppSettings.DEFAULT_LLM_ENDPOINT),
         llmModelId = backend.getString(KEY_LLM_MODEL, AppSettings.DEFAULT_LLM_MODEL),
         llmFallbackModels = backend.getString(KEY_LLM_FALLBACK_MODELS, AppSettings.DEFAULT_LLM_FALLBACK_MODELS),
         llmApiKey = backend.getString(KEY_LLM_API_KEY, ""),
+        systemPrompt = backend.getString(KEY_SYSTEM_PROMPT, AppSettings.DEFAULT_SYSTEM_PROMPT)
+            .ifBlank { AppSettings.DEFAULT_SYSTEM_PROMPT },
         includeMemoryContext = backend.getBoolean(KEY_INCLUDE_MEMORY_CONTEXT, true),
         includeJournalContext = backend.getBoolean(KEY_INCLUDE_JOURNAL_CONTEXT, true),
         maxContextMemories = backend.getInt(
@@ -449,6 +468,8 @@ class EncryptedSettingsManager(
         private const val KEY_LLM_MODEL = "llm_model_id"
         private const val KEY_LLM_FALLBACK_MODELS = "llm_fallback_models"
         private const val KEY_LLM_API_KEY = "llm_api_key"
+        private const val KEY_SYSTEM_PROMPT = "system_prompt"
+        private const val KEY_SEEDED_ADHD_PROMPT_PDF = "seeded_adhd_prompt_pdf"
         private const val KEY_INCLUDE_MEMORY_CONTEXT = "include_memory_context"
         private const val KEY_INCLUDE_JOURNAL_CONTEXT = "include_journal_context"
         private const val KEY_MAX_CONTEXT_MEMORIES = "max_context_memories"
