@@ -66,7 +66,8 @@ data class BackupDocumentPayload(
 data class ExternalDocumentFile(
     val fileName: String,
     val mimeType: String,
-    val bytes: ByteArray,
+    val bytes: ByteArray = ByteArray(0),
+    val sourceFile: java.io.File? = null,
 )
 
 @JsonClass(generateAdapter = true)

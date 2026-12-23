@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -13,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -20,9 +22,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -30,8 +34,12 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.avatar.AvatarAttire
 import com.example.avatar.AvatarAura
 import com.example.avatar.AvatarForm
@@ -54,6 +62,12 @@ fun CompanionAvatar(
     reaction: AvatarReactionEvent = AvatarReactionEvent(),
     animated: Boolean = true,
 ) {
+    val context = LocalContext.current
+    val mamaPortraitBitmap: ImageBitmap? = remember(context) {
+        runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.mamma_avatar_portrait)?.asImageBitmap()
+        }.getOrNull()
+    }
     val activeMood = if (isThinking) AvatarMood.THINKING else state.mood
     val targetEnergy = if (isThinking) 0.95f else state.energy.coerceIn(0.2f, 1.0f)
 
@@ -222,7 +236,26 @@ fun CompanionAvatar(
             highDetail = highDetail,
         )
 
-        if (state.form.isSage) {
+        if (state.form == AvatarForm.MAMA_PORTRAIT && mamaPortraitBitmap != null) {
+            drawMamaPhotoPortrait(
+                bitmap = mamaPortraitBitmap,
+                state = state,
+                activeMood = activeMood,
+                center = center,
+                backdropRadius = backdropRadius,
+                clipCircle = clipCircle,
+                primary = primaryColor,
+                secondary = secondaryColor,
+                pulse = pulse,
+                sway = sway,
+                baseHeadTilt = baseHeadTilt,
+                energy = effectiveEnergy,
+                orbitAngle = orbitAngle,
+                isThinking = isThinking,
+                highDetail = highDetail,
+                motion = motion,
+            )
+        } else if (state.form.isSage) {
             drawSageVisorAvatar(
                 state = state,
                 activeMood = activeMood,
@@ -359,6 +392,106 @@ fun CompanionAvatar(
                 topLeft = Offset(cx - backdropRadius * 0.94f, cy - backdropRadius * 0.94f),
                 size = Size(backdropRadius * 1.88f, backdropRadius * 1.88f),
                 style = Stroke(width = (minDim * 0.010f).coerceAtLeast(1.0f), cap = StrokeCap.Round),
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawMamaPhotoPortrait(
+    bitmap: ImageBitmap,
+    state: AvatarState,
+    activeMood: AvatarMood,
+    center: Offset,
+    backdropRadius: Float,
+    clipCircle: Path,
+    primary: Color,
+    secondary: Color,
+    pulse: Float,
+    sway: Float,
+    baseHeadTilt: Float,
+    energy: Float,
+    orbitAngle: Float,
+    isThinking: Boolean,
+    highDetail: Boolean,
+    motion: AvatarMotionFrame,
+) {
+    val portraitRadius = backdropRadius * 0.96f
+    val breathScale = (1.03f + (pulse - 0.5f) * (0.028f * energy)) * motion.bodyScale
+    val tilt = (baseHeadTilt * 0.55f + sway * 1.1f + motion.bodyTiltDeg + motion.headTiltDeg * 0.6f)
+        .coerceIn(-12f, 12f)
+    val shiftX = (motion.bodySwayX + motion.headShakeX * 0.5f) * backdropRadius * 2f
+    val shiftY = (motion.bodyBounceY + motion.headNodY * 0.5f) * backdropRadius * 2f
+
+    // Center-crop square slightly biased upward so Mama's smiling face and eyes are dead-center
+    val imgW = bitmap.width
+    val imgH = bitmap.height
+    val side = minOf(imgW, imgH)
+    val srcX = ((imgW - side) / 2).coerceAtLeast(0)
+    val srcY = (((imgH - side) * 0.14f).toInt()).coerceIn(0, (imgH - side).coerceAtLeast(0))
+
+    val dstSizePx = (portraitRadius * 2f).toInt().coerceAtLeast(1)
+    val dstLeft = (center.x - portraitRadius).toInt()
+    val dstTop = (center.y - portraitRadius).toInt()
+
+    clipPath(clipCircle) {
+        scale(scale = breathScale, pivot = center) {
+            rotate(degrees = tilt, pivot = center) {
+                translate(left = shiftX, top = shiftY) {
+                    drawImage(
+                        image = bitmap,
+                        srcOffset = IntOffset(srcX, srcY),
+                        srcSize = IntSize(side, side),
+                        dstOffset = IntOffset(dstLeft, dstTop),
+                        dstSize = IntSize(dstSizePx, dstSizePx),
+                    )
+                }
+            }
+        }
+
+        // Reactive mood + palette lighting rim so Mama retains full expressive visual control
+        val moodTint = when (activeMood) {
+            AvatarMood.HAPPY -> Color(0xFFFFCF6E)
+            AvatarMood.CURIOUS -> primary
+            AvatarMood.FOCUSED -> secondary
+            AvatarMood.SURPRISED -> Color(0xFFFFDF87)
+            AvatarMood.PROTECTIVE -> Color(0xFFFB7185)
+            AvatarMood.THINKING -> lerp(primary, secondary, 0.5f)
+            AvatarMood.CALM -> primary
+        }
+        val rimAlpha = (0.12f + 0.10f * energy + 0.08f * pulse + 0.16f * motion.glowBoost)
+            .coerceIn(0.08f, 0.40f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.0f to Color.Transparent,
+                0.65f to Color.Transparent,
+                0.90f to primary.copy(alpha = rimAlpha * 0.65f),
+                1.0f to moodTint.copy(alpha = rimAlpha),
+                center = center,
+                radius = portraitRadius,
+            ),
+            radius = portraitRadius,
+            center = center,
+        )
+
+        // Subtle thinking / eye-color sparkle sweep when thinking or reacting
+        if (isThinking || motion.glowBoost > 0.12f) {
+            val eyeSparkColor = Color(state.eyeColor.lightHex)
+            drawArc(
+                brush = Brush.sweepGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        eyeSparkColor.copy(alpha = 0.65f),
+                        primary.copy(alpha = 0.72f),
+                        Color.Transparent,
+                    ),
+                    center = center,
+                ),
+                startAngle = (orbitAngle * 1.6f) % 360f,
+                sweepAngle = 72f,
+                useCenter = false,
+                topLeft = Offset(center.x - portraitRadius * 0.93f, center.y - portraitRadius * 0.93f),
+                size = Size(portraitRadius * 1.86f, portraitRadius * 1.86f),
+                style = Stroke(width = if (highDetail) 2.5f else 1.5f, cap = StrokeCap.Round),
             )
         }
     }

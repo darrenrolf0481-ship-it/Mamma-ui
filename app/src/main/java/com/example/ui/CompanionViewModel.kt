@@ -43,6 +43,10 @@ import com.example.bio.MammaBrain
 import com.example.bio.MammaBrainHost
 import com.example.bio.OperatingMode
 import com.example.bio.RawStimulus
+import com.example.tools.NotebookLmMcpClient
+import com.example.tools.RemoteNotebookLmAnswer
+import com.example.tools.RemoteNotebookLmDetails
+import com.example.tools.RemoteNotebookLmItem
 import com.example.bio.StimulusType
 import com.example.discord.DiscordBridgeService
 import com.example.discord.DiscordBridgeStateHolder
@@ -86,10 +90,24 @@ sealed interface NotebookStreamUiState {
     data class Error(val message: String) : NotebookStreamUiState
 }
 
+enum class NotebookSourceMode {
+    NOTEBOOK_LM,
+    LOCAL,
+}
+
 data class NotebookWorkspaceUiState(
+    val sourceMode: NotebookSourceMode = NotebookSourceMode.NOTEBOOK_LM,
     val selectedNotebookId: String? = null,
     val streamState: NotebookStreamUiState = NotebookStreamUiState.Idle,
     val generatingStudioMode: NotebookStudioMode? = null,
+    val remoteNotebooks: List<RemoteNotebookLmItem> = emptyList(),
+    val selectedRemoteNotebookId: String? = null,
+    val selectedRemoteDetails: RemoteNotebookLmDetails? = null,
+    val isLoadingRemoteList: Boolean = false,
+    val isLoadingRemoteDetails: Boolean = false,
+    val isQueryingRemote: Boolean = false,
+    val remoteError: String? = null,
+    val remoteAnswer: RemoteNotebookLmAnswer? = null,
 )
 
 data class BannerNotice(
@@ -388,13 +406,10 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (_notice.value?.title == CHAT_FAILURE) dismissNotice()
         _isSendingChat.value = true
-        val stimulusMagnitude = (0.45 + (text.length.coerceAtMost(200) / 400.0)).coerceIn(0.45, 0.78)
-        brain.tryPerceive(
-            RawStimulus(
-                type = StimulusType.COGNITIVE,
-                magnitude = stimulusMagnitude,
-                source = "chat_user",
-            )
+        brain.onChatMessage(
+            text = text,
+            hasMedia = attachedSnapshot != null || mediaAttachments.isNotEmpty(),
+            source = "chat_user",
         )
         val promptReaction = AvatarReactionAnalyzer.reactToUserPrompt(text)
         if (promptReaction != AvatarReactionType.IDLE) {
@@ -639,6 +654,164 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.removeNotebookSource(sourceId)
         }
+    }
+
+    fun setNotebookSourceMode(mode: NotebookSourceMode) {
+        _notebookUiState.value = _notebookUiState.value.copy(
+            sourceMode = mode,
+            remoteError = null,
+        )
+        if (mode == NotebookSourceMode.NOTEBOOK_LM &&
+            settings.value.mcpEnabled &&
+            settings.value.mcpServerUrl.isNotBlank() &&
+            _notebookUiState.value.remoteNotebooks.isEmpty()
+        ) {
+            refreshRemoteNotebookLmList()
+        }
+    }
+
+    fun connectLocalNotebookLm(serverUrl: String, bearerToken: String) {
+        val cleanUrl = serverUrl.trim().ifEmpty { NotebookLmMcpClient.DEFAULT_LOCAL_NOTEBOOKLM_URL }
+        viewModelScope.launch {
+            val updated = settings.value.copy(
+                mcpEnabled = true,
+                mcpServerUrl = cleanUrl,
+                mcpBearerToken = bearerToken.trim().ifEmpty { settings.value.mcpBearerToken },
+            )
+            repository.saveSettings(updated).fold(
+                onSuccess = {
+                    _notebookUiState.value = _notebookUiState.value.copy(
+                        sourceMode = NotebookSourceMode.NOTEBOOK_LM,
+                        remoteError = null,
+                    )
+                    refreshRemoteNotebookLmList()
+                },
+                onFailure = { err ->
+                    _notebookUiState.value = _notebookUiState.value.copy(
+                        remoteError = err.message ?: "Could not save MCP NotebookLM settings.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun refreshRemoteNotebookLmList() {
+        viewModelScope.launch {
+            _notebookUiState.value = _notebookUiState.value.copy(
+                isLoadingRemoteList = true,
+                remoteError = null,
+            )
+            repository.listRemoteNotebookLm().fold(
+                onSuccess = { items ->
+                    _notebookUiState.value = _notebookUiState.value.copy(
+                        remoteNotebooks = items,
+                        isLoadingRemoteList = false,
+                        remoteError = null,
+                    )
+                },
+                onFailure = { err ->
+                    _notebookUiState.value = _notebookUiState.value.copy(
+                        isLoadingRemoteList = false,
+                        remoteError = err.message ?: "Could not reach NotebookLM MCP server.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun selectRemoteNotebookLm(item: RemoteNotebookLmItem?) {
+        if (item == null) {
+            _notebookUiState.value = _notebookUiState.value.copy(
+                selectedRemoteNotebookId = null,
+                selectedRemoteDetails = null,
+                remoteAnswer = null,
+                remoteError = null,
+                isLoadingRemoteDetails = false,
+            )
+            return
+        }
+        _notebookUiState.value = _notebookUiState.value.copy(
+            selectedRemoteNotebookId = item.id,
+            selectedRemoteDetails = null,
+            remoteAnswer = null,
+            remoteError = null,
+            isLoadingRemoteDetails = true,
+        )
+        viewModelScope.launch {
+            repository.getRemoteNotebookLmDetails(
+                notebookId = item.id,
+                fallbackTitle = item.title,
+            ).fold(
+                onSuccess = { details ->
+                    _notebookUiState.value = _notebookUiState.value.copy(
+                        selectedRemoteDetails = details,
+                        isLoadingRemoteDetails = false,
+                    )
+                },
+                onFailure = { err ->
+                    _notebookUiState.value = _notebookUiState.value.copy(
+                        isLoadingRemoteDetails = false,
+                        remoteError = err.message ?: "Could not load NotebookLM sources.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun askRemoteNotebookLm(notebookId: String, question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isEmpty()) return
+        val existingConvId = _notebookUiState.value.remoteAnswer?.conversationId
+        _notebookUiState.value = _notebookUiState.value.copy(
+            isQueryingRemote = true,
+            remoteError = null,
+        )
+        brain.onChatMessage(trimmed, hasMedia = false, source = "notebooklm_query")
+        viewModelScope.launch {
+            repository.queryRemoteNotebookLm(
+                notebookId = notebookId,
+                query = trimmed,
+                conversationId = existingConvId,
+            ).fold(
+                onSuccess = { answer ->
+                    _notebookUiState.value = _notebookUiState.value.copy(
+                        isQueryingRemote = false,
+                        remoteAnswer = answer,
+                        remoteError = null,
+                    )
+                    triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
+                },
+                onFailure = { err ->
+                    _notebookUiState.value = _notebookUiState.value.copy(
+                        isQueryingRemote = false,
+                        remoteError = err.message ?: "NotebookLM query failed.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun saveRemoteNotebookLmNote(notebookId: String, title: String, content: String) {
+        viewModelScope.launch {
+            repository.createRemoteNotebookLmNote(notebookId, title, content).fold(
+                onSuccess = {
+                    showNotice("NotebookLM Note Saved", "Saved research note to your NotebookLM notebook.")
+                },
+                onFailure = { err ->
+                    showNotice("Note Save Failed", err.message ?: "Could not save note to NotebookLM.", isError = true)
+                },
+            )
+        }
+    }
+
+    fun saveRemoteAnswerToMemory(title: String, body: String) {
+        saveMemory(
+            existing = null,
+            title = title,
+            body = body,
+            tags = "notebooklm, research",
+            pinned = false,
+        )
     }
 
     fun askGeminiNotebook(notebookId: String, question: String) {

@@ -240,8 +240,23 @@ class EncryptedSettingsManager(
     private val backend: EncryptedPreferencesBackend,
     val isHardwareKeystoreBacked: Boolean = true,
 ) {
+    init {
+        migrateDefaultMamaPortraitOnce()
+    }
+
     private val _settings = MutableStateFlow(readSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private fun migrateDefaultMamaPortraitOnce() {
+        if (backend.getBoolean(KEY_MAMA_PORTRAIT_MIGRATED, false)) return
+        val existingForm = backend.getString(KEY_AVATAR_FORM, "")
+        backend.editAll {
+            if (existingForm.isBlank() || existingForm.equals(AvatarForm.SAGE_HALO.wireName, ignoreCase = true)) {
+                putString(KEY_AVATAR_FORM, AvatarForm.MAMA_PORTRAIT.wireName)
+            }
+            putBoolean(KEY_MAMA_PORTRAIT_MIGRATED, true)
+        }
+    }
 
     fun current(): AppSettings = _settings.value
 
@@ -515,6 +530,7 @@ class EncryptedSettingsManager(
         private const val KEY_REDUCE_MOTION = "reduce_motion"
         private const val KEY_FAVORITES = "avatar_favorites"
         private const val KEY_AVATAR_AI_CONTROL = "avatar_ai_control"
+        private const val KEY_MAMA_PORTRAIT_MIGRATED = "avatar_mama_portrait_migrated_v1"
 
         @Volatile private var instance: EncryptedSettingsManager? = null
 

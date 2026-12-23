@@ -92,7 +92,12 @@ class SafBackupManager(private val context: Context) {
                     val folder = folders.getOrPut("Documents") {
                         root?.let { getOrCreateSubdir(it, "Documents") }
                     } ?: return@runCatching false
-                    writeOrReplaceBinaryFile(folder, doc.mimeType, doc.fileName, doc.bytes)
+                    val src = doc.sourceFile
+                    if (src != null) {
+                        copyFileToSaf(folder, doc.mimeType, doc.fileName, src)
+                    } else {
+                        writeOrReplaceBinaryFile(folder, doc.mimeType, doc.fileName, doc.bytes)
+                    }
                 }.getOrDefault(false)
                 if (!written) failed++
             }
@@ -151,6 +156,25 @@ class SafBackupManager(private val context: Context) {
         val output = context.contentResolver.openOutputStream(target.uri, "wt") ?: return false
         output.use { stream ->
             stream.write(bytes)
+            stream.flush()
+        }
+        return true
+    }
+
+    private fun copyFileToSaf(
+        dir: DocumentFile,
+        mimeType: String,
+        fileName: String,
+        sourceFile: java.io.File,
+    ): Boolean {
+        val target = dir.findFile(fileName)?.takeIf { it.isFile }
+            ?: dir.createFile(mimeType.ifBlank { "application/octet-stream" }, fileName)
+            ?: return false
+        val output = context.contentResolver.openOutputStream(target.uri, "wt") ?: return false
+        output.use { stream ->
+            sourceFile.inputStream().use { input ->
+                input.copyTo(stream, bufferSize = 16 * 1024)
+            }
             stream.flush()
         }
         return true

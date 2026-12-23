@@ -51,9 +51,17 @@ class ToolCallingOrchestratorTest {
         }
 
         val documentReadCalls = mutableListOf<Triple<String, Int, Int>>()
+        val documentReadPageRanges = mutableListOf<Pair<Int?, Int?>>()
 
-        override suspend fun documentRead(idOrName: String, offset: Int, maxChars: Int): String {
+        override suspend fun documentRead(
+            idOrName: String,
+            offset: Int,
+            maxChars: Int,
+            startPage: Int?,
+            endPage: Int?,
+        ): String {
             documentReadCalls += Triple(idOrName, offset, maxChars)
+            documentReadPageRanges += (startPage to endPage)
             return "Doc $idOrName [$offset..+${maxChars}]"
         }
 

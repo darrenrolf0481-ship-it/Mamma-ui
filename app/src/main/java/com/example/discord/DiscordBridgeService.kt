@@ -20,6 +20,7 @@ import com.example.data.DocumentStorageManager
 import com.example.data.backup.SafBackupManager
 import com.example.data.local.AppDatabase
 import com.example.data.network.LlmAttachment
+import com.example.data.network.OpenAiChatMessage
 import com.example.security.DiagnosticAction
 import com.example.security.EncryptedSettingsManager
 import com.example.sensors.PhoneSensorsManager
@@ -45,6 +46,7 @@ class DiscordBridgeService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val messageMutex = Mutex()
+    private val channelHistory = LinkedHashMap<String, ArrayDeque<OpenAiChatMessage>>()
     // Serializes connect/disconnect transitions. The settings collector and onStartCommand
     // both drive the lifecycle; without this they can overlap and swap client/policy/token
     // mid-teardown. A monotonically increasing generation lets superseded requests no-op.
@@ -193,19 +195,31 @@ class DiscordBridgeService : Service() {
 
                 val client = gatewayClient ?: return@withLock
                 val (promptText, mediaAttachments) = prepareIncomingForLlm(client, incoming)
+                if (promptText.isBlank() && mediaAttachments.isEmpty()) return@withLock
+
+                val speakerTag = if (decision.isOwner) "[Discord • Owner]" else "[Discord • Family]"
+                val attributedPrompt = "$speakerTag $promptText"
+                val priorHistory = snapshotChannelHistory(incoming.channelId)
+
                 val replyResult = repository.generateReplyForDiscordBridge(
-                    incomingText = promptText,
+                    incomingText = attributedPrompt,
                     attachments = mediaAttachments,
+                    historyMessages = priorHistory,
                 )
                 val rawReply = if (replyResult.isSuccess) {
                     replyResult.getOrThrow()
                 } else {
-                    if (incoming.attachments.isNotEmpty()) {
-                        val reason = replyResult.exceptionOrNull()?.message ?: "request failed."
-                        "I couldn't process that attachment right now: $reason"
-                    } else {
-                        repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
-                        return@withLock
+                    runCatching {
+                        com.example.bio.MammaBrainHost.getOrCreate(applicationContext).recordBridgeNoise("discord")
+                    }
+                    repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
+                    val reason = replyResult.exceptionOrNull()?.message ?: "request failed."
+                    when {
+                        incoming.attachments.isNotEmpty() ->
+                            "I couldn't process that attachment right now: $reason"
+                        decision.isOwner ->
+                            "I hit a brief upstream hiccup reaching the model ($reason). My state is intact — send that again when ready."
+                        else -> return@withLock
                     }
                 }
 
@@ -233,9 +247,37 @@ class DiscordBridgeService : Service() {
                 }
 
                 if (allSent) {
+                    if (replyResult.isSuccess) {
+                        appendChannelHistory(
+                            channelId = incoming.channelId,
+                            userSummary = attributedPrompt.take(MAX_HISTORY_MSG_CHARS),
+                            assistantReply = chunks.joinToString("\n").take(MAX_HISTORY_MSG_CHARS),
+                        )
+                    }
                     activePolicy.recordBotReplySent(triggeredByOwner = decision.isOwner)
                 }
                 repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = allSent)
+            }
+        }
+    }
+
+    private fun snapshotChannelHistory(channelId: String): List<OpenAiChatMessage> {
+        synchronized(channelHistory) {
+            return channelHistory[channelId]?.toList() ?: emptyList()
+        }
+    }
+
+    private fun appendChannelHistory(channelId: String, userSummary: String, assistantReply: String) {
+        synchronized(channelHistory) {
+            val deque = channelHistory.getOrPut(channelId) { ArrayDeque() }
+            deque.addLast(OpenAiChatMessage(role = "user", content = userSummary))
+            deque.addLast(OpenAiChatMessage(role = "assistant", content = assistantReply))
+            while (deque.size > MAX_CHANNEL_HISTORY_MESSAGES) {
+                deque.removeFirst()
+            }
+            while (channelHistory.size > MAX_TRACKED_CHANNELS) {
+                val oldestKey = channelHistory.keys.firstOrNull() ?: break
+                channelHistory.remove(oldestKey)
             }
         }
     }
@@ -250,26 +292,30 @@ class DiscordBridgeService : Service() {
         incoming.attachments.take(MAX_PROCESSED_ATTACHMENTS).forEach { att ->
             if (!DiscordBridgePolicy.isTrustedAttachmentUrl(att.url)) return@forEach
             if (att.size > DocumentStorageManager.MAX_MEDIA_INPUT_BYTES) {
-                contextBlocks += "[Discord Attachment skipped: ${att.filename} exceeds 15 MB limit]"
+                contextBlocks += "[Discord Attachment skipped: ${att.filename} exceeds 100 MB limit]"
                 return@forEach
             }
-            client.downloadAttachment(att).fold(
-                onSuccess = { (bytes, effectiveMime) ->
-                    repository.prepareMediaBytesForLlm(
-                        bytes = bytes,
-                        fileName = att.filename,
-                        mimeType = effectiveMime,
-                    ).fold(
-                        onSuccess = { prepared ->
-                            if (prepared.textContext.isNotBlank()) {
-                                contextBlocks += prepared.textContext
-                            }
-                            llmAttachments += prepared.llmAttachments
-                        },
-                        onFailure = { err ->
-                            contextBlocks += "[Discord Attachment error for ${att.filename}: ${err.message ?: "could not process"}]"
-                        },
-                    )
+            client.downloadAttachmentToFile(att, cacheDir).fold(
+                onSuccess = { (tempFile, effectiveMime) ->
+                    try {
+                        repository.prepareMediaFileForLlm(
+                            file = tempFile,
+                            fileName = att.filename,
+                            mimeType = effectiveMime,
+                        ).fold(
+                            onSuccess = { prepared ->
+                                if (prepared.textContext.isNotBlank()) {
+                                    contextBlocks += prepared.textContext
+                                }
+                                llmAttachments += prepared.llmAttachments
+                            },
+                            onFailure = { err ->
+                                contextBlocks += "[Discord Attachment error for ${att.filename}: ${err.message ?: "could not process"}]"
+                            },
+                        )
+                    } finally {
+                        runCatching { tempFile.delete() }
+                    }
                 },
                 onFailure = { err ->
                     contextBlocks += "[Discord Attachment download failed for ${att.filename}: ${err.message ?: "network error"}]"
@@ -317,6 +363,7 @@ class DiscordBridgeService : Service() {
         gatewayClient = null
         policy = null
         sessionToken = ""
+        synchronized(channelHistory) { channelHistory.clear() }
         DiscordBridgeStateHolder.update(finalState)
         if (hadClient && !hasRecordedDisconnect) {
             hasRecordedDisconnect = true
@@ -411,6 +458,9 @@ class DiscordBridgeService : Service() {
         private const val CHANNEL_ID = "adhd_discord_bridge_channel"
         private const val NOTIFICATION_ID = 5042
         private const val MAX_PROCESSED_ATTACHMENTS = 3
+        private const val MAX_CHANNEL_HISTORY_MESSAGES = 24
+        private const val MAX_TRACKED_CHANNELS = 8
+        private const val MAX_HISTORY_MSG_CHARS = 4_000
 
         fun start(context: Context) {
             val intent = Intent(context.applicationContext, DiscordBridgeService::class.java).apply {

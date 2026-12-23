@@ -308,6 +308,61 @@ class DiscordGatewayClient(
         data class Failure(val error: IOException) : PostOutcome
     }
 
+    suspend fun downloadAttachmentToFile(
+        attachment: DiscordAttachment,
+        cacheDir: java.io.File,
+    ): Result<Pair<java.io.File, String>> = withContext(Dispatchers.IO) {
+        if (!DiscordBridgePolicy.isTrustedAttachmentUrl(attachment.url)) {
+            return@withContext Result.failure(IllegalArgumentException("Untrusted attachment URL."))
+        }
+        val request = Request.Builder()
+            .url(attachment.url)
+            .addHeader("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        var tempFile: java.io.File? = null
+        try {
+            restClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(IOException("Discord CDN returned HTTP ${response.code}."))
+                }
+                val body = response.body
+                    ?: return@withContext Result.failure(IOException("Empty attachment response."))
+                val headerMime = response.header("Content-Type")
+                    ?.substringBefore(';')
+                    ?.trim()
+                    .orEmpty()
+                val effectiveMime = attachment.contentType
+                    .substringBefore(';')
+                    .trim()
+                    .ifEmpty { headerMime }
+                val ext = attachment.filename.substringAfterLast('.', "")
+                    .replace(Regex("[^A-Za-z0-9]"), "")
+                    .take(8)
+                tempFile = java.io.File.createTempFile(
+                    "mama_discord_",
+                    if (ext.isNotEmpty()) ".$ext" else ".tmp",
+                    cacheDir,
+                )
+                body.byteStream().use { stream ->
+                    DocumentStorageManager.copyStreamBounded(
+                        stream = stream,
+                        targetFile = tempFile!!,
+                        maxBytes = DocumentStorageManager.MAX_MEDIA_INPUT_BYTES.toLong(),
+                        oversizeMessage = DocumentStorageManager.MEDIA_OVERSIZE_MESSAGE,
+                    )
+                }
+                Result.success(tempFile!! to effectiveMime)
+            }
+        } catch (e: IOException) {
+            tempFile?.delete()
+            Result.failure(e)
+        } catch (_: Exception) {
+            tempFile?.delete()
+            Result.failure(IOException("Failed to download Discord attachment."))
+        }
+    }
+
     suspend fun downloadAttachment(
         attachment: DiscordAttachment,
     ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {

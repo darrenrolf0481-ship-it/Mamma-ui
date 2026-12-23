@@ -62,6 +62,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aistudio.mamacompanion.kxtrmv.R
 import com.example.data.local.JournalEntryEntity
+import com.example.ui.components.AcornDivider
+import com.example.ui.components.SquirrelCanopyBackdrop
+import com.example.ui.components.SquirrelCrestEmblem
 import com.example.ui.components.StabilityAccentBar
 import java.time.Instant
 import java.time.LocalDate
@@ -105,6 +108,7 @@ fun JournalScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        SquirrelCanopyBackdrop()
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -134,12 +138,7 @@ fun JournalScreen(
                                 .background(MaterialTheme.colorScheme.secondaryContainer),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Book,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(22.dp),
-                            )
+                            SquirrelCrestEmblem(size = 32.dp, showHalo = false)
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(

@@ -205,7 +205,7 @@ class AvatarDirectiveParserTest {
     @Test
     fun parsesSageVisorFormsPalettesAndSurprisedExpression() {
         val def = AvatarState()
-        assertEquals(AvatarForm.SAGE_HALO, def.form)
+        assertEquals(AvatarForm.MAMA_PORTRAIT, def.form)
         assertEquals(AvatarPalette.AURORA, def.palette)
         assertEquals(0.65f, def.energy, 0.001f)
 

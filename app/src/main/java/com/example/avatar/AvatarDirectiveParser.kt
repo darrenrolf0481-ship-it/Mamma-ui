@@ -34,7 +34,7 @@ object AvatarDirectiveParser {
                 "or when the user asks you to change how you look, include ONE tag at the end of your reply:"
         )
         appendLine(
-            "[[avatar: form=sage_halo|sage_lynx|sage_crown|sage_veil|sage_crest|human_femme|human_masc|human_andro|human_cyber|crystal|orb|star|hex|pulse_ring, " +
+            "[[avatar: form=mama_portrait|sage_halo|sage_lynx|sage_crown|sage_veil|sage_crest|human_femme|human_masc|human_andro|human_cyber|crystal|orb|star|hex|pulse_ring, " +
                 "hair=flowing|waves|braid|bob|spiked|bun|short, " +
                 "haircolor=raven|espresso|chestnut|auburn|copper|honey|blonde|platinum|silver|ink, " +
                 "eyecolor=brown|hazel|amber|green|blue|gray|violet, " +

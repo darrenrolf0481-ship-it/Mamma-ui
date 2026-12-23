@@ -82,9 +82,14 @@ import com.example.data.local.MemoryEntity
 import com.example.data.local.NotebookEntity
 import com.example.data.local.NotebookNoteEntity
 import com.example.data.local.NotebookSourceEntity
+import com.example.tools.RemoteNotebookLmItem
+import com.example.ui.NotebookSourceMode
 import com.example.ui.NotebookWorkspaceUiState
 import com.example.ui.VaultCounts
+import com.example.ui.components.AcornDivider
 import com.example.ui.components.GeminiNotebookPane
+import com.example.ui.components.SquirrelCanopyBackdrop
+import com.example.ui.components.SquirrelCrestEmblem
 import com.example.ui.components.MemoryGalaxyView
 import com.example.ui.components.StabilityAccentBar
 import java.time.Instant
@@ -134,6 +139,15 @@ fun MemoryVaultScreen(
     onDeleteNotebookNote: (String) -> Unit = {},
     onSaveNotebookNoteToMemory: (NotebookNoteEntity) -> Unit = {},
     onSendNotebookTextToChat: (String) -> Unit = {},
+    mcpConfigured: Boolean = false,
+    currentMcpUrl: String = "",
+    onSetNotebookSourceMode: (NotebookSourceMode) -> Unit = {},
+    onConnectNotebookLm: (String, String) -> Unit = { _, _ -> },
+    onRefreshRemoteNotebooks: () -> Unit = {},
+    onSelectRemoteNotebook: (RemoteNotebookLmItem?) -> Unit = {},
+    onAskRemoteNotebook: (String, String) -> Unit = { _, _ -> },
+    onSaveRemoteAnswerToNote: (String, String, String) -> Unit = { _, _, _ -> },
+    onSaveRemoteAnswerToMemory: (String, String) -> Unit = { _, _ -> },
 ) {
     var vaultMode by rememberSaveable { mutableStateOf("MEMORIES") } // "MEMORIES", "GALAXY", "GALAXY_3D", "DOCUMENTS", or "NOTEBOOKS"
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -184,6 +198,7 @@ fun MemoryVaultScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        SquirrelCanopyBackdrop()
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -193,7 +208,7 @@ fun MemoryVaultScreen(
             // Header styled with Midnight Glass + stability accent bar (hidden in Galaxy / 3D modes and inside open Notebook detail for viewport space)
             val hideHeader = vaultMode == "GALAXY" ||
                 vaultMode == "GALAXY_3D" ||
-                (vaultMode == "NOTEBOOKS" && notebookUiState.selectedNotebookId != null)
+                (vaultMode == "NOTEBOOKS" && (notebookUiState.selectedNotebookId != null || notebookUiState.selectedRemoteNotebookId != null))
             if (!hideHeader) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -217,12 +232,7 @@ fun MemoryVaultScreen(
                                     .background(MaterialTheme.colorScheme.tertiaryContainer),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Shield,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(22.dp),
-                                )
+                                SquirrelCrestEmblem(size = 32.dp, showHalo = false)
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -437,6 +447,15 @@ fun MemoryVaultScreen(
                     onSaveNoteToMemory = onSaveNotebookNoteToMemory,
                     onSendToChat = onSendNotebookTextToChat,
                     onUploadDocument = onUploadDocument,
+                    mcpConfigured = mcpConfigured,
+                    currentMcpUrl = currentMcpUrl,
+                    onSetSourceMode = onSetNotebookSourceMode,
+                    onConnectNotebookLm = onConnectNotebookLm,
+                    onRefreshRemoteNotebooks = onRefreshRemoteNotebooks,
+                    onSelectRemoteNotebook = onSelectRemoteNotebook,
+                    onAskRemoteNotebook = onAskRemoteNotebook,
+                    onSaveRemoteAnswerToNote = onSaveRemoteAnswerToNote,
+                    onSaveRemoteAnswerToMemory = onSaveRemoteAnswerToMemory,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -527,7 +546,7 @@ fun MemoryVaultScreen(
                         Text("Upload Document (Text, PDF, Image, Audio…)")
                     }
                     Text(
-                        text = "Documents stay locally (up to 5 MB each) and export outside the APK in SAF backups. Camera snapshots remain RAM-only.",
+                        text = "Documents stay locally (up to 100 MB each) and export outside the APK in SAF backups. Camera snapshots remain RAM-only.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

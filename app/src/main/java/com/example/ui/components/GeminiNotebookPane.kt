@@ -64,6 +64,8 @@ import com.example.data.local.MemoryEntity
 import com.example.data.local.NotebookEntity
 import com.example.data.local.NotebookNoteEntity
 import com.example.data.local.NotebookSourceEntity
+import com.example.tools.RemoteNotebookLmItem
+import com.example.ui.NotebookSourceMode
 import com.example.ui.NotebookStreamUiState
 import com.example.ui.NotebookWorkspaceUiState
 import java.time.Instant
@@ -99,6 +101,15 @@ fun GeminiNotebookPane(
     onSaveNoteToMemory: (NotebookNoteEntity) -> Unit,
     onSendToChat: (String) -> Unit,
     onUploadDocument: () -> Unit,
+    mcpConfigured: Boolean = false,
+    currentMcpUrl: String = "",
+    onSetSourceMode: (NotebookSourceMode) -> Unit = {},
+    onConnectNotebookLm: (String, String) -> Unit = { _, _ -> },
+    onRefreshRemoteNotebooks: () -> Unit = {},
+    onSelectRemoteNotebook: (RemoteNotebookLmItem?) -> Unit = {},
+    onAskRemoteNotebook: (String, String) -> Unit = { _, _ -> },
+    onSaveRemoteAnswerToNote: (String, String, String) -> Unit = { _, _, _ -> },
+    onSaveRemoteAnswerToMemory: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -112,18 +123,73 @@ fun GeminiNotebookPane(
         notebooks.firstOrNull { it.id == uiState.selectedNotebookId }
     }
 
-    if (selectedNotebook == null) {
-        val filtered = remember(notebooks, searchQuery) {
-            val q = searchQuery.trim().lowercase()
-            if (q.isEmpty()) notebooks
-            else notebooks.filter {
-                it.title.lowercase().contains(q) || it.description.lowercase().contains(q)
+    Column(
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Source switcher: Live NotebookLM (MCP) vs Local On-Device Notebooks
+        if (selectedNotebook == null && uiState.selectedRemoteNotebookId == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val isLive = uiState.sourceMode == NotebookSourceMode.NOTEBOOK_LM
+                Button(
+                    onClick = { onSetSourceMode(NotebookSourceMode.NOTEBOOK_LM) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).testTag("notebook_mode_live"),
+                    colors = if (isLive) {
+                        androidx.compose.material3.ButtonDefaults.buttonColors()
+                    } else {
+                        androidx.compose.material3.ButtonDefaults.outlinedButtonColors()
+                    },
+                ) {
+                    Text("NotebookLM (Live)")
+                }
+                Button(
+                    onClick = { onSetSourceMode(NotebookSourceMode.LOCAL) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).testTag("notebook_mode_local"),
+                    colors = if (!isLive) {
+                        androidx.compose.material3.ButtonDefaults.buttonColors()
+                    } else {
+                        androidx.compose.material3.ButtonDefaults.outlinedButtonColors()
+                    },
+                ) {
+                    Text("Local (${notebooks.size})")
+                }
             }
         }
-        Column(
-            modifier = modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+
+        if (uiState.sourceMode == NotebookSourceMode.NOTEBOOK_LM && selectedNotebook == null) {
+            LiveNotebookLmPane(
+                uiState = uiState,
+                mcpConfigured = mcpConfigured,
+                currentMcpUrl = currentMcpUrl,
+                onConnectNotebookLm = onConnectNotebookLm,
+                onRefreshList = onRefreshRemoteNotebooks,
+                onSelectRemoteNotebook = onSelectRemoteNotebook,
+                onAskRemoteNotebook = onAskRemoteNotebook,
+                onSaveAnswerToNotebookLmNote = onSaveRemoteAnswerToNote,
+                onSaveAnswerToMemory = onSaveRemoteAnswerToMemory,
+                onSendToChat = onSendToChat,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            return@Column
+        }
+
+        if (selectedNotebook == null) {
+            val filtered = remember(notebooks, searchQuery) {
+                val q = searchQuery.trim().lowercase()
+                if (q.isEmpty()) notebooks
+                else notebooks.filter {
+                    it.title.lowercase().contains(q) || it.description.lowercase().contains(q)
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -301,6 +367,7 @@ fun GeminiNotebookPane(
                     showManualNoteDialog = false
                 },
             )
+        }
         }
     }
 

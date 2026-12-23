@@ -113,11 +113,14 @@ import com.example.data.local.ChatMessageEntity
 import com.example.security.AppSettings
 import com.example.sensors.SensorPolicy
 import com.example.ui.SensorRuntimeState
+import com.example.ui.components.AcornDivider
 import com.example.ui.components.AvatarSettingsSheet
 import com.example.ui.components.CompanionAvatar
 import com.example.ui.components.GlowingStatusPill
 import com.example.ui.components.MammaVitalsStrip
 import com.example.ui.components.SignalWaveBackdrop
+import com.example.ui.components.SquirrelCanopyBackdrop
+import com.example.ui.components.SquirrelCrestEmblem
 import com.example.ui.components.StabilityAccentBar
 import com.example.ui.theme.AssistantBubbleFill
 import com.example.ui.theme.ComposerBorder
@@ -198,12 +201,14 @@ fun ChatScreen(
         if (followLatest && messages.isNotEmpty()) listState.scrollToItem(0)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        SquirrelCanopyBackdrop()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         // Header styled from mama-ui-visuals (.sage-header + glowing pill + .stability-meter)
         Surface(
             shape = MaterialTheme.shapes.large,
@@ -239,14 +244,20 @@ fun ChatScreen(
                     }
 
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = settings.llmModelId.substringAfterLast('/').substringBefore(':')
-                                .ifBlank { stringResource(R.string.chat_title) },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SquirrelCrestEmblem(size = 20.dp, showHalo = false)
+                            Text(
+                                text = settings.llmModelId.substringAfterLast('/').substringBefore(':')
+                                    .ifBlank { stringResource(R.string.chat_title) },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                         val isReactionAlert = avatarReaction.type == AvatarReactionType.CONCERN_SHAKE
                         val isReactionLive = avatarReaction.type != AvatarReactionType.IDLE
                         val pillAccent = when {
@@ -809,6 +820,7 @@ fun ChatScreen(
                     },
                 )
             }
+        }
         }
     }
 

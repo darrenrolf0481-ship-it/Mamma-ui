@@ -15,11 +15,13 @@ import com.example.data.local.DocumentEntity
 import com.example.data.network.LlmAttachment
 import com.example.data.network.LlmAttachmentType
 import com.example.sensors.CameraSnapshotResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
@@ -37,14 +39,28 @@ data class PreparedMediaPayload(
     val llmAttachments: List<LlmAttachment> = emptyList(),
 )
 
+data class PdfVisualRenderPlan(
+    val pageIndices: List<Int>,
+    val maxImagePx: Int,
+    val jpegQuality: Int,
+    val maxTotalImageBytes: Int,
+)
+
+private data class PdfRenderOutcome(
+    val totalPages: Int,
+    val renderedPageNumbers: List<Int>,
+    val attachments: List<LlmAttachment>,
+    val stoppedForBudget: Boolean,
+)
+
 /**
  * Manages persistent, SAF-uploaded documents (text, Markdown, PDF, images, audio, video, general files)
  * in app-private storage (`filesDir/documents/`).
  *
  * Clean split invariants:
  * - Zero storage permissions required (uses Android SAF `ACTION_OPEN_DOCUMENT` only).
- * - Enforces a hard streaming cap ([MAX_DOCUMENT_BYTES] = 5 MiB) so uploads never OOM and
- *   always fit comfortably inside SAF JSON backup parts.
+ * - Enforces a hard 100 MiB streaming cap ([MAX_DOCUMENT_BYTES]) written directly to disk in chunks
+ *   so large PDFs/media never OOM Java heap.
  * - Never affects Camera (remains RAM-only) or Location (remains transient).
  */
 class DocumentStorageManager(private val context: Context) {
@@ -59,6 +75,7 @@ class DocumentStorageManager(private val context: Context) {
         notes: String = "",
         tags: String = "",
     ): Result<DocumentEntity> = withContext(Dispatchers.IO) {
+        var tempFile: File? = null
         try {
             val docFile = DocumentFile.fromSingleUri(context, uri)
             val rawName = resolveDisplayName(uri, docFile)
@@ -73,25 +90,36 @@ class DocumentStorageManager(private val context: Context) {
                 ?.takeIf { it.isNotEmpty() && it != "*/*" }
                 ?: inferMimeFromFileName(safeDisplayName)
 
-            val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                readBytesBounded(stream, MAX_DOCUMENT_BYTES)
-            } ?: return@withContext Result.failure(IOException("Could not open selected document."))
-
-            if (bytes.isEmpty()) {
-                return@withContext Result.failure(IOException("Selected document is empty."))
-            }
-
             val id = UUID.randomUUID().toString()
             val storageFileName = safeStorageFileName(id)
             val targetFile = resolveSafeFile(storageFileName)
-            targetFile.writeBytes(bytes)
+            tempFile = File(documentsDir, "$storageFileName.tmp-${System.nanoTime()}")
+
+            val byteSize = context.contentResolver.openInputStream(uri)?.use { stream ->
+                copyStreamBounded(
+                    stream = stream,
+                    targetFile = tempFile,
+                    maxBytes = MAX_DOCUMENT_BYTES.toLong(),
+                    oversizeMessage = OVERSIZE_MESSAGE,
+                )
+            } ?: return@withContext Result.failure(IOException("Could not open selected document."))
+
+            if (byteSize <= 0L) {
+                tempFile.delete()
+                return@withContext Result.failure(IOException("Selected document is empty."))
+            }
+
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+            }
+            tempFile = null
 
             val category = classifyCategory(detectedMime, safeDisplayName)
             val extracted = extractPreviewSummary(
                 category = category,
                 mimeType = detectedMime,
                 fileName = safeDisplayName,
-                bytes = bytes,
                 storedFile = targetFile,
             )
 
@@ -109,7 +137,7 @@ class DocumentStorageManager(private val context: Context) {
                     fileName = safeDisplayName,
                     mimeType = detectedMime,
                     category = category,
-                    byteSize = bytes.size.toLong(),
+                    byteSize = byteSize,
                     notes = notes.trim(),
                     tags = normalizedTags,
                     extractedText = extracted,
@@ -119,16 +147,26 @@ class DocumentStorageManager(private val context: Context) {
                 )
             )
         } catch (e: IOException) {
+            tempFile?.delete()
             Result.failure(e)
+        } catch (e: CancellationException) {
+            tempFile?.delete()
+            throw e
         } catch (_: Exception) {
+            tempFile?.delete()
             Result.failure(IOException("Could not import selected document."))
         }
     }
 
+    fun openStoredFile(storageFileName: String): File? {
+        val file = runCatching { resolveSafeFile(storageFileName) }.getOrNull() ?: return null
+        if (!file.exists() || !file.isFile) return null
+        if (file.length() > MAX_DOCUMENT_BYTES) return null
+        return file
+    }
+
     suspend fun readBytes(storageFileName: String): ByteArray? = withContext(Dispatchers.IO) {
-        val file = runCatching { resolveSafeFile(storageFileName) }.getOrNull() ?: return@withContext null
-        if (!file.exists() || !file.isFile) return@withContext null
-        if (file.length() > MAX_DOCUMENT_BYTES) return@withContext null
+        val file = openStoredFile(storageFileName) ?: return@withContext null
         runCatching { file.readBytes() }.getOrNull()
     }
 
@@ -136,8 +174,6 @@ class DocumentStorageManager(private val context: Context) {
         if (bytes.size > MAX_DOCUMENT_BYTES) return@withContext false
         runCatching {
             val file = resolveSafeFile(storageFileName)
-            // Write to a temp sibling first and rename into place, so a failed/interrupted
-            // write never truncates a previously good file (e.g. during restore).
             val tempFile = File(documentsDir, "${file.name}.tmp-${System.nanoTime()}")
             try {
                 tempFile.writeBytes(bytes)
@@ -159,23 +195,55 @@ class DocumentStorageManager(private val context: Context) {
     }
 
     /**
-     * Reads the complete UTF-8 or DOCX text content directly from the persisted file on disk
-     * without the Room `extractedText` column cap, falling back to `document.extractedText`
-     * for binary/PDF/media files or if the backing file is unavailable.
+     * Reads full text content directly from the persisted file on disk (including live page-by-page
+     * PDF extraction with optional 1-based [startPage]/[endPage], plus full UTF-8/DOCX extraction)
+     * without the Room `extractedText` column cap, falling back to `document.extractedText`.
      */
-    suspend fun readFullTextContent(document: DocumentEntity): String = withContext(Dispatchers.IO) {
-        val bytes = readBytes(document.storageFileName) ?: return@withContext document.extractedText
+    suspend fun readFullTextContent(
+        document: DocumentEntity,
+        startPage: Int? = null,
+        endPage: Int? = null,
+    ): String = withContext(Dispatchers.IO) {
+        val file = openStoredFile(document.storageFileName) ?: return@withContext document.extractedText
+        if (file.length() <= 0L) return@withContext document.extractedText
         val effectiveMime = document.mimeType.trim()
             .takeIf { it.isNotEmpty() && it != "*/*" && it != "application/octet-stream" }
             ?: inferMimeFromFileName(document.fileName)
         when {
-            isDocxFile(effectiveMime, document.fileName) -> {
-                extractDocxText(bytes, maxChars = Int.MAX_VALUE).ifEmpty { document.extractedText }
+            document.category == CATEGORY_PDF || effectiveMime == "application/pdf" -> {
+                val extraction = PdfTextExtractor.extractPages(
+                    file = file,
+                    startPage = (startPage ?: 1).coerceAtLeast(1),
+                    endPage = (endPage ?: Int.MAX_VALUE).coerceAtLeast(1),
+                    maxTotalChars = MAX_FULL_TEXT_READ_CHARS,
+                )
+                val formatted = extraction.formatAsDocumentText(MAX_FULL_TEXT_READ_CHARS)
+                if (formatted.isNotBlank()) {
+                    val header = if (startPage != null || endPage != null) {
+                        val actualStart = extraction.pages.firstOrNull()?.pageNumber ?: (startPage ?: 1)
+                        val actualEnd = extraction.pages.lastOrNull()?.pageNumber ?: actualStart
+                        "[PDF Pages $actualStart–$actualEnd of ${extraction.totalPages}]\n\n"
+                    } else {
+                        "[PDF: ${extraction.totalPages} page${if (extraction.totalPages == 1) "" else "s"} — text extracted from ${extraction.pagesWithText}/${extraction.totalPages} page${if (extraction.totalPages == 1) "" else "s"}]\n\n"
+                    }
+                    "$header$formatted"
+                } else {
+                    val pageCount = extraction.totalPages.takeIf { it > 0 } ?: queryPdfPageCount(file)
+                    val sizeLabel = formatByteSize(file.length())
+                    val pageInfo = if (pageCount > 0) "$pageCount page${if (pageCount == 1) "" else "s"}, " else ""
+                    "PDF document ($pageInfo$sizeLabel — no extractable text layer; attach this PDF to chat to inspect its pages visually)."
+                }
             }
-            document.category == CATEGORY_TEXT || looksLikeUtf8Text(bytes) -> {
+            isDocxFile(effectiveMime, document.fileName) -> {
+                val bytes = readFilePrefixBounded(file, MAX_TEXT_IN_MEMORY_BYTES)
+                extractDocxText(bytes, maxChars = MAX_FULL_TEXT_READ_CHARS).ifEmpty { document.extractedText }
+            }
+            document.category == CATEGORY_TEXT || looksLikeUtf8Text(readFilePrefixBounded(file, 4096)) -> {
+                val bytes = readFilePrefixBounded(file, MAX_TEXT_IN_MEMORY_BYTES)
                 bytes.toString(Charsets.UTF_8)
                     .replace("\u0000", "")
                     .trim()
+                    .take(MAX_FULL_TEXT_READ_CHARS)
             }
             else -> document.extractedText
         }
@@ -190,42 +258,23 @@ class DocumentStorageManager(private val context: Context) {
             if (document.category != CATEGORY_IMAGE) {
                 return@withContext Result.failure(IllegalArgumentException("Document is not an image."))
             }
-            val file = runCatching { resolveSafeFile(document.storageFileName) }.getOrNull()
+            val file = openStoredFile(document.storageFileName)
             if (file == null || !file.exists()) {
                 return@withContext Result.failure(IOException("Image file is missing from local storage."))
             }
             try {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                    return@withContext Result.failure(IOException("Unsupported image format."))
-                }
-                val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_CHAT_IMAGE_PX)
-                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                val rawBitmap = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                val encoded = decodeAndCompressImageFile(file, MAX_CHAT_IMAGE_PX, 85, document.fileName)
                     ?: return@withContext Result.failure(IOException("Could not decode image."))
-                val scaled = scaleBitmapIfNeeded(rawBitmap, MAX_CHAT_IMAGE_PX)
-                if (scaled !== rawBitmap) rawBitmap.recycle()
-
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                val w = scaled.width
-                val h = scaled.height
-                scaled.recycle()
-                Result.success(
-                    CameraSnapshotResult(
-                        jpegBytes = out.toByteArray(),
-                        width = w,
-                        height = h,
-                        lensLabel = document.fileName,
-                    )
-                )
+                Result.success(encoded)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 Result.failure(IOException("Failed to prepare image attachment."))
             }
         }
 
     suspend fun prepareFromSafUri(uri: Uri): Result<PreparedMediaPayload> = withContext(Dispatchers.IO) {
+        var tempFile: File? = null
         try {
             val docFile = DocumentFile.fromSingleUri(context, uri)
             val safeDisplayName = sanitizeDisplayName(resolveDisplayName(uri, docFile))
@@ -238,27 +287,37 @@ class DocumentStorageManager(private val context: Context) {
                 ?.takeIf { it.isNotEmpty() && it != "*/*" }
                 ?: inferMimeFromFileName(safeDisplayName)
 
-            val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                readBytesBounded(stream, MAX_MEDIA_INPUT_BYTES, MEDIA_OVERSIZE_MESSAGE)
+            tempFile = createEmptyTempMediaFile(safeDisplayName)
+            val byteSize = context.contentResolver.openInputStream(uri)?.use { stream ->
+                copyStreamBounded(
+                    stream = stream,
+                    targetFile = tempFile,
+                    maxBytes = MAX_MEDIA_INPUT_BYTES.toLong(),
+                    oversizeMessage = MEDIA_OVERSIZE_MESSAGE,
+                )
             } ?: return@withContext Result.failure(IOException("Could not open selected file."))
 
-            if (bytes.isEmpty()) {
+            if (byteSize <= 0L) {
                 return@withContext Result.failure(IOException("Selected file is empty."))
             }
-            prepareForLlm(bytes = bytes, fileName = safeDisplayName, mimeType = detectedMime)
+            prepareFileForLlm(file = tempFile, fileName = safeDisplayName, mimeType = detectedMime)
         } catch (e: IOException) {
             Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             Result.failure(IOException("Could not prepare selected file for chat."))
+        } finally {
+            tempFile?.delete()
         }
     }
 
     suspend fun prepareDocumentForLlm(document: DocumentEntity): Result<PreparedMediaPayload> =
         withContext(Dispatchers.IO) {
-            val bytes = readBytes(document.storageFileName)
+            val file = openStoredFile(document.storageFileName)
                 ?: return@withContext Result.failure(IOException("Document file is missing from local storage."))
-            prepareForLlm(
-                bytes = bytes,
+            prepareFileForLlm(
+                file = file,
                 fileName = document.fileName,
                 mimeType = document.mimeType,
                 notes = document.notes,
@@ -275,24 +334,43 @@ class DocumentStorageManager(private val context: Context) {
             return@withContext Result.failure(IOException("Attachment is empty."))
         }
         val safeName = sanitizeDisplayName(fileName)
+        val tempFile = createTempMediaFile(safeName, bytes)
+        try {
+            prepareFileForLlm(file = tempFile, fileName = safeName, mimeType = mimeType, notes = notes)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    suspend fun prepareFileForLlm(
+        file: File,
+        fileName: String,
+        mimeType: String,
+        notes: String = "",
+    ): Result<PreparedMediaPayload> = withContext(Dispatchers.IO) {
+        val fileSize = file.length()
+        if (!file.exists() || fileSize <= 0L) {
+            return@withContext Result.failure(IOException("Attachment is empty."))
+        }
+        val safeName = sanitizeDisplayName(fileName)
         val effectiveMime = mimeType.trim()
             .takeIf { it.isNotEmpty() && it != "*/*" && it != "application/octet-stream" }
             ?: inferMimeFromFileName(safeName)
         val category = classifyCategory(effectiveMime, safeName)
-        val sizeLabel = formatByteSize(bytes.size.toLong())
+        val sizeLabel = formatByteSize(fileSize)
         val notesLine = notes.trim().takeIf { it.isNotEmpty() }?.let { "\nNotes: $it" }.orEmpty()
 
         try {
             when {
                 category == CATEGORY_IMAGE -> {
-                    val encoded = decodeAndCompressImageBytes(bytes, MAX_CHAT_IMAGE_PX, 85)
+                    val encoded = decodeAndCompressImageFile(file, MAX_CHAT_IMAGE_PX, 85, safeName)
                         ?: return@withContext Result.failure(IOException("Could not decode image '$safeName'."))
                     Result.success(
                         PreparedMediaPayload(
                             displayName = safeName,
                             category = CATEGORY_IMAGE,
                             mimeType = "image/jpeg",
-                            byteSize = bytes.size.toLong(),
+                            byteSize = fileSize,
                             summaryLabel = "Image • ${encoded.width}×${encoded.height}",
                             textContext = "[Attached Image: $safeName (${encoded.width}×${encoded.height}, $sizeLabel)]$notesLine",
                             llmAttachments = listOf(
@@ -308,33 +386,29 @@ class DocumentStorageManager(private val context: Context) {
                 }
 
                 category == CATEGORY_AUDIO -> {
-                    val tempFile = createTempMediaFile(safeName, bytes)
-                    val meta = try {
-                        extractMediaMetadata(tempFile)
-                    } finally {
-                        tempFile.delete()
-                    }
+                    val meta = extractMediaMetadata(file)
                     val format = inferAudioFormat(effectiveMime, safeName)
                     val metaPart = if (meta.isNotEmpty()) "$meta, " else ""
-                    if (bytes.size > MAX_INLINE_AUDIO_BYTES) {
+                    if (fileSize > MAX_INLINE_AUDIO_BYTES) {
+                        val limitLabel = formatByteSize(MAX_INLINE_AUDIO_BYTES.toLong())
                         Result.success(
                             PreparedMediaPayload(
                                 displayName = safeName,
                                 category = CATEGORY_AUDIO,
                                 mimeType = effectiveMime,
-                                byteSize = bytes.size.toLong(),
+                                byteSize = fileSize,
                                 summaryLabel = "Audio • ${meta.ifEmpty { sizeLabel }}",
-                                textContext = "[Attached Audio: $safeName ($effectiveMime, $metaPart$sizeLabel — exceeds 8 MB inline audio limit)]$notesLine",
+                                textContext = "[Attached Audio: $safeName ($effectiveMime, $metaPart$sizeLabel — exceeds $limitLabel inline audio limit)]$notesLine",
                             )
                         )
                     } else {
-                        val b64 = Base64.getEncoder().encodeToString(bytes)
+                        val b64 = Base64.getEncoder().encodeToString(file.readBytes())
                         Result.success(
                             PreparedMediaPayload(
                                 displayName = safeName,
                                 category = CATEGORY_AUDIO,
                                 mimeType = effectiveMime,
-                                byteSize = bytes.size.toLong(),
+                                byteSize = fileSize,
                                 summaryLabel = if (meta.isNotEmpty()) "Audio • $meta" else "Audio • $sizeLabel",
                                 textContext = "[Attached Audio: $safeName ($effectiveMime, $metaPart$sizeLabel)]$notesLine",
                                 llmAttachments = listOf(
@@ -352,12 +426,8 @@ class DocumentStorageManager(private val context: Context) {
                 }
 
                 category == CATEGORY_VIDEO -> {
-                    val tempFile = createTempMediaFile(safeName, bytes)
-                    val (meta, frames) = try {
-                        extractMediaMetadata(tempFile) to extractVideoKeyframes(tempFile, safeName)
-                    } finally {
-                        tempFile.delete()
-                    }
+                    val meta = extractMediaMetadata(file)
+                    val frames = extractVideoKeyframes(file, safeName)
                     val metaPart = if (meta.isNotEmpty()) "$meta, " else ""
                     val frameNote = if (frames.isNotEmpty()) {
                         "${frames.size} visual keyframe${if (frames.size == 1) "" else "s"} attached"
@@ -369,7 +439,7 @@ class DocumentStorageManager(private val context: Context) {
                             displayName = safeName,
                             category = CATEGORY_VIDEO,
                             mimeType = effectiveMime,
-                            byteSize = bytes.size.toLong(),
+                            byteSize = fileSize,
                             summaryLabel = if (frames.isNotEmpty()) "Video • ${frames.size} frames" else "Video • $sizeLabel",
                             textContext = "[Attached Video: $safeName ($effectiveMime, $metaPart$sizeLabel — $frameNote)]$notesLine",
                             llmAttachments = frames,
@@ -378,56 +448,82 @@ class DocumentStorageManager(private val context: Context) {
                 }
 
                 category == CATEGORY_PDF -> {
-                    val tempFile = createTempMediaFile(safeName, bytes)
-                    val (totalPages, renderedPages) = try {
-                        renderPdfPagesForLlm(tempFile, safeName)
-                    } finally {
-                        tempFile.delete()
-                    }
-                    val attachments = if (renderedPages.isNotEmpty()) {
-                        renderedPages
-                    } else if (bytes.size <= MAX_INLINE_FILE_BYTES) {
-                        listOf(
+                    val extraction = PdfTextExtractor.extractPages(
+                        file = file,
+                        maxTotalChars = MAX_CHAT_TEXT_CHARS + 16_000,
+                    )
+                    val rawExtractedText = extraction.formatAsDocumentText(MAX_CHAT_TEXT_CHARS + 16_000)
+                    val hasText = extraction.hasReadableText && rawExtractedText.isNotBlank()
+
+                    val renderOutcome = renderPdfPagesForLlm(
+                        file = file,
+                        baseName = safeName,
+                        hasExtractedText = hasText,
+                    )
+                    val totalPages = maxOf(renderOutcome.totalPages, extraction.totalPages)
+
+                    val attachments = when {
+                        renderOutcome.attachments.isNotEmpty() -> renderOutcome.attachments
+                        !hasText && fileSize <= MAX_INLINE_FILE_BYTES -> listOf(
                             LlmAttachment(
                                 type = LlmAttachmentType.FILE,
                                 fileName = safeName,
                                 mimeType = "application/pdf",
-                                base64Data = Base64.getEncoder().encodeToString(bytes),
+                                base64Data = Base64.getEncoder().encodeToString(file.readBytes()),
                             )
                         )
-                    } else {
-                        emptyList()
+                        else -> emptyList()
                     }
+
                     val pageSummary = if (totalPages > 0) {
                         "$totalPages page${if (totalPages == 1) "" else "s"}"
                     } else {
                         sizeLabel
                     }
-                    val renderedNote = when {
-                        renderedPages.isNotEmpty() && totalPages > renderedPages.size ->
-                            "first ${renderedPages.size} of $totalPages pages rendered as images"
-                        renderedPages.isNotEmpty() ->
-                            "${renderedPages.size} page${if (renderedPages.size == 1) "" else "s"} rendered as images"
+                    val visualNote = when {
+                        renderOutcome.renderedPageNumbers.isNotEmpty() && totalPages > renderOutcome.renderedPageNumbers.size -> {
+                            val pageList = formatPageNumberList(renderOutcome.renderedPageNumbers)
+                            val budgetSuffix = if (renderOutcome.stoppedForBudget) " (payload-budgeted)" else ""
+                            "pages $pageList of $totalPages rendered as images$budgetSuffix"
+                        }
+                        renderOutcome.renderedPageNumbers.isNotEmpty() ->
+                            "${renderOutcome.renderedPageNumbers.size} page${if (renderOutcome.renderedPageNumbers.size == 1) "" else "s"} rendered as images"
                         attachments.isNotEmpty() ->
                             "raw PDF attached"
                         else ->
-                            "PDF could not be rendered and exceeds 4 MB raw limit"
+                            null
+                    }
+                    val textNote = if (hasText) {
+                        "text extracted from ${extraction.pagesWithText}/${maxOf(totalPages, extraction.pagesWithText)} pages"
+                    } else {
+                        null
+                    }
+                    val detailSummary = listOfNotNull(visualNote, textNote).joinToString(" + ")
+                        .ifEmpty { "PDF could not be rendered and exceeds ${formatByteSize(MAX_INLINE_FILE_BYTES.toLong())} raw limit" }
+
+                    val header = "[Attached PDF: $safeName ($pageSummary, $sizeLabel — $detailSummary)]$notesLine"
+                    val fullContext = if (hasText) {
+                        val chatText = formatChatAttachmentText(rawExtractedText, MAX_CHAT_TEXT_CHARS)
+                        "$header\n\n$chatText"
+                    } else {
+                        header
                     }
                     Result.success(
                         PreparedMediaPayload(
                             displayName = safeName,
                             category = CATEGORY_PDF,
                             mimeType = "application/pdf",
-                            byteSize = bytes.size.toLong(),
+                            byteSize = fileSize,
                             summaryLabel = "PDF • $pageSummary",
-                            textContext = "[Attached PDF: $safeName ($pageSummary, $sizeLabel — $renderedNote)]$notesLine",
+                            textContext = fullContext,
                             llmAttachments = attachments,
                         )
                     )
                 }
 
                 isDocxFile(effectiveMime, safeName) -> {
-                    val fullDocxText = extractDocxText(bytes, maxChars = Int.MAX_VALUE)
+                    val bytes = readFilePrefixBounded(file, MAX_TEXT_IN_MEMORY_BYTES)
+                    val fullDocxText = extractDocxText(bytes, maxChars = MAX_FULL_TEXT_READ_CHARS)
                     val docxText = formatChatAttachmentText(fullDocxText, MAX_CHAT_TEXT_CHARS)
                     val body = if (docxText.isNotEmpty()) {
                         "[Attached Document: $safeName (DOCX, $sizeLabel)]$notesLine\n\n$docxText"
@@ -439,14 +535,15 @@ class DocumentStorageManager(private val context: Context) {
                             displayName = safeName,
                             category = CATEGORY_TEXT,
                             mimeType = effectiveMime,
-                            byteSize = bytes.size.toLong(),
+                            byteSize = fileSize,
                             summaryLabel = "DOCX • $sizeLabel",
                             textContext = body,
                         )
                     )
                 }
 
-                category == CATEGORY_TEXT || looksLikeUtf8Text(bytes) -> {
+                category == CATEGORY_TEXT || looksLikeUtf8Text(readFilePrefixBounded(file, 4096)) -> {
+                    val bytes = readFilePrefixBounded(file, MAX_TEXT_IN_MEMORY_BYTES)
                     val fullText = bytes.toString(Charsets.UTF_8)
                         .replace("\u0000", "")
                         .trim()
@@ -456,7 +553,7 @@ class DocumentStorageManager(private val context: Context) {
                             displayName = safeName,
                             category = CATEGORY_TEXT,
                             mimeType = effectiveMime,
-                            byteSize = bytes.size.toLong(),
+                            byteSize = fileSize,
                             summaryLabel = "Text • $sizeLabel",
                             textContext = "[Attached Document: $safeName ($effectiveMime, $sizeLabel)]$notesLine\n\n$text",
                         )
@@ -464,13 +561,13 @@ class DocumentStorageManager(private val context: Context) {
                 }
 
                 else -> {
-                    val fileAttachments = if (bytes.size <= MAX_INLINE_FILE_BYTES) {
+                    val fileAttachments = if (fileSize <= MAX_INLINE_FILE_BYTES) {
                         listOf(
                             LlmAttachment(
                                 type = LlmAttachmentType.FILE,
                                 fileName = safeName,
                                 mimeType = effectiveMime,
-                                base64Data = Base64.getEncoder().encodeToString(bytes),
+                                base64Data = Base64.getEncoder().encodeToString(file.readBytes()),
                             )
                         )
                     } else {
@@ -481,7 +578,7 @@ class DocumentStorageManager(private val context: Context) {
                             displayName = safeName,
                             category = CATEGORY_FILE,
                             mimeType = effectiveMime,
-                            byteSize = bytes.size.toLong(),
+                            byteSize = fileSize,
                             summaryLabel = "File • $sizeLabel",
                             textContext = "[Attached File: $safeName ($effectiveMime, $sizeLabel)]$notesLine",
                             llmAttachments = fileAttachments,
@@ -491,6 +588,8 @@ class DocumentStorageManager(private val context: Context) {
             }
         } catch (e: IOException) {
             Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             Result.failure(IOException("Failed to process '$safeName'."))
         }
@@ -511,27 +610,29 @@ class DocumentStorageManager(private val context: Context) {
         return queried ?: "document"
     }
 
-    private fun createTempMediaFile(safeName: String, bytes: ByteArray): File {
+    private fun createEmptyTempMediaFile(safeName: String): File {
         val ext = safeName.substringAfterLast('.', "")
             .replace(Regex("[^A-Za-z0-9]"), "")
             .take(8)
         val suffix = if (ext.isNotEmpty()) ".$ext" else ".tmp"
-        return File.createTempFile("mama_media_", suffix, context.cacheDir).apply {
-            writeBytes(bytes)
-        }
+        return File.createTempFile("mama_media_", suffix, context.cacheDir)
     }
 
-    private fun decodeAndCompressImageBytes(
-        bytes: ByteArray,
+    private fun createTempMediaFile(safeName: String, bytes: ByteArray): File =
+        createEmptyTempMediaFile(safeName).apply { writeBytes(bytes) }
+
+    private fun decodeAndCompressImageFile(
+        file: File,
         maxDim: Int,
         quality: Int,
+        lensLabel: String,
     ): CameraSnapshotResult? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        val rawBitmap = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
         val scaled = scaleBitmapIfNeeded(rawBitmap, maxDim)
         if (scaled !== rawBitmap) rawBitmap.recycle()
         return try {
@@ -541,27 +642,35 @@ class DocumentStorageManager(private val context: Context) {
                 jpegBytes = out.toByteArray(),
                 width = scaled.width,
                 height = scaled.height,
-                lensLabel = "Image",
+                lensLabel = lensLabel,
             )
         } finally {
             scaled.recycle()
         }
     }
 
-    private fun renderPdfPagesForLlm(file: File, baseName: String): Pair<Int, List<LlmAttachment>> {
+    private fun renderPdfPagesForLlm(
+        file: File,
+        baseName: String,
+        hasExtractedText: Boolean,
+    ): PdfRenderOutcome {
         val attachments = mutableListOf<LlmAttachment>()
+        val renderedPageNumbers = mutableListOf<Int>()
         var totalPages = 0
+        var stoppedForBudget = false
         runCatching {
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
                     totalPages = renderer.pageCount
-                    val pagesToRender = minOf(totalPages, MAX_PDF_RENDER_PAGES)
-                    for (index in 0 until pagesToRender) {
+                    val plan = planPdfVisualPages(totalPages, hasExtractedText)
+                    var totalJpegBytes = 0
+                    for (index in plan.pageIndices) {
+                        if (index !in 0 until totalPages) continue
                         renderer.openPage(index).use { page ->
                             val rawW = page.width.coerceAtLeast(1)
                             val rawH = page.height.coerceAtLeast(1)
                             val scale = minOf(
-                                MAX_CHAT_IMAGE_PX.toFloat() / maxOf(rawW, rawH).toFloat(),
+                                plan.maxImagePx.toFloat() / maxOf(rawW, rawH).toFloat(),
                                 2f,
                             ).coerceAtLeast(0.25f)
                             val targetW = (rawW * scale).toInt().coerceAtLeast(1)
@@ -571,22 +680,45 @@ class DocumentStorageManager(private val context: Context) {
                                 Canvas(bitmap).drawColor(Color.WHITE)
                                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                                 val out = ByteArrayOutputStream()
-                                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                                bitmap.compress(Bitmap.CompressFormat.JPEG, plan.jpegQuality, out)
+                                val jpegBytes = out.toByteArray()
+                                if (attachments.isNotEmpty() && totalJpegBytes + jpegBytes.size > plan.maxTotalImageBytes) {
+                                    stoppedForBudget = true
+                                    return@use
+                                }
+                                totalJpegBytes += jpegBytes.size
+                                renderedPageNumbers += (index + 1)
                                 attachments += LlmAttachment(
                                     type = LlmAttachmentType.IMAGE,
                                     fileName = "${baseName}_page_${index + 1}.jpg",
                                     mimeType = "image/jpeg",
-                                    base64Data = Base64.getEncoder().encodeToString(out.toByteArray()),
+                                    base64Data = Base64.getEncoder().encodeToString(jpegBytes),
                                 )
                             } finally {
                                 bitmap.recycle()
                             }
                         }
+                        if (stoppedForBudget) break
                     }
                 }
             }
         }
-        return totalPages to attachments
+        return PdfRenderOutcome(
+            totalPages = totalPages,
+            renderedPageNumbers = renderedPageNumbers,
+            attachments = attachments,
+            stoppedForBudget = stoppedForBudget,
+        )
+    }
+
+    private fun queryPdfPageCount(file: File): Int {
+        return runCatching {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer -> renderer.pageCount }
+            }
+        }.getOrElse {
+            PdfTextExtractor.extractPageCount(file)
+        }
     }
 
     private fun extractVideoKeyframes(file: File, baseName: String): List<LlmAttachment> {
@@ -637,16 +769,17 @@ class DocumentStorageManager(private val context: Context) {
         category: String,
         mimeType: String,
         fileName: String,
-        bytes: ByteArray,
         storedFile: File,
     ): String {
-        val sizeLabel = formatByteSize(bytes.size.toLong())
+        val sizeLabel = formatByteSize(storedFile.length())
         if (isDocxFile(mimeType, fileName)) {
+            val bytes = readFilePrefixBounded(storedFile, MAX_TEXT_IN_MEMORY_BYTES)
             val docxText = extractDocxText(bytes)
             if (docxText.isNotEmpty()) return docxText
         }
         return when (category) {
             CATEGORY_TEXT -> {
+                val bytes = readFilePrefixBounded(storedFile, MAX_TEXT_IN_MEMORY_BYTES)
                 bytes.toString(Charsets.UTF_8)
                     .replace("\u0000", "")
                     .trim()
@@ -654,7 +787,7 @@ class DocumentStorageManager(private val context: Context) {
             }
             CATEGORY_IMAGE -> {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                BitmapFactory.decodeFile(storedFile.absolutePath, opts)
                 val dims = if (opts.outWidth > 0 && opts.outHeight > 0) {
                     "${opts.outWidth}×${opts.outHeight} px, "
                 } else {
@@ -663,13 +796,18 @@ class DocumentStorageManager(private val context: Context) {
                 "Image ($mimeType, $dims$sizeLabel)"
             }
             CATEGORY_PDF -> {
-                val pages = runCatching {
-                    ParcelFileDescriptor.open(storedFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                        PdfRenderer(pfd).use { renderer -> renderer.pageCount }
-                    }
-                }.getOrNull()
-                val pageInfo = pages?.let { "$it page${if (it == 1) "" else "s"}, " }.orEmpty()
-                "PDF document ($pageInfo$sizeLabel)"
+                val extraction = PdfTextExtractor.extractPages(
+                    file = storedFile,
+                    maxTotalChars = MAX_EXTRACTED_TEXT_CHARS,
+                )
+                val pages = extraction.totalPages.takeIf { it > 0 } ?: queryPdfPageCount(storedFile)
+                val pageInfo = if (pages > 0) "$pages page${if (pages == 1) "" else "s"}, " else ""
+                val extractedText = extraction.formatAsDocumentText(MAX_EXTRACTED_TEXT_CHARS)
+                if (extractedText.isNotBlank()) {
+                    "PDF document ($pageInfo$sizeLabel)\n\n$extractedText".take(MAX_EXTRACTED_TEXT_CHARS)
+                } else {
+                    "PDF document ($pageInfo$sizeLabel)"
+                }
             }
             CATEGORY_AUDIO, CATEGORY_VIDEO -> {
                 val meta = extractMediaMetadata(storedFile)
@@ -678,7 +816,9 @@ class DocumentStorageManager(private val context: Context) {
                 "$kind ($mimeType, $extra$sizeLabel)"
             }
             else -> {
-                if (looksLikeUtf8Text(bytes)) {
+                val probe = readFilePrefixBounded(storedFile, 4096)
+                if (looksLikeUtf8Text(probe)) {
+                    val bytes = readFilePrefixBounded(storedFile, MAX_TEXT_IN_MEMORY_BYTES)
                     bytes.toString(Charsets.UTF_8)
                         .replace("\u0000", "")
                         .trim()
@@ -718,22 +858,27 @@ class DocumentStorageManager(private val context: Context) {
 
     companion object {
         const val DOCUMENTS_DIR_NAME = "documents"
-        const val MAX_DOCUMENT_BYTES = 5 * 1024 * 1024 // 5 MiB (Base64 ~6.7 MiB, fits 10 MiB SAF part)
-        const val MAX_MEDIA_INPUT_BYTES = 15 * 1024 * 1024 // 15 MiB for direct chat/Discord processing
-        const val MAX_INLINE_AUDIO_BYTES = 8 * 1024 * 1024 // 8 MiB max inline base64 audio
-        const val MAX_INLINE_FILE_BYTES = 4 * 1024 * 1024 // 4 MiB max raw inline file fallback
+        const val MAX_DOCUMENT_BYTES = 100 * 1024 * 1024 // 100 MiB per file in local Vault
+        const val MAX_MEDIA_INPUT_BYTES = 100 * 1024 * 1024 // 100 MiB for direct chat/Discord processing
+        const val MAX_INLINE_BACKUP_DOCUMENT_BYTES = 5 * 1024 * 1024 // 5 MiB max per file Base64-embedded in 10 MiB JSON part
+        const val MAX_INLINE_AUDIO_BYTES = 12 * 1024 * 1024 // 12 MiB max inline base64 audio
+        const val MAX_INLINE_FILE_BYTES = 8 * 1024 * 1024 // 8 MiB max raw inline file fallback
+        const val MAX_TEXT_IN_MEMORY_BYTES = 20 * 1024 * 1024 // 20 MiB bounded read for plain text / DOCX
         const val MAX_EXTRACTED_TEXT_CHARS = 128_000
         const val MAX_CHAT_TEXT_CHARS = 120_000
         const val DEFAULT_DOCUMENT_READ_CHARS = 120_000
         const val MAX_DOCUMENT_READ_CHARS = 200_000
-        private const val CHUNK_SIZE = 8 * 1024
+        const val MAX_FULL_TEXT_READ_CHARS = 1_000_000
+        private const val CHUNK_SIZE = 16 * 1024
         private const val MAX_CHAT_IMAGE_PX = 1024
         private const val MAX_VIDEO_FRAME_PX = 768
-        private const val MAX_PDF_RENDER_PAGES = 12
+        const val MAX_PDF_RENDER_PAGES = 24
+        const val MAX_PDF_TEXT_VISUAL_PAGES = 16
+        const val MAX_PDF_TOTAL_IMAGE_BYTES = 4_500_000 // ~4.5 MB raw JPEGs (~6 MB base64) per PDF turn
         private const val MAX_VIDEO_KEYFRAMES = 4
-        private const val MAX_DOCX_XML_BYTES = 8 * 1024 * 1024
-        const val OVERSIZE_MESSAGE = "Document exceeds the 5 MB limit per file."
-        const val MEDIA_OVERSIZE_MESSAGE = "Attachment exceeds the 15 MB processing limit."
+        private const val MAX_DOCX_XML_BYTES = 16 * 1024 * 1024
+        const val OVERSIZE_MESSAGE = "Document exceeds the 100 MB limit per file."
+        const val MEDIA_OVERSIZE_MESSAGE = "Attachment exceeds the 100 MB processing limit."
 
         const val CATEGORY_TEXT = "TEXT"
         const val CATEGORY_PDF = "PDF"
@@ -745,6 +890,80 @@ class DocumentStorageManager(private val context: Context) {
         private const val DOCX_MIME =
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         private val SAFE_STORAGE_NAME_REGEX = Regex("^[A-Za-z0-9._-]{1,96}$")
+
+        fun planPdfVisualPages(
+            totalPages: Int,
+            hasExtractedText: Boolean,
+        ): PdfVisualRenderPlan {
+            if (totalPages <= 0) {
+                return PdfVisualRenderPlan(emptyList(), MAX_CHAT_IMAGE_PX, 80, MAX_PDF_TOTAL_IMAGE_BYTES)
+            }
+            return when {
+                totalPages <= 6 -> PdfVisualRenderPlan(
+                    pageIndices = (0 until totalPages).toList(),
+                    maxImagePx = 1024,
+                    jpegQuality = 82,
+                    maxTotalImageBytes = MAX_PDF_TOTAL_IMAGE_BYTES,
+                )
+                totalPages <= 12 -> PdfVisualRenderPlan(
+                    pageIndices = (0 until totalPages).toList(),
+                    maxImagePx = 896,
+                    jpegQuality = 78,
+                    maxTotalImageBytes = MAX_PDF_TOTAL_IMAGE_BYTES,
+                )
+                totalPages <= MAX_PDF_RENDER_PAGES -> PdfVisualRenderPlan(
+                    pageIndices = (0 until totalPages).toList(),
+                    maxImagePx = 768,
+                    jpegQuality = 72,
+                    maxTotalImageBytes = MAX_PDF_TOTAL_IMAGE_BYTES,
+                )
+                hasExtractedText -> {
+                    val targetCount = MAX_PDF_TEXT_VISUAL_PAGES
+                    val interiorSlots = (targetCount - 3).coerceAtLeast(1)
+                    val indices = linkedSetOf(0, 1, totalPages - 1)
+                    val spanStart = 2.0
+                    val spanEnd = (totalPages - 2).toDouble().coerceAtLeast(spanStart)
+                    for (slot in 1..interiorSlots) {
+                        val frac = slot.toDouble() / (interiorSlots + 1).toDouble()
+                        val idx = kotlin.math.round(spanStart + frac * (spanEnd - spanStart)).toInt()
+                            .coerceIn(0, totalPages - 1)
+                        indices += idx
+                    }
+                    PdfVisualRenderPlan(
+                        pageIndices = indices.sorted(),
+                        maxImagePx = 768,
+                        jpegQuality = 70,
+                        maxTotalImageBytes = MAX_PDF_TOTAL_IMAGE_BYTES,
+                    )
+                }
+                else -> PdfVisualRenderPlan(
+                    pageIndices = (0 until minOf(totalPages, MAX_PDF_RENDER_PAGES)).toList(),
+                    maxImagePx = 768,
+                    jpegQuality = 68,
+                    maxTotalImageBytes = MAX_PDF_TOTAL_IMAGE_BYTES,
+                )
+            }
+        }
+
+        fun formatPageNumberList(pages: List<Int>): String {
+            if (pages.isEmpty()) return ""
+            val sorted = pages.distinct().sorted()
+            val ranges = mutableListOf<String>()
+            var start = sorted.first()
+            var prev = start
+            for (i in 1 until sorted.size) {
+                val cur = sorted[i]
+                if (cur == prev + 1) {
+                    prev = cur
+                } else {
+                    ranges += if (start == prev) "$start" else "$start–$prev"
+                    start = cur
+                    prev = cur
+                }
+            }
+            ranges += if (start == prev) "$start" else "$start–$prev"
+            return ranges.joinToString(", ")
+        }
 
         fun safeStorageFileName(id: String): String {
             val cleaned = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifEmpty { "doc" }
@@ -882,7 +1101,7 @@ class DocumentStorageManager(private val context: Context) {
             if (fullText.length <= maxChars) return fullText
             return buildString {
                 append(fullText.take(maxChars))
-                append("\n\n[Truncated at $maxChars of ${fullText.length} characters. Save to Vault and use document_read with offset=$maxChars to read the remainder.]")
+                append("\n\n[Truncated at $maxChars of ${fullText.length} characters. Save to Vault and use document_read with offset=$maxChars (or start_page/end_page for PDFs) to read the remainder.]")
             }
         }
 
@@ -920,6 +1139,52 @@ class DocumentStorageManager(private val context: Context) {
                 }
             }
             return controlBytes * 20 < sampleLen
+        }
+
+        fun readFilePrefixBounded(file: File, maxBytes: Int): ByteArray {
+            if (!file.exists() || !file.isFile || maxBytes <= 0) return ByteArray(0)
+            val toRead = minOf(file.length(), maxBytes.toLong()).toInt()
+            if (toRead <= 0) return ByteArray(0)
+            val out = ByteArray(toRead)
+            file.inputStream().use { input ->
+                var offset = 0
+                while (offset < toRead) {
+                    val n = input.read(out, offset, toRead - offset)
+                    if (n <= 0) break
+                    offset += n
+                }
+                return if (offset == toRead) out else out.copyOf(offset)
+            }
+        }
+
+        fun copyStreamBounded(
+            stream: InputStream,
+            targetFile: File,
+            maxBytes: Long = MAX_DOCUMENT_BYTES.toLong(),
+            oversizeMessage: String = OVERSIZE_MESSAGE,
+        ): Long {
+            val buf = ByteArray(CHUNK_SIZE)
+            var total = 0L
+            try {
+                FileOutputStream(targetFile).use { out ->
+                    while (true) {
+                        val remainingPlusOne = (maxBytes - total) + 1L
+                        val toRead = minOf(buf.size.toLong(), remainingPlusOne).toInt()
+                        val read = stream.read(buf, 0, toRead)
+                        if (read == -1) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IOException(oversizeMessage)
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    out.flush()
+                }
+                return total
+            } catch (e: Throwable) {
+                runCatching { targetFile.delete() }
+                throw e
+            }
         }
 
         fun readBytesBounded(

@@ -6,6 +6,7 @@ enum class AvatarForm(
     val isHuman: Boolean,
     val isSage: Boolean = false,
 ) {
+    MAMA_PORTRAIT("mama_portrait", "Mama • Portrait", isHuman = true),
     SAGE_HALO("sage_halo", "Sage • Halo", isHuman = false, isSage = true),
     SAGE_LYNX("sage_lynx", "Sage • Lynx", isHuman = false, isSage = true),
     SAGE_CROWN("sage_crown", "Sage • Crown", isHuman = false, isSage = true),
@@ -25,6 +26,7 @@ enum class AvatarForm(
         fun fromWireOrNull(raw: String): AvatarForm? {
             val normalized = raw.trim().lowercase()
             return when (normalized) {
+                "mama", "portrait", "mama_portrait" -> MAMA_PORTRAIT
                 "human" -> HUMAN_ANDRO
                 "sage", "halo" -> SAGE_HALO
                 "lynx" -> SAGE_LYNX
@@ -194,7 +196,7 @@ enum class AvatarAura(val wireName: String, val label: String) {
 }
 
 data class AvatarState(
-    val form: AvatarForm = AvatarForm.SAGE_HALO,
+    val form: AvatarForm = AvatarForm.MAMA_PORTRAIT,
     val hair: AvatarHairStyle = AvatarHairStyle.FLOWING,
     val attire: AvatarAttire = AvatarAttire.CLOAK,
     val mood: AvatarMood = AvatarMood.CURIOUS,

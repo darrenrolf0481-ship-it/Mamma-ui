@@ -26,6 +26,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
 // ── Domain Models ─────────────────────────────────────────────────────
@@ -122,6 +123,10 @@ class ConditionActionEngine(
     private val parentScope: CoroutineScope
 ) {
     private val rules = mutableListOf<Rule>()
+    private val _lastTriggeredRule = MutableStateFlow<String?>(null)
+    val lastTriggeredRule: StateFlow<String?> = _lastTriggeredRule.asStateFlow()
+    private val _triggerCount = AtomicInteger(0)
+    val triggerCount: Int get() = _triggerCount.get()
 
     class Rule(
         val id: String,
@@ -131,10 +136,24 @@ class ConditionActionEngine(
         val condition: (SensoryPerception, HormonalProfile, Float) -> Boolean,
         val action: suspend () -> Unit
     ) {
-        @Volatile
-        private var lastExecuted = 0L
-        fun isReady() = System.currentTimeMillis() - lastExecuted >= cooldownMs
-        fun onExecuted() { lastExecuted = System.currentTimeMillis() }
+        private val lastExecuted = AtomicLong(0L)
+
+        fun isReady(nowMs: Long = System.currentTimeMillis()): Boolean {
+            val prev = lastExecuted.get()
+            return prev == 0L || (nowMs - prev) >= cooldownMs
+        }
+
+        fun tryAcquireCooldown(nowMs: Long = System.currentTimeMillis()): Boolean {
+            while (true) {
+                val prev = lastExecuted.get()
+                if (prev != 0L && (nowMs - prev) < cooldownMs) return false
+                if (lastExecuted.compareAndSet(prev, nowMs)) return true
+            }
+        }
+
+        fun onExecuted() {
+            lastExecuted.set(System.currentTimeMillis())
+        }
     }
 
     data class EvaluationReport(val triggered: List<String>, val errors: List<String>)
@@ -158,14 +177,17 @@ class ConditionActionEngine(
         val sorted = synchronized(rules) { rules.sortedByDescending { it.priority } }
         val errors = mutableListOf<String>()
         val triggered = mutableListOf<String>()
+        val nowMs = System.currentTimeMillis()
 
         for (rule in sorted) {
-            if (!rule.isReady()) continue
+            if (!rule.isReady(nowMs)) continue
             if (rule.condition(perception, hormones, phi)) {
+                if (!rule.tryAcquireCooldown(nowMs)) continue
                 try {
                     parentScope.launch(dispatcher) { rule.action() }
                     triggered += rule.id
-                    rule.onExecuted()
+                    _lastTriggeredRule.value = rule.id
+                    _triggerCount.incrementAndGet()
                     if (rule.oneShot) synchronized(rules) { rules.remove(rule) }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -224,6 +246,7 @@ class CentralNervousSystem(
     private val timeoutCount = AtomicInteger(0)
 
     private val logicEngine = ConditionActionEngine(defaultDispatcher, scope)
+    val lastTriggeredRule: StateFlow<String?> = logicEngine.lastTriggeredRule
 
     init {
         lifecycleOwner?.lifecycle?.addObserver(this)
@@ -303,6 +326,7 @@ class CentralNervousSystem(
             // Correctness-preserving work stays on the serial slot
             memory.store(raw, emotionalContext.valence)
             updateOperatingMode(emotionalContext)
+            consecutiveErrors.set(0)
             // Observability only: rules do not affect the returned response
             scope.launch(defaultDispatcher) {
                 val perception = createPerception(raw, emotionalContext.arousal)
@@ -431,8 +455,9 @@ class CentralNervousSystem(
 
     private suspend fun enrichWithPythonAnalysis(decision: CognitiveDecision, stimulus: RawStimulus): CognitiveDecision {
         return pythonBridge?.let { bridge ->
+            val innerTimeoutMs = minOf(config.processingTimeoutMs / 2L, 2_000L).coerceAtLeast(250L)
             try {
-                withTimeout(config.processingTimeoutMs) {
+                withTimeout(innerTimeoutMs) {
                     val result = bridge.execute(
                         "analyze_stimulus.py",
                         mapOf("type" to stimulus.type.name, "magnitude" to stimulus.magnitude)
@@ -480,6 +505,7 @@ class CentralNervousSystem(
         "reflex_responses" to reflexCount.get(),
         "cognitive_processed" to processedCount.get(),
         "timeouts" to timeoutCount.get(),
+        "rules_triggered" to logicEngine.triggerCount,
         "current_mode" to _operatingMode.value.ordinal
     )
 

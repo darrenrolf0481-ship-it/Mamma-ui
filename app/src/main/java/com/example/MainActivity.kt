@@ -507,6 +507,15 @@ fun MamaCompanionApp(
                                         onDeleteNotebookNote = viewModel::deleteNotebookNote,
                                         onSaveNotebookNoteToMemory = viewModel::saveNotebookNoteToMemory,
                                         onSendNotebookTextToChat = viewModel::sendNotebookTextToChat,
+                                        mcpConfigured = settings.mcpEnabled && settings.mcpServerUrl.isNotBlank(),
+                                        currentMcpUrl = settings.mcpServerUrl,
+                                        onSetNotebookSourceMode = viewModel::setNotebookSourceMode,
+                                        onConnectNotebookLm = viewModel::connectLocalNotebookLm,
+                                        onRefreshRemoteNotebooks = viewModel::refreshRemoteNotebookLmList,
+                                        onSelectRemoteNotebook = viewModel::selectRemoteNotebookLm,
+                                        onAskRemoteNotebook = viewModel::askRemoteNotebookLm,
+                                        onSaveRemoteAnswerToNote = viewModel::saveRemoteNotebookLmNote,
+                                        onSaveRemoteAnswerToMemory = viewModel::saveRemoteAnswerToMemory,
                                     )
                                     CompanionTab.JOURNAL -> JournalScreen(
                                         entries = journalEntries,

@@ -54,6 +54,10 @@ import com.example.sensors.PhoneSensorsManager
 import com.example.tools.GitHubReadClient
 import com.example.tools.McpDiscoveredTool
 import com.example.tools.McpHttpClient
+import com.example.tools.NotebookLmMcpClient
+import com.example.tools.RemoteNotebookLmAnswer
+import com.example.tools.RemoteNotebookLmDetails
+import com.example.tools.RemoteNotebookLmItem
 import com.example.tools.PerplexityClient
 import com.example.tools.SupermemoryClient
 import com.example.tools.ToolCallingOrchestrator
@@ -82,6 +86,7 @@ class CompanionRepository(
     private val perplexityClient: PerplexityClient = PerplexityClient(),
     private val githubReadClient: GitHubReadClient = GitHubReadClient(),
     private val mcpHttpClient: McpHttpClient = McpHttpClient(),
+    private val notebookLmClient: NotebookLmMcpClient = NotebookLmMcpClient(mcpHttpClient),
     private val supermemoryClient: SupermemoryClient = SupermemoryClient(),
     private val piperTtsClient: PiperTtsClient = PiperTtsClient(),
     private val documentStorageManager: DocumentStorageManager? = null,
@@ -268,6 +273,7 @@ class CompanionRepository(
     suspend fun generateReplyForDiscordBridge(
         incomingText: String,
         attachments: List<LlmAttachment> = emptyList(),
+        historyMessages: List<OpenAiChatMessage> = emptyList(),
     ): Result<String> {
         val trimmed = incomingText.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return Result.success("")
@@ -283,13 +289,25 @@ class CompanionRepository(
             return Result.failure(IllegalStateException("LLM Model ID and API Key must be configured."))
         }
 
+        // Feed full inbound Discord text into Mama's shared live biological simulation before generating reply
+        appContext?.let { ctx ->
+            runCatching {
+                com.example.bio.MammaBrainHost.getOrCreate(ctx).perceiveChatMessage(
+                    text = prompt,
+                    hasMedia = attachments.isNotEmpty(),
+                    source = "discord",
+                )
+            }
+        }
+
         val relevantContext = withContext(Dispatchers.Default) {
             buildLocalContextPrompt(prompt, currentSettings)
         }
-        val outgoingMessages = listOf(
-            OpenAiChatMessage(role = "system", content = relevantContext),
-            OpenAiChatMessage(role = "user", content = prompt, attachments = attachments),
-        )
+        val outgoingMessages = buildList {
+            add(OpenAiChatMessage(role = "system", content = relevantContext))
+            addAll(historyMessages)
+            add(OpenAiChatMessage(role = "user", content = prompt, attachments = attachments))
+        }
 
         val orchestrator = ToolCallingOrchestrator(
             gateway = llmClient,
@@ -774,6 +792,79 @@ class CompanionRepository(
         return storage.prepareForLlm(bytes = bytes, fileName = fileName, mimeType = mimeType)
     }
 
+    suspend fun prepareMediaFileForLlm(
+        file: java.io.File,
+        fileName: String,
+        mimeType: String,
+    ): Result<PreparedMediaPayload> {
+        val storage = documentStorageManager
+            ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
+        return storage.prepareFileForLlm(file = file, fileName = fileName, mimeType = mimeType)
+    }
+
+    suspend fun listRemoteNotebookLm(): Result<List<RemoteNotebookLmItem>> {
+        val current = settingsManager.current()
+        if (!current.mcpEnabled || current.mcpServerUrl.isBlank()) {
+            return Result.failure(IllegalStateException("Enable MCP and set your NotebookLM MCP URL first."))
+        }
+        return notebookLmClient.listNotebooks(
+            serverUrl = current.mcpServerUrl,
+            bearerToken = current.mcpBearerToken,
+        ).also { recordDiagnostic(DiagnosticAction.MCP_CALL, ok = it.isSuccess) }
+    }
+
+    suspend fun getRemoteNotebookLmDetails(
+        notebookId: String,
+        fallbackTitle: String = "",
+    ): Result<RemoteNotebookLmDetails> {
+        val current = settingsManager.current()
+        if (!current.mcpEnabled || current.mcpServerUrl.isBlank()) {
+            return Result.failure(IllegalStateException("Enable MCP and set your NotebookLM MCP URL first."))
+        }
+        return notebookLmClient.getNotebookDetails(
+            serverUrl = current.mcpServerUrl,
+            bearerToken = current.mcpBearerToken,
+            notebookId = notebookId,
+            fallbackTitle = fallbackTitle,
+        ).also { recordDiagnostic(DiagnosticAction.MCP_CALL, ok = it.isSuccess) }
+    }
+
+    suspend fun queryRemoteNotebookLm(
+        notebookId: String,
+        query: String,
+        conversationId: String? = null,
+    ): Result<RemoteNotebookLmAnswer> {
+        val current = settingsManager.current()
+        if (!current.mcpEnabled || current.mcpServerUrl.isBlank()) {
+            return Result.failure(IllegalStateException("Enable MCP and set your NotebookLM MCP URL first."))
+        }
+        return notebookLmClient.queryNotebook(
+            serverUrl = current.mcpServerUrl,
+            bearerToken = current.mcpBearerToken,
+            notebookId = notebookId,
+            query = query,
+            conversationId = conversationId,
+        ).also { recordDiagnostic(DiagnosticAction.MCP_CALL, ok = it.isSuccess) }
+    }
+
+    suspend fun createRemoteNotebookLmNote(
+        notebookId: String,
+        title: String,
+        content: String,
+    ): Result<String> {
+        val current = settingsManager.current()
+        if (!current.mcpEnabled || current.mcpServerUrl.isBlank()) {
+            return Result.failure(IllegalStateException("Enable MCP and set your NotebookLM MCP URL first."))
+        }
+        return notebookLmClient.createNote(
+            serverUrl = current.mcpServerUrl,
+            bearerToken = current.mcpBearerToken,
+            notebookId = notebookId,
+            title = title,
+            content = content,
+        ).also { recordDiagnostic(DiagnosticAction.MCP_CALL, ok = it.isSuccess) }
+    }
+
     suspend fun exportToSafFolder(treeUri: Uri): Result<SafTransferSummary> {
         val (memoriesSnapshot, journalsSnapshot, documentsSnapshot) = database.withTransaction {
             Triple(
@@ -783,9 +874,16 @@ class CompanionRepository(
             )
         }
         val docPayloads = documentsSnapshot.map { doc ->
+            // Large files (>5 MB) cannot fit inside a 10 MB Base64 JSON part; mirror them in full
+            // to Obsidian/Documents/ via streaming copy while keeping their metadata in the JSON.
+            val inlineBytes = if (doc.byteSize <= DocumentStorageManager.MAX_INLINE_BACKUP_DOCUMENT_BYTES) {
+                documentStorageManager?.readBytes(doc.storageFileName)
+            } else {
+                null
+            }
             BackupDocumentPayload(
                 entity = doc,
-                bytes = documentStorageManager?.readBytes(doc.storageFileName),
+                bytes = inlineBytes,
             )
         }
         val parts = withContext(Dispatchers.Default) {
@@ -802,16 +900,30 @@ class CompanionRepository(
                 documents = documentsSnapshot,
             )
         }
+        var missingDocumentFiles = 0
         val externalDocs = docPayloads.mapNotNull { payload ->
-            val rawBytes = payload.bytes ?: return@mapNotNull null
-            ExternalDocumentFile(
-                fileName = BackupSerializer.externalDocumentFileName(payload.entity),
-                mimeType = payload.entity.mimeType,
-                bytes = rawBytes,
-            )
+            val rawBytes = payload.bytes
+            if (rawBytes != null) {
+                ExternalDocumentFile(
+                    fileName = BackupSerializer.externalDocumentFileName(payload.entity),
+                    mimeType = payload.entity.mimeType,
+                    bytes = rawBytes,
+                )
+            } else {
+                val storedFile = documentStorageManager?.openStoredFile(payload.entity.storageFileName)
+                if (storedFile != null) {
+                    ExternalDocumentFile(
+                        fileName = BackupSerializer.externalDocumentFileName(payload.entity),
+                        mimeType = payload.entity.mimeType,
+                        sourceFile = storedFile,
+                    )
+                } else {
+                    missingDocumentFiles++
+                    null
+                }
+            }
         }
 
-        val missingDocumentFiles = docPayloads.count { it.bytes == null }
         return safBackupManager.writeBundleToFolder(treeUri, parts, obsidianFiles, externalDocs).fold(
             onSuccess = { report ->
                 recordDiagnostic(DiagnosticAction.SAF_EXPORT, ok = report.failedMirrors == 0 && missingDocumentFiles == 0)
@@ -1186,7 +1298,13 @@ class CompanionRepository(
             }
         }
 
-        override suspend fun documentRead(idOrName: String, offset: Int, maxChars: Int): String {
+        override suspend fun documentRead(
+            idOrName: String,
+            offset: Int,
+            maxChars: Int,
+            startPage: Int?,
+            endPage: Int?,
+        ): String {
             val needle = idOrName.trim().lowercase()
             val match = database.documentDao().getContextSummariesOnce().firstOrNull {
                 it.id.equals(needle, ignoreCase = true) ||
@@ -1197,7 +1315,7 @@ class CompanionRepository(
             val full = database.documentDao().findById(match.id)
             val sizeLabel = DocumentStorageManager.formatByteSize(match.byteSize)
             val fullText = if (full != null) {
-                documentStorageManager?.readFullTextContent(full) ?: full.extractedText
+                documentStorageManager?.readFullTextContent(full, startPage = startPage, endPage = endPage) ?: full.extractedText
             } else {
                 ""
             }
@@ -1622,6 +1740,9 @@ class CompanionRepository(
             emptyList()
         }
 
+        val liveBio = appContext?.let { ctx ->
+            runCatching { com.example.bio.MammaBrainHost.getOrCreate(ctx).formatLiveBioContext() }.getOrNull()
+        }.orEmpty()
         return formatSystemContextPrompt(
             currentSettings = currentSettings,
             localMemories = pinned + matched,
@@ -1631,6 +1752,7 @@ class CompanionRepository(
             supermemoryReady = supermemoryReady,
             officeConnected = com.example.agent.MamaOfficeSession.instance.isConnected,
             userPrompt = userPrompt,
+            liveBioContext = liveBio,
         )
     }
 
@@ -1745,6 +1867,7 @@ class CompanionRepository(
             supermemoryReady: Boolean,
             officeConnected: Boolean = false,
             userPrompt: String = "",
+            liveBioContext: String = "",
         ): String = buildString {
             val basePrompt = currentSettings.systemPrompt.trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT }
             appendLine(basePrompt)
@@ -1753,6 +1876,10 @@ class CompanionRepository(
             MamaCorePrompt.detectActiveHotkeyOverride(userPrompt)?.let { activeHotkey ->
                 appendLine()
                 appendLine(MamaCorePrompt.formatActiveOverrideBanner(activeHotkey))
+            }
+            if (liveBioContext.isNotBlank()) {
+                appendLine()
+                appendLine(liveBioContext)
             }
             if (officeConnected) {
                 appendLine()

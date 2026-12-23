@@ -34,6 +34,8 @@ interface ToolExecutionEnvironment {
         idOrName: String,
         offset: Int = 0,
         maxChars: Int = DocumentStorageManager.DEFAULT_DOCUMENT_READ_CHARS,
+        startPage: Int? = null,
+        endPage: Int? = null,
     ): String = "Document not found."
     suspend fun journalRead(date: String?, limit: Int): String
     suspend fun journalWrite(date: String, title: String, body: String): String
@@ -166,11 +168,13 @@ class ToolCallingOrchestrator(
             )
             definitions += functionTool(
                 name = TOOL_DOCUMENT_READ,
-                description = "Read text, notes, and metadata for a specific uploaded document by ID or filename. Supports optional offset and max_chars to read large documents in full.",
+                description = "Read text (including page-by-page PDF text), notes, and metadata for a specific uploaded document by ID or filename. Supports optional offset/max_chars or PDF start_page/end_page to read large documents in full.",
                 properties = mapOf(
                     "id_or_name" to prop("string", "Document ID (or prefix) or filename."),
                     "offset" to prop("integer", "Optional starting character offset for continuing a large document (default 0)."),
                     "max_chars" to prop("integer", "Optional maximum characters to return in this chunk (default ${DocumentStorageManager.DEFAULT_DOCUMENT_READ_CHARS}, max ${DocumentStorageManager.MAX_DOCUMENT_READ_CHARS})."),
+                    "start_page" to prop("integer", "Optional 1-based start page for PDF documents."),
+                    "end_page" to prop("integer", "Optional 1-based end page for PDF documents."),
                 ),
                 required = listOf("id_or_name"),
             )
@@ -691,10 +695,14 @@ class ToolCallingOrchestrator(
                             "max_chars",
                             defaultValue = DocumentStorageManager.DEFAULT_DOCUMENT_READ_CHARS,
                         ).coerceIn(1_000, DocumentStorageManager.MAX_DOCUMENT_READ_CHARS)
+                        val startPage = args.intArg("start_page", defaultValue = 0).takeIf { it > 0 }
+                        val endPage = args.intArg("end_page", defaultValue = 0).takeIf { it > 0 }
                         val result = env.documentRead(
                             idOrName = key,
                             offset = offset,
                             maxChars = maxChars,
+                            startPage = startPage,
+                            endPage = endPage,
                         )
                         env.recordDiagnostic(DiagnosticAction.DOCUMENT_READ, ok = true)
                         env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
@@ -897,26 +905,43 @@ class ToolCallingOrchestrator(
             }
 
             TOOL_NOTEBOOK_LIST -> {
-                if (settings.geminiNotebookToolsEnabled) {
+                val mcpReady = settings.mcpEnabled &&
+                    EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
+                val mcpRemote = resolveMcpRemoteToolName(name, mcpWireToRemoteName)
+                    ?: if (mcpReady) "notebook_list" else null
+
+                if (settings.geminiNotebookToolsEnabled && mcpReady && mcpRemote != null) {
+                    val query = args.stringArg("query").orEmpty()
+                    val limit = args.intArg("limit", defaultValue = 10).coerceIn(1, 20)
+                    val localResult = env.notebookList(query = query, limit = limit)
+                    val remoteResult = executeMcpToolCall(
+                        settings = settings,
+                        remoteMcpName = mcpRemote,
+                        args = mapOf("max_results" to 50),
+                    )
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
+                    buildString {
+                        appendLine("=== Live NotebookLM (MCP) Notebooks ===")
+                        appendLine(remoteResult)
+                        appendLine()
+                        appendLine("=== Local Gemini Notebooks ===")
+                        append(localResult)
+                    }.trim()
+                } else if (settings.geminiNotebookToolsEnabled) {
                     val query = args.stringArg("query").orEmpty()
                     val limit = args.intArg("limit", defaultValue = 10).coerceIn(1, 20)
                     val result = env.notebookList(query = query, limit = limit)
                     env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = true)
                     result
+                } else if (mcpReady && mcpRemote != null) {
+                    executeMcpToolCall(
+                        settings = settings,
+                        remoteMcpName = mcpRemote,
+                        args = args,
+                    )
                 } else {
-                    val mcpRemote = resolveMcpRemoteToolName(name, mcpWireToRemoteName)
-                    if (mcpRemote != null && settings.mcpEnabled &&
-                        EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
-                    ) {
-                        executeMcpToolCall(
-                            settings = settings,
-                            remoteMcpName = mcpRemote,
-                            args = args,
-                        )
-                    } else {
-                        env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                        disabledToolError(name)
-                    }
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    disabledToolError(name)
                 }
             }
 
@@ -950,6 +975,21 @@ class ToolCallingOrchestrator(
                     return "Error: notebook_ask requires 'id_or_title' and 'question'."
                 }
                 val res = env.notebookAsk(idOrTitle = idOrTitle, question = question, saveNote = saveNote)
+                val mcpReady = settings.mcpEnabled &&
+                    EndpointValidator.validateMcpEndpoint(settings.mcpServerUrl) is UrlValidationResult.Valid
+                if (res.isFailure && mcpReady &&
+                    res.exceptionOrNull()?.message.orEmpty().contains("No Gemini Notebook", ignoreCase = true)
+                ) {
+                    // Seamlessly fall back to live NotebookLM MCP when the requested notebook lives in NotebookLM
+                    return executeMcpToolCall(
+                        settings = settings,
+                        remoteMcpName = "notebook_query",
+                        args = mapOf(
+                            "notebook_id" to idOrTitle,
+                            "query" to question,
+                        ),
+                    )
+                }
                 env.recordDiagnostic(DiagnosticAction.GEMINI_NOTEBOOK_AI, ok = res.isSuccess)
                 env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
                 res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Gemini Notebook query failed."}" })
