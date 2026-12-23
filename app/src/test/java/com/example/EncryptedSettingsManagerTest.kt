@@ -240,4 +240,24 @@ class EncryptedSettingsManagerTest {
         manager.resetToDefaults()
         assertEquals(AppSettings(), manager.settings.value)
     }
+
+    @Test
+    fun migratesRetiredMuseEmberFreeSlugOnceWithoutOverwritingCustomModels() {
+        val legacyBackend = InMemoryEncryptedBackend()
+        legacyBackend.editAll {
+            putString("llm_model_id", "meta/muse-ember-1.1:free")
+            putString("llm_fallback_models", "meta/muse-ember-1.1:free\nmeta/muse-ember")
+        }
+        val migrated = EncryptedSettingsManager(legacyBackend).current()
+        assertEquals("meta/muse-ember-1.1", migrated.llmModelId)
+        assertEquals("meta/muse-ember-1.1\nmeta/muse-ember", migrated.llmFallbackModels)
+
+        // Custom user model must remain untouched
+        val customBackend = InMemoryEncryptedBackend()
+        customBackend.editAll {
+            putString("llm_model_id", "custom/audio-model")
+        }
+        val custom = EncryptedSettingsManager(customBackend).current()
+        assertEquals("custom/audio-model", custom.llmModelId)
+    }
 }

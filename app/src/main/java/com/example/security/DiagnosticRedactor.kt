@@ -41,7 +41,8 @@ enum class DiagnosticAction(val code: String) {
     DISCORD_CONNECT("discord_connect"),
     DISCORD_DISCONNECT("discord_disconnect"),
     DISCORD_REPLY("discord_reply"),
-    GROKBOT_OFFICE("grokbot_office");
+    GROKBOT_OFFICE("grokbot_office"),
+    AUDIO_TRANSCRIPTION_FALLBACK("audio_transcription_fallback");
 
     companion object {
         private val byCode = entries.associateBy { it.code }

@@ -89,6 +89,17 @@ interface GeminiNotebookGateway {
         sources: List<NotebookSourceInput>,
         mode: NotebookStudioMode,
     ): Result<NotebookStudioResult>
+
+    /**
+     * Fallback audio transcription used ONLY when native provider `input_audio` is rejected
+     * or the audio file exceeds the 12 MiB native inline limit (supports up to 18 MiB).
+     */
+    suspend fun transcribeAudio(
+        audioBytes: ByteArray,
+        mimeType: String,
+    ): Result<String> = Result.failure(
+        UnsupportedOperationException("Audio transcription fallback is unavailable.")
+    )
 }
 
 /**
@@ -181,6 +192,78 @@ class FirebaseGeminiNotebookGateway : GeminiNotebookGateway {
 
     private val fallbackStudioModel: GenerativeModel by lazy {
         createStudioModel(modelName = FALLBACK_MODEL, level = ThinkingLevel.MINIMAL)
+    }
+
+    private fun createTranscriptionModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            systemInstruction = content {
+                text(
+                    "You are an accurate speech-to-text transcriber. " +
+                        "Transcribe the spoken words in the provided audio faithfully with natural punctuation. " +
+                        "Preserve the speaker's language. Return ONLY the verbatim transcript without quotes, timestamps, or commentary. " +
+                        "If there is no discernible speech, briefly describe the audio content in one sentence."
+                )
+            },
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            },
+        )
+
+    private val fastTranscriberModel: GenerativeModel by lazy {
+        createTranscriptionModel(modelName = FALLBACK_MODEL, level = ThinkingLevel.MINIMAL)
+    }
+
+    private val backupTranscriberModel: GenerativeModel by lazy {
+        createTranscriptionModel(modelName = PRIMARY_MODEL, level = ThinkingLevel.LOW)
+    }
+
+    override suspend fun transcribeAudio(
+        audioBytes: ByteArray,
+        mimeType: String,
+    ): Result<String> {
+        if (audioBytes.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Audio payload is empty."))
+        }
+        if (audioBytes.size > MAX_TRANSCRIPTION_INLINE_BYTES) {
+            return Result.failure(
+                IllegalArgumentException("Audio exceeds the 18 MB transcription fallback limit.")
+            )
+        }
+        val normalizedMime = mimeType.trim()
+            .takeIf { it.startsWith("audio/", ignoreCase = true) }
+            ?: "audio/mpeg"
+        val audioContent = content("user") {
+            inlineData(audioBytes, normalizedMime)
+            text("Transcribe the spoken words in this audio recording.")
+        }
+        return try {
+            val transcript = runWithFallback(fastTranscriberModel, backupTranscriberModel) { model ->
+                val accumulated = StringBuilder()
+                model.generateContentStream(audioContent).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        accumulated.append(delta)
+                    }
+                }
+                accumulated.toString().trim()
+            }
+            if (transcript.isBlank()) {
+                Result.failure(IllegalStateException("Transcription fallback returned empty text."))
+            } else {
+                Result.success(transcript)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Audio transcription fallback timed out", e)
+            Result.failure(IllegalStateException("Audio transcription timed out."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Audio transcription fallback failed", e)
+            Result.failure(e)
+        }
     }
 
     override fun askNotebookStream(
@@ -350,6 +433,7 @@ class FirebaseGeminiNotebookGateway : GeminiNotebookGateway {
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val STUDIO_MAX_OUTPUT_TOKENS = 8192
         private const val MAX_TOTAL_SOURCE_CHARS = 180_000
+        const val MAX_TRANSCRIPTION_INLINE_BYTES = 18 * 1024 * 1024
 
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")

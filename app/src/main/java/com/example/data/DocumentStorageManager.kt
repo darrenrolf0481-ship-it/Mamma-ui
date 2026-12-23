@@ -245,6 +245,14 @@ class DocumentStorageManager(private val context: Context) {
                     .trim()
                     .take(MAX_FULL_TEXT_READ_CHARS)
             }
+            document.category == CATEGORY_AUDIO -> {
+                val base = document.extractedText.ifBlank {
+                    val meta = extractMediaMetadata(file)
+                    val extra = if (meta.isNotEmpty()) "$meta, " else ""
+                    "Audio ($effectiveMime, $extra${formatByteSize(file.length())})"
+                }
+                "$base\n(Binary audio stored in Vault; tap 'Attach to Chat' on this document to send native audio.)"
+            }
             else -> document.extractedText
         }
     }
@@ -273,7 +281,10 @@ class DocumentStorageManager(private val context: Context) {
             }
         }
 
-    suspend fun prepareFromSafUri(uri: Uri): Result<PreparedMediaPayload> = withContext(Dispatchers.IO) {
+    suspend fun prepareFromSafUri(
+        uri: Uri,
+        audioTranscriber: (suspend (ByteArray, String) -> Result<String>)? = null,
+    ): Result<PreparedMediaPayload> = withContext(Dispatchers.IO) {
         var tempFile: File? = null
         try {
             val docFile = DocumentFile.fromSingleUri(context, uri)
@@ -300,7 +311,12 @@ class DocumentStorageManager(private val context: Context) {
             if (byteSize <= 0L) {
                 return@withContext Result.failure(IOException("Selected file is empty."))
             }
-            prepareFileForLlm(file = tempFile, fileName = safeDisplayName, mimeType = detectedMime)
+            prepareFileForLlm(
+                file = tempFile,
+                fileName = safeDisplayName,
+                mimeType = detectedMime,
+                audioTranscriber = audioTranscriber,
+            )
         } catch (e: IOException) {
             Result.failure(e)
         } catch (e: CancellationException) {
@@ -312,7 +328,10 @@ class DocumentStorageManager(private val context: Context) {
         }
     }
 
-    suspend fun prepareDocumentForLlm(document: DocumentEntity): Result<PreparedMediaPayload> =
+    suspend fun prepareDocumentForLlm(
+        document: DocumentEntity,
+        audioTranscriber: (suspend (ByteArray, String) -> Result<String>)? = null,
+    ): Result<PreparedMediaPayload> =
         withContext(Dispatchers.IO) {
             val file = openStoredFile(document.storageFileName)
                 ?: return@withContext Result.failure(IOException("Document file is missing from local storage."))
@@ -321,6 +340,7 @@ class DocumentStorageManager(private val context: Context) {
                 fileName = document.fileName,
                 mimeType = document.mimeType,
                 notes = document.notes,
+                audioTranscriber = audioTranscriber,
             )
         }
 
@@ -329,6 +349,7 @@ class DocumentStorageManager(private val context: Context) {
         fileName: String,
         mimeType: String,
         notes: String = "",
+        audioTranscriber: (suspend (ByteArray, String) -> Result<String>)? = null,
     ): Result<PreparedMediaPayload> = withContext(Dispatchers.IO) {
         if (bytes.isEmpty()) {
             return@withContext Result.failure(IOException("Attachment is empty."))
@@ -336,7 +357,13 @@ class DocumentStorageManager(private val context: Context) {
         val safeName = sanitizeDisplayName(fileName)
         val tempFile = createTempMediaFile(safeName, bytes)
         try {
-            prepareFileForLlm(file = tempFile, fileName = safeName, mimeType = mimeType, notes = notes)
+            prepareFileForLlm(
+                file = tempFile,
+                fileName = safeName,
+                mimeType = mimeType,
+                notes = notes,
+                audioTranscriber = audioTranscriber,
+            )
         } finally {
             tempFile.delete()
         }
@@ -347,6 +374,7 @@ class DocumentStorageManager(private val context: Context) {
         fileName: String,
         mimeType: String,
         notes: String = "",
+        audioTranscriber: (suspend (ByteArray, String) -> Result<String>)? = null,
     ): Result<PreparedMediaPayload> = withContext(Dispatchers.IO) {
         val fileSize = file.length()
         if (!file.exists() || fileSize <= 0L) {
@@ -387,21 +415,9 @@ class DocumentStorageManager(private val context: Context) {
 
                 category == CATEGORY_AUDIO -> {
                     val meta = extractMediaMetadata(file)
-                    val format = inferAudioFormat(effectiveMime, safeName)
+                    val openRouterFormat = inferOpenRouterAudioFormat(effectiveMime, safeName)
                     val metaPart = if (meta.isNotEmpty()) "$meta, " else ""
-                    if (fileSize > MAX_INLINE_AUDIO_BYTES) {
-                        val limitLabel = formatByteSize(MAX_INLINE_AUDIO_BYTES.toLong())
-                        Result.success(
-                            PreparedMediaPayload(
-                                displayName = safeName,
-                                category = CATEGORY_AUDIO,
-                                mimeType = effectiveMime,
-                                byteSize = fileSize,
-                                summaryLabel = "Audio • ${meta.ifEmpty { sizeLabel }}",
-                                textContext = "[Attached Audio: $safeName ($effectiveMime, $metaPart$sizeLabel — exceeds $limitLabel inline audio limit)]$notesLine",
-                            )
-                        )
-                    } else {
+                    if (openRouterFormat != null && fileSize <= MAX_INLINE_AUDIO_BYTES) {
                         val b64 = Base64.getEncoder().encodeToString(file.readBytes())
                         Result.success(
                             PreparedMediaPayload(
@@ -417,11 +433,55 @@ class DocumentStorageManager(private val context: Context) {
                                         fileName = safeName,
                                         mimeType = effectiveMime,
                                         base64Data = b64,
-                                        audioFormat = format,
+                                        audioFormat = openRouterFormat,
                                     )
                                 ),
                             )
                         )
+                    } else {
+                        val reason = if (openRouterFormat == null) {
+                            "unsupported native format '$effectiveMime'"
+                        } else {
+                            "exceeds ${formatByteSize(MAX_INLINE_AUDIO_BYTES.toLong())} native inline audio limit"
+                        }
+                        val fallbackTranscript = if (
+                            audioTranscriber != null && fileSize <= MAX_TRANSCRIPTION_AUDIO_BYTES
+                        ) {
+                            runCatching {
+                                audioTranscriber(file.readBytes(), effectiveMime).getOrNull()?.trim()
+                            }.getOrNull()?.takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                        if (fallbackTranscript != null) {
+                            val clipped = fallbackTranscript.take(MAX_CHAT_TEXT_CHARS)
+                            Result.success(
+                                PreparedMediaPayload(
+                                    displayName = safeName,
+                                    category = CATEGORY_AUDIO,
+                                    mimeType = effectiveMime,
+                                    byteSize = fileSize,
+                                    summaryLabel = "Audio • Transcribed",
+                                    textContext = "[Attached Audio ($reason — transcribed via fallback): $safeName ($effectiveMime, $metaPart$sizeLabel)]$notesLine\n\n[Audio Transcript — $safeName]\n$clipped",
+                                )
+                            )
+                        } else {
+                            val guidance = if (openRouterFormat == null) {
+                                "convert to MP3/WAV/M4A for native audio"
+                            } else {
+                                "transcription fallback supports up to ${formatByteSize(MAX_TRANSCRIPTION_AUDIO_BYTES.toLong())}"
+                            }
+                            Result.success(
+                                PreparedMediaPayload(
+                                    displayName = safeName,
+                                    category = CATEGORY_AUDIO,
+                                    mimeType = effectiveMime,
+                                    byteSize = fileSize,
+                                    summaryLabel = "Audio • ${meta.ifEmpty { sizeLabel }}",
+                                    textContext = "[Attached Audio: $safeName ($effectiveMime, $metaPart$sizeLabel — $reason; $guidance)]$notesLine",
+                                )
+                            )
+                        }
                     }
                 }
 
@@ -862,6 +922,7 @@ class DocumentStorageManager(private val context: Context) {
         const val MAX_MEDIA_INPUT_BYTES = 100 * 1024 * 1024 // 100 MiB for direct chat/Discord processing
         const val MAX_INLINE_BACKUP_DOCUMENT_BYTES = 5 * 1024 * 1024 // 5 MiB max per file Base64-embedded in 10 MiB JSON part
         const val MAX_INLINE_AUDIO_BYTES = 12 * 1024 * 1024 // 12 MiB max inline base64 audio
+        const val MAX_TRANSCRIPTION_AUDIO_BYTES = 18 * 1024 * 1024 // 18 MiB max audio for transcription fallback
         const val MAX_INLINE_FILE_BYTES = 8 * 1024 * 1024 // 8 MiB max raw inline file fallback
         const val MAX_TEXT_IN_MEMORY_BYTES = 20 * 1024 * 1024 // 20 MiB bounded read for plain text / DOCX
         const val MAX_EXTRACTED_TEXT_CHARS = 128_000
@@ -1031,6 +1092,9 @@ class DocumentStorageManager(private val context: Context) {
                 "flac" -> "audio/flac"
                 "aac" -> "audio/aac"
                 "weba" -> "audio/webm"
+                "amr" -> "audio/amr"
+                "3ga" -> "audio/3gpp"
+                "wma" -> "audio/x-ms-wma"
                 "mp4", "m4v" -> "video/mp4"
                 "webm" -> "video/webm"
                 "mov" -> "video/quicktime"
@@ -1039,22 +1103,32 @@ class DocumentStorageManager(private val context: Context) {
             }
         }
 
-        fun inferAudioFormat(mimeType: String, fileName: String): String {
+        /**
+         * Returns the OpenRouter `input_audio.format` token when the audio container is natively
+         * supported, or `null` for legacy formats (`amr`, `3ga`, `wma`) that must NOT be mislabeled as `mp3`.
+         */
+        fun inferOpenRouterAudioFormat(mimeType: String, fileName: String): String? {
             val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+            if (ext in setOf("amr", "3ga", "wma")) return null
             if (ext in setOf("mp3", "wav", "ogg", "m4a", "flac", "aac", "webm", "opus")) {
                 return if (ext == "opus") "ogg" else ext
             }
             val mime = mimeType.trim().lowercase(Locale.US)
             return when {
+                "amr" in mime || "3gpp" in mime || "x-ms-wma" in mime || "wma" in mime -> null
                 "wav" in mime -> "wav"
                 "ogg" in mime || "opus" in mime -> "ogg"
                 "mp4" in mime || "m4a" in mime -> "m4a"
                 "flac" in mime -> "flac"
                 "aac" in mime -> "aac"
                 "webm" in mime -> "webm"
-                else -> "mp3"
+                "mpeg" in mime || "mp3" in mime -> "mp3"
+                else -> null
             }
         }
+
+        fun inferAudioFormat(mimeType: String, fileName: String): String =
+            inferOpenRouterAudioFormat(mimeType, fileName) ?: "mp3"
 
         fun extractDocxText(
             bytes: ByteArray,

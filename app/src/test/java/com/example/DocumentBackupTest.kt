@@ -163,6 +163,15 @@ class DocumentBackupTest {
         assertEquals("m4a", DocumentStorageManager.inferAudioFormat("audio/mp4", "memo.m4a"))
         assertEquals("wav", DocumentStorageManager.inferAudioFormat("audio/wav", "sample"))
         assertEquals("mp3", DocumentStorageManager.inferAudioFormat("audio/mpeg", "song.mp3"))
+        assertEquals("mp3", DocumentStorageManager.inferOpenRouterAudioFormat("audio/mpeg", "song.mp3"))
+        assertEquals("wav", DocumentStorageManager.inferOpenRouterAudioFormat("audio/wav", "clip.wav"))
+        assertEquals("m4a", DocumentStorageManager.inferOpenRouterAudioFormat("audio/mp4", "memo.m4a"))
+        assertEquals(null, DocumentStorageManager.inferOpenRouterAudioFormat("audio/amr", "voice.amr"))
+        assertEquals(null, DocumentStorageManager.inferOpenRouterAudioFormat("audio/3gpp", "voice.3ga"))
+        assertEquals(null, DocumentStorageManager.inferOpenRouterAudioFormat("audio/x-ms-wma", "voice.wma"))
+        assertEquals("audio/amr", DocumentStorageManager.inferMimeFromFileName("voice.amr"))
+        assertEquals("audio/3gpp", DocumentStorageManager.inferMimeFromFileName("voice.3ga"))
+        assertEquals("audio/x-ms-wma", DocumentStorageManager.inferMimeFromFileName("voice.wma"))
         assertEquals(
             DocumentStorageManager.CATEGORY_TEXT,
             DocumentStorageManager.classifyCategory("application/octet-stream", "brief.docx"),

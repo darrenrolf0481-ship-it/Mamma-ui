@@ -2,6 +2,8 @@ package com.example.tools
 
 import com.example.data.DocumentStorageManager
 import com.example.data.network.ChatCompletionGateway
+import com.example.data.network.LlmAttachmentType
+import com.example.data.network.LlmHttpException
 import com.example.data.network.ModelFallbackRouter
 import com.example.data.network.OpenAiChatMessage
 import com.example.data.network.OpenAiFunctionDefinition
@@ -18,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.LocalDate
+import java.util.Base64
 
 /**
  * Execution environment for all local, sensor, and switch-gated external tools.
@@ -90,6 +93,10 @@ interface ToolExecutionEnvironment {
     fun canProposeScheduledTasks(): Boolean = false
     suspend fun proposeScheduledTask(args: Map<String, Any?>): Result<String> =
         Result.failure(IllegalStateException("Scheduled task proposals are not wired."))
+
+    // Transcription fallback invoked ONLY if native `input_audio` is rejected by the configured provider/model
+    suspend fun transcribeAudio(audioBytes: ByteArray, mimeType: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Audio transcription fallback is unavailable."))
 }
 
 /**
@@ -461,72 +468,123 @@ class ToolCallingOrchestrator(
             discoveredMcpTools = discoveredMcpTools,
         )
 
-        val messagesWithTools = appendActiveToolsSummary(
-            messages = initialMessages,
+        var activeInitialMessages = initialMessages
+        var activeMessagesWithTools = appendActiveToolsSummary(
+            messages = activeInitialMessages,
             availableTools = availableTools,
         )
+        var audioTranscriptionFallbackUsed = false
         val toolHistory = mutableListOf<OpenAiChatMessage>()
         val candidates = ModelFallbackRouter.buildCandidateChain(
             primaryModel = settings.llmModelId,
             fallbackModelsRaw = settings.llmFallbackModels,
         )
 
+        suspend fun executeRoundTurn(
+            messagesForRound: List<OpenAiChatMessage>,
+            toolsForRound: List<OpenAiToolDefinition>,
+            imageForRound: ByteArray?,
+            round: Int,
+            isFinalForcedRound: Boolean,
+        ) = ModelFallbackRouter.executeWithFallback(candidates) { candidateModel ->
+            val rawTurn = gateway.sendChatCompletionTurn(
+                endpointUrl = settings.llmEndpointUrl,
+                modelId = candidateModel,
+                apiKey = settings.llmApiKey,
+                messages = messagesForRound,
+                tools = toolsForRound,
+                attachedImageJpeg = imageForRound,
+            )
+            rawTurn.fold(
+                onSuccess = { candidateTurn ->
+                    val resolvedTurn = if (candidateTurn.toolCalls.isEmpty() &&
+                        !isFinalForcedRound &&
+                        toolsForRound.isNotEmpty()
+                    ) {
+                        val allowedNames = buildInlineAllowedToolNames(
+                            toolsForRound = toolsForRound,
+                            mcpWireToRemoteName = mcpWireToRemoteName,
+                            mcpEnabled = settings.mcpEnabled,
+                        )
+                        val parsedInline = extractInlineTextToolCalls(
+                            rawContent = candidateTurn.content,
+                            allowedToolNames = allowedNames,
+                            roundIndex = round,
+                        )
+                        if (parsedInline.isNotEmpty()) {
+                            candidateTurn.copy(
+                                content = sanitizeAssistantReply(candidateTurn.content),
+                                toolCalls = parsedInline,
+                            )
+                        } else {
+                            candidateTurn
+                        }
+                    } else {
+                        candidateTurn
+                    }
+                    if (resolvedTurn.toolCalls.isEmpty() || isFinalForcedRound) {
+                        val cleanText = sanitizeAssistantReply(resolvedTurn.content)
+                        if (cleanText.isNullOrEmpty()) {
+                            Result.failure(IOException("Endpoint returned an empty final reply."))
+                        } else {
+                            Result.success(resolvedTurn.copy(content = cleanText))
+                        }
+                    } else {
+                        Result.success(resolvedTurn)
+                    }
+                },
+                onFailure = { Result.failure(it) },
+            )
+        }
+
         for (round in 0..MAX_TOOL_ROUNDS) {
             val isFinalForcedRound = round == MAX_TOOL_ROUNDS
             val toolsForRound = if (isFinalForcedRound) emptyList() else availableTools
             // Keep all results, but remove the active-tools notice when tools are exhausted.
-            val messages = (if (isFinalForcedRound) initialMessages else messagesWithTools) + toolHistory
+            // Strip heavy Base64 AUDIO payloads on tool follow-up rounds (round > 0) so audio
+            // is sent natively on round 0 without being re-uploaded on every tool turn.
+            val baseMessages = if (isFinalForcedRound) activeInitialMessages else activeMessagesWithTools
+            val roundBase = if (round > 0) stripAudioAttachments(baseMessages) else baseMessages
+            val messages = roundBase + toolHistory
             val imageForRound = if (round == 0) attachedImageJpeg else null
 
-            val turnResult = ModelFallbackRouter.executeWithFallback(candidates) { candidateModel ->
-                val rawTurn = gateway.sendChatCompletionTurn(
-                    endpointUrl = settings.llmEndpointUrl,
-                    modelId = candidateModel,
-                    apiKey = settings.llmApiKey,
-                    messages = messages,
-                    tools = toolsForRound,
-                    attachedImageJpeg = imageForRound,
+            var turnResult = executeRoundTurn(
+                messagesForRound = messages,
+                toolsForRound = toolsForRound,
+                imageForRound = imageForRound,
+                round = round,
+                isFinalForcedRound = isFinalForcedRound,
+            )
+
+            // Native-first audio policy: ONLY if round 0 native `input_audio` fails with a
+            // non-auth error across all candidate models, transcribe audio as a fallback and retry.
+            if (turnResult.isFailure &&
+                round == 0 &&
+                !audioTranscriptionFallbackUsed &&
+                hasAudioAttachments(activeInitialMessages) &&
+                shouldAttemptAudioTranscriptionFallback(turnResult.exceptionOrNull())
+            ) {
+                audioTranscriptionFallbackUsed = true
+                val transcribedInitial = transcribeAudioIntoMessages(activeInitialMessages)
+                env.recordDiagnostic(
+                    action = DiagnosticAction.AUDIO_TRANSCRIPTION_FALLBACK,
+                    ok = transcribedInitial != null,
                 )
-                rawTurn.fold(
-                    onSuccess = { candidateTurn ->
-                        val resolvedTurn = if (candidateTurn.toolCalls.isEmpty() &&
-                            !isFinalForcedRound &&
-                            toolsForRound.isNotEmpty()
-                        ) {
-                            val allowedNames = buildInlineAllowedToolNames(
-                                toolsForRound = toolsForRound,
-                                mcpWireToRemoteName = mcpWireToRemoteName,
-                                mcpEnabled = settings.mcpEnabled,
-                            )
-                            val parsedInline = extractInlineTextToolCalls(
-                                rawContent = candidateTurn.content,
-                                allowedToolNames = allowedNames,
-                                roundIndex = round,
-                            )
-                            if (parsedInline.isNotEmpty()) {
-                                candidateTurn.copy(
-                                    content = sanitizeAssistantReply(candidateTurn.content),
-                                    toolCalls = parsedInline,
-                                )
-                            } else {
-                                candidateTurn
-                            }
-                        } else {
-                            candidateTurn
-                        }
-                        if (resolvedTurn.toolCalls.isEmpty() || isFinalForcedRound) {
-                            val cleanText = sanitizeAssistantReply(resolvedTurn.content)
-                            if (cleanText.isNullOrEmpty()) {
-                                Result.failure(IOException("Endpoint returned an empty final reply."))
-                            } else {
-                                Result.success(resolvedTurn.copy(content = cleanText))
-                            }
-                        } else {
-                            Result.success(resolvedTurn)
-                        }
-                    },
-                    onFailure = { Result.failure(it) },
-                )
+                if (transcribedInitial != null) {
+                    activeInitialMessages = transcribedInitial
+                    activeMessagesWithTools = appendActiveToolsSummary(
+                        messages = activeInitialMessages,
+                        availableTools = availableTools,
+                    )
+                    val retryBase = if (isFinalForcedRound) activeInitialMessages else activeMessagesWithTools
+                    turnResult = executeRoundTurn(
+                        messagesForRound = retryBase + toolHistory,
+                        toolsForRound = toolsForRound,
+                        imageForRound = imageForRound,
+                        round = round,
+                        isFinalForcedRound = isFinalForcedRound,
+                    )
+                }
             }
 
             if (turnResult.isFailure) {
@@ -535,7 +593,7 @@ class ToolCallingOrchestrator(
                         gateway = gateway,
                         settings = settings,
                         candidates = candidates,
-                        initialMessages = initialMessages,
+                        initialMessages = stripAudioAttachments(activeInitialMessages),
                         toolHistory = toolHistory,
                     )
                     if (recovered != null) return Result.success(recovered)
@@ -555,7 +613,7 @@ class ToolCallingOrchestrator(
                         gateway = gateway,
                         settings = settings,
                         candidates = candidates,
-                        initialMessages = initialMessages,
+                        initialMessages = stripAudioAttachments(activeInitialMessages),
                         toolHistory = toolHistory,
                     )
                     if (recovered != null) return Result.success(recovered)
@@ -1186,6 +1244,49 @@ class ToolCallingOrchestrator(
         return recoveryResult.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    private suspend fun transcribeAudioIntoMessages(
+        messages: List<OpenAiChatMessage>,
+    ): List<OpenAiChatMessage>? {
+        var anyTranscribed = false
+        val updated = messages.map { msg ->
+            val audioParts = msg.attachments.filter { it.type == LlmAttachmentType.AUDIO }
+            if (audioParts.isEmpty()) {
+                msg
+            } else {
+                val transcriptBlocks = mutableListOf<String>()
+                for (att in audioParts) {
+                    val decoded = runCatching { Base64.getDecoder().decode(att.base64Data) }.getOrNull()
+                        ?: continue
+                    if (decoded.isEmpty() || decoded.size > DocumentStorageManager.MAX_TRANSCRIPTION_AUDIO_BYTES) {
+                        continue
+                    }
+                    val transcript = env.transcribeAudio(decoded, att.mimeType)
+                        .getOrNull()
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                    if (transcript != null) {
+                        anyTranscribed = true
+                        transcriptBlocks += "[Audio Transcript (fallback) — ${att.fileName}]\n${transcript.take(DocumentStorageManager.MAX_CHAT_TEXT_CHARS)}"
+                    }
+                }
+                if (transcriptBlocks.isEmpty()) {
+                    msg
+                } else {
+                    val remainingAttachments = msg.attachments.filterNot { it.type == LlmAttachmentType.AUDIO }
+                    val mergedText = buildString {
+                        if (!msg.content.isNullOrBlank()) {
+                            append(msg.content.trim())
+                            append("\n\n")
+                        }
+                        append(transcriptBlocks.joinToString("\n\n"))
+                    }
+                    msg.copy(content = mergedText, attachments = remainingAttachments)
+                }
+            }
+        }
+        return if (anyTranscribed) updated else null
+    }
+
     private fun appendActiveToolsSummary(
         messages: List<OpenAiChatMessage>,
         availableTools: List<OpenAiToolDefinition>,
@@ -1590,6 +1691,26 @@ class ToolCallingOrchestrator(
                     add("notebooklm__$remote")
                 }
             }
+        }
+
+        internal fun hasAudioAttachments(messages: List<OpenAiChatMessage>): Boolean =
+            messages.any { msg -> msg.attachments.any { it.type == LlmAttachmentType.AUDIO } }
+
+        internal fun stripAudioAttachments(messages: List<OpenAiChatMessage>): List<OpenAiChatMessage> =
+            messages.map { msg ->
+                if (msg.attachments.any { it.type == LlmAttachmentType.AUDIO }) {
+                    msg.copy(attachments = msg.attachments.filterNot { it.type == LlmAttachmentType.AUDIO })
+                } else {
+                    msg
+                }
+            }
+
+        internal fun shouldAttemptAudioTranscriptionFallback(error: Throwable?): Boolean {
+            if (error == null || error is IllegalArgumentException) return false
+            if (error is LlmHttpException && (error.statusCode == 401 || error.statusCode == 403)) {
+                return false
+            }
+            return true
         }
 
         const val TOOL_MEMORY_SEARCH = "memory_search"

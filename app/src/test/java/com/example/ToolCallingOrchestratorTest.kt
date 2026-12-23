@@ -4,6 +4,7 @@ import com.example.data.network.ChatCompletionGateway
 import com.example.data.network.LlmClient
 import com.example.data.network.LlmAttachment
 import com.example.data.network.LlmAttachmentType
+import com.example.data.network.LlmHttpException
 import com.example.data.network.LlmTurnResponse
 import com.example.data.network.OpenAiChatMessage
 import com.example.data.network.OpenAiToolCall
@@ -39,7 +40,14 @@ class ToolCallingOrchestratorTest {
         var mcpCallCount = 0
         var supermemorySearchCalls = 0
         var supermemoryAddCalls = 0
+        var transcribeAudioCalls = 0
+        var transcribeAudioResult: Result<String> = Result.failure(UnsupportedOperationException("disabled"))
         var discoveredMcpTools: List<McpDiscoveredTool> = emptyList()
+
+        override suspend fun transcribeAudio(audioBytes: ByteArray, mimeType: String): Result<String> {
+            transcribeAudioCalls++
+            return transcribeAudioResult
+        }
 
         override suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean) {
             diagnostics += action to ok
@@ -960,5 +968,161 @@ class ToolCallingOrchestratorTest {
         )
         assertEquals(1, parsed.size)
         assertEquals("notebooklm__notebook_query", parsed.first().function.name)
+    }
+
+    @Test
+    fun audioIsNativeFirstAndStrippedOnFollowUpToolRounds() = runTest {
+        val env = RecordingEnv().apply {
+            transcribeAudioResult = Result.success("should never be called")
+        }
+        val settings = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "meta/muse-ember-1.1",
+            llmApiKey = "sk-test",
+            includeMemoryContext = true,
+        )
+        val roundAttachments = mutableListOf<List<LlmAttachmentType>>()
+        var callCount = 0
+        val gateway = object : ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                roundAttachments += messages.first { it.role == "user" }.attachments.map { it.type }
+                return if (callCount++ == 0) {
+                    Result.success(
+                        LlmTurnResponse(
+                            content = null,
+                            toolCalls = listOf(
+                                OpenAiToolCall(
+                                    id = "t1",
+                                    function = OpenAiToolCallFunction(
+                                        name = ToolCallingOrchestrator.TOOL_MEMORY_SEARCH,
+                                        arguments = """{"query":"wetsuit"}""",
+                                    ),
+                                )
+                            ),
+                        )
+                    )
+                } else {
+                    Result.success(LlmTurnResponse(content = "Native audio understood after memory check."))
+                }
+            }
+        }
+        val audio = LlmAttachment(
+            type = LlmAttachmentType.AUDIO,
+            fileName = "clip.mp3",
+            mimeType = "audio/mpeg",
+            base64Data = "SUQzAw==",
+            audioFormat = "mp3",
+        )
+        val image = LlmAttachment(
+            type = LlmAttachmentType.IMAGE,
+            fileName = "cover.jpg",
+            mimeType = "image/jpeg",
+            base64Data = "/9j/4AAQ",
+        )
+        val result = ToolCallingOrchestrator(gateway, env).runConversation(
+            settings = settings,
+            initialMessages = listOf(
+                OpenAiChatMessage(role = "user", content = "Listen and check memory", attachments = listOf(audio, image))
+            ),
+        )
+        assertTrue(result.isSuccess)
+        assertEquals(0, env.transcribeAudioCalls)
+        assertFalse(env.diagnostics.any { it.first == DiagnosticAction.AUDIO_TRANSCRIPTION_FALLBACK })
+        assertEquals(2, roundAttachments.size)
+        assertEquals(listOf(LlmAttachmentType.AUDIO, LlmAttachmentType.IMAGE), roundAttachments[0])
+        assertEquals(listOf(LlmAttachmentType.IMAGE), roundAttachments[1])
+    }
+
+    @Test
+    fun audioFallsBackToTranscriptionOnlyWhenNativeRejectedAndNotOnAuthError() = runTest {
+        val env = RecordingEnv().apply {
+            transcribeAudioResult = Result.success("Testing one two three from Wetsuit Protocol.")
+        }
+        val settings = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "text-only/model",
+            llmFallbackModels = "",
+            llmApiKey = "sk-test",
+            includeMemoryContext = false,
+            includeJournalContext = false,
+        )
+        val seenMessages = mutableListOf<OpenAiChatMessage>()
+        val gateway = object : ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                val userMsg = messages.last { it.role == "user" }
+                seenMessages += userMsg
+                return if (userMsg.attachments.any { it.type == LlmAttachmentType.AUDIO }) {
+                    Result.failure(LlmHttpException(400, "Audio input not supported", forceRetryable = true))
+                } else {
+                    Result.success(LlmTurnResponse(content = "Read fallback transcript cleanly."))
+                }
+            }
+        }
+        val audio = LlmAttachment(
+            type = LlmAttachmentType.AUDIO,
+            fileName = "clip.mp3",
+            mimeType = "audio/mpeg",
+            base64Data = "SUQzAw==",
+            audioFormat = "mp3",
+        )
+        val image = LlmAttachment(
+            type = LlmAttachmentType.IMAGE,
+            fileName = "frame.jpg",
+            mimeType = "image/jpeg",
+            base64Data = "/9j/4AAQ",
+        )
+        val res = ToolCallingOrchestrator(gateway, env).runConversation(
+            settings = settings,
+            initialMessages = listOf(
+                OpenAiChatMessage(role = "user", content = "Summarize this", attachments = listOf(audio, image))
+            ),
+        )
+        assertTrue(res.isSuccess)
+        assertEquals(1, env.transcribeAudioCalls)
+        assertTrue(env.diagnostics.contains(DiagnosticAction.AUDIO_TRANSCRIPTION_FALLBACK to true))
+        assertEquals(2, seenMessages.size)
+        // Attempt 1 had native audio + image; attempt 2 replaced audio with transcript while keeping image
+        assertTrue(seenMessages[0].attachments.any { it.type == LlmAttachmentType.AUDIO })
+        assertFalse(seenMessages[1].attachments.any { it.type == LlmAttachmentType.AUDIO })
+        assertEquals(listOf(LlmAttachmentType.IMAGE), seenMessages[1].attachments.map { it.type })
+        assertTrue(seenMessages[1].content.orEmpty().contains("Testing one two three from Wetsuit Protocol."))
+
+        // 401 auth errors must NEVER trigger transcription fallback
+        val authEnv = RecordingEnv().apply {
+            transcribeAudioResult = Result.success("should not transcribe on 401")
+        }
+        val authGateway = object : ChatCompletionGateway {
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> = Result.failure(LlmHttpException(401, "Unauthorized"))
+        }
+        val authRes = ToolCallingOrchestrator(authGateway, authEnv).runConversation(
+            settings = settings,
+            initialMessages = listOf(
+                OpenAiChatMessage(role = "user", content = "Listen", attachments = listOf(audio))
+            ),
+        )
+        assertTrue(authRes.isFailure)
+        assertEquals(0, authEnv.transcribeAudioCalls)
+        assertFalse(authEnv.diagnostics.any { it.first == DiagnosticAction.AUDIO_TRANSCRIPTION_FALLBACK })
     }
 }

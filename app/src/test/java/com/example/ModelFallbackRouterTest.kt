@@ -80,7 +80,7 @@ class ModelFallbackRouterTest {
             fallbackModelsRaw = ModelFallbackRouter.DEFAULT_FALLBACK_MODELS_TEXT,
         )
 
-        assertEquals("meta/muse-ember-1.1:free", chain.first())
+        assertEquals("meta/muse-ember-1.1", chain.first())
         assertEquals(5, chain.size)
         assertFalse(chain.any { it.contains("gemma", ignoreCase = true) })
     }

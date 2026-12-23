@@ -242,6 +242,7 @@ class EncryptedSettingsManager(
 ) {
     init {
         migrateDefaultMamaPortraitOnce()
+        migrateRetiredMuseEmberFreeSlugOnce()
     }
 
     private val _settings = MutableStateFlow(readSettings())
@@ -255,6 +256,24 @@ class EncryptedSettingsManager(
                 putString(KEY_AVATAR_FORM, AvatarForm.MAMA_PORTRAIT.wireName)
             }
             putBoolean(KEY_MAMA_PORTRAIT_MIGRATED, true)
+        }
+    }
+
+    private fun migrateRetiredMuseEmberFreeSlugOnce() {
+        if (backend.getBoolean(KEY_MUSE_EMBER_1_1_SLUG_MIGRATED, false)) return
+        val existingModel = backend.getString(KEY_LLM_MODEL, "").trim()
+        val existingFallbacks = backend.getString(KEY_LLM_FALLBACK_MODELS, "")
+        val retiredSlug = "meta/muse-ember-1.1:free"
+        val liveSlug = ModelFallbackRouter.DEFAULT_PRIMARY_MODEL
+        backend.editAll {
+            if (existingModel.equals(retiredSlug, ignoreCase = true)) {
+                putString(KEY_LLM_MODEL, liveSlug)
+            }
+            if (existingFallbacks.contains(retiredSlug, ignoreCase = true)) {
+                val updatedFallbacks = existingFallbacks.replace(retiredSlug, liveSlug, ignoreCase = true)
+                putString(KEY_LLM_FALLBACK_MODELS, updatedFallbacks)
+            }
+            putBoolean(KEY_MUSE_EMBER_1_1_SLUG_MIGRATED, true)
         }
     }
 
@@ -531,6 +550,7 @@ class EncryptedSettingsManager(
         private const val KEY_FAVORITES = "avatar_favorites"
         private const val KEY_AVATAR_AI_CONTROL = "avatar_ai_control"
         private const val KEY_MAMA_PORTRAIT_MIGRATED = "avatar_mama_portrait_migrated_v1"
+        private const val KEY_MUSE_EMBER_1_1_SLUG_MIGRATED = "llm_muse_ember_1_1_slug_migrated_v1"
 
         @Volatile private var instance: EncryptedSettingsManager? = null
 

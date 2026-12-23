@@ -770,16 +770,31 @@ class CompanionRepository(
         return storage.decodeImageForChat(document)
     }
 
+    private suspend fun transcribeAudioFallbackWithDiagnostic(
+        audioBytes: ByteArray,
+        mimeType: String,
+    ): Result<String> {
+        val result = geminiNotebookGateway.transcribeAudio(audioBytes = audioBytes, mimeType = mimeType)
+        recordDiagnostic(DiagnosticAction.AUDIO_TRANSCRIPTION_FALLBACK, ok = result.isSuccess)
+        return result
+    }
+
     suspend fun prepareMediaFromSafUri(uri: Uri): Result<PreparedMediaPayload> {
         val storage = documentStorageManager
             ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
-        return storage.prepareFromSafUri(uri)
+        return storage.prepareFromSafUri(
+            uri = uri,
+            audioTranscriber = ::transcribeAudioFallbackWithDiagnostic,
+        )
     }
 
     suspend fun prepareDocumentForChat(document: DocumentEntity): Result<PreparedMediaPayload> {
         val storage = documentStorageManager
             ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
-        return storage.prepareDocumentForLlm(document)
+        return storage.prepareDocumentForLlm(
+            document = document,
+            audioTranscriber = ::transcribeAudioFallbackWithDiagnostic,
+        )
     }
 
     suspend fun prepareMediaBytesForLlm(
@@ -789,7 +804,12 @@ class CompanionRepository(
     ): Result<PreparedMediaPayload> {
         val storage = documentStorageManager
             ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
-        return storage.prepareForLlm(bytes = bytes, fileName = fileName, mimeType = mimeType)
+        return storage.prepareForLlm(
+            bytes = bytes,
+            fileName = fileName,
+            mimeType = mimeType,
+            audioTranscriber = ::transcribeAudioFallbackWithDiagnostic,
+        )
     }
 
     suspend fun prepareMediaFileForLlm(
@@ -799,7 +819,12 @@ class CompanionRepository(
     ): Result<PreparedMediaPayload> {
         val storage = documentStorageManager
             ?: return Result.failure(IllegalStateException("Document storage is unavailable."))
-        return storage.prepareFileForLlm(file = file, fileName = fileName, mimeType = mimeType)
+        return storage.prepareFileForLlm(
+            file = file,
+            fileName = fileName,
+            mimeType = mimeType,
+            audioTranscriber = ::transcribeAudioFallbackWithDiagnostic,
+        )
     }
 
     suspend fun listRemoteNotebookLm(): Result<List<RemoteNotebookLmItem>> {
@@ -1449,6 +1474,9 @@ class CompanionRepository(
             com.example.agent.MamaOfficeSession.instance.executeToolAction(action, args)
 
         override fun canProposeScheduledTasks(): Boolean = appContext != null
+
+        override suspend fun transcribeAudio(audioBytes: ByteArray, mimeType: String): Result<String> =
+            geminiNotebookGateway.transcribeAudio(audioBytes = audioBytes, mimeType = mimeType)
 
         override suspend fun proposeScheduledTask(args: Map<String, Any?>): Result<String> {
             val ctx = appContext ?: return Result.failure(IllegalStateException("Scheduled task storage unavailable."))

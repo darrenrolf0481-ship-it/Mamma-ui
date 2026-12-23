@@ -20,7 +20,7 @@ class LlmHttpException(
  */
 object ModelFallbackRouter {
 
-    const val DEFAULT_PRIMARY_MODEL: String = "meta/muse-ember-1.1:free"
+    const val DEFAULT_PRIMARY_MODEL: String = "meta/muse-ember-1.1"
 
     val DEFAULT_FALLBACK_LIST: List<String> = listOf(
         "meta/muse-ember",
