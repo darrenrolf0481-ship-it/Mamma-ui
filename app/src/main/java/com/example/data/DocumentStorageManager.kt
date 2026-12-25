@@ -63,7 +63,17 @@ private data class PdfRenderOutcome(
  *   so large PDFs/media never OOM Java heap.
  * - Never affects Camera (remains RAM-only) or Location (remains transient).
  */
-class DocumentStorageManager(private val context: Context) {
+class DocumentStorageManager(
+    private val context: Context,
+    private val videoAudioExtractor: (File, String) -> VideoAudioExtractionResult = { file, fileName ->
+        VideoAudioExtractor.extract(
+            cacheDir = context.cacheDir,
+            videoFile = file,
+            videoFileName = fileName,
+            maxOutputBytes = MAX_TRANSCRIPTION_AUDIO_BYTES,
+        )
+    },
+) {
 
     private val documentsDir: File
         get() = File(context.filesDir, DOCUMENTS_DIR_NAME).apply {
@@ -507,11 +517,79 @@ class DocumentStorageManager(private val context: Context) {
                 category == CATEGORY_VIDEO -> {
                     val meta = extractMediaMetadata(file)
                     val frames = extractVideoKeyframes(file, safeName)
+                    val audioResult = videoAudioExtractor(file, safeName)
                     val metaPart = if (meta.isNotEmpty()) "$meta, " else ""
                     val frameNote = if (frames.isNotEmpty()) {
                         "${frames.size} visual keyframe${if (frames.size == 1) "" else "s"} attached"
                     } else {
                         "could not decode video frames"
+                    }
+
+                    val combinedAttachments = frames.toMutableList()
+                    var transcriptBlock = ""
+                    var hasNativeAudio = false
+                    var hasTranscript = false
+
+                    val audioNote = when (audioResult) {
+                        is VideoAudioExtractionResult.Extracted -> {
+                            val extracted = audioResult.audio
+                            val transcript = if (
+                                audioTranscriber != null && extracted.bytes.size <= MAX_TRANSCRIPTION_AUDIO_BYTES
+                            ) {
+                                runCatching {
+                                    audioTranscriber(extracted.bytes, extracted.mimeType).getOrNull()?.trim()
+                                }.getOrNull()?.takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
+                            if (transcript != null) {
+                                hasTranscript = true
+                                transcriptBlock = "\n\n[Audio Transcript — ${extracted.fileName}]\n${transcript.take(MAX_CHAT_TEXT_CHARS)}"
+                            }
+                            if (extracted.audioFormat != null && extracted.bytes.size <= MAX_INLINE_AUDIO_BYTES) {
+                                hasNativeAudio = true
+                                combinedAttachments += LlmAttachment(
+                                    type = LlmAttachmentType.AUDIO,
+                                    fileName = extracted.fileName,
+                                    mimeType = extracted.mimeType,
+                                    base64Data = Base64.getEncoder().encodeToString(extracted.bytes),
+                                    audioFormat = extracted.audioFormat,
+                                )
+                            }
+                            when {
+                                hasNativeAudio && hasTranscript ->
+                                    "audio track (${extracted.mimeType}) + transcript attached"
+                                hasNativeAudio ->
+                                    "audio track (${extracted.mimeType}) attached"
+                                hasTranscript && extracted.audioFormat == null ->
+                                    "audio track (${extracted.mimeType}) transcribed via fallback"
+                                hasTranscript ->
+                                    "audio track exceeded ${formatByteSize(MAX_INLINE_AUDIO_BYTES.toLong())} inline limit — transcribed via fallback"
+                                extracted.audioFormat == null ->
+                                    "audio track codec '${extracted.mimeType}' requires transcription fallback"
+                                else ->
+                                    "audio track exceeded ${formatByteSize(MAX_INLINE_AUDIO_BYTES.toLong())} inline limit"
+                            }
+                        }
+                        VideoAudioExtractionResult.NoAudioTrack ->
+                            "no audio track"
+                        is VideoAudioExtractionResult.TooLarge ->
+                            "audio track exceeded ${formatByteSize(audioResult.limitBytes.toLong())} extraction limit"
+                        is VideoAudioExtractionResult.UnsupportedCodec ->
+                            "audio codec '${audioResult.mimeType}' not supported for extraction"
+                        is VideoAudioExtractionResult.Failed ->
+                            "could not extract audio track"
+                    }
+
+                    val summaryParts = buildList {
+                        if (frames.isNotEmpty()) add("${frames.size} frames")
+                        if (hasNativeAudio) add("Audio")
+                        if (hasTranscript) add("Transcript")
+                    }
+                    val summaryLabel = if (summaryParts.isNotEmpty()) {
+                        "Video • ${summaryParts.joinToString(" + ")}"
+                    } else {
+                        "Video • $sizeLabel"
                     }
                     Result.success(
                         PreparedMediaPayload(
@@ -519,9 +597,9 @@ class DocumentStorageManager(private val context: Context) {
                             category = CATEGORY_VIDEO,
                             mimeType = effectiveMime,
                             byteSize = fileSize,
-                            summaryLabel = if (frames.isNotEmpty()) "Video • ${frames.size} frames" else "Video • $sizeLabel",
-                            textContext = "[Attached Video: $safeName ($effectiveMime, $metaPart$sizeLabel — $frameNote)]$notesLine",
-                            llmAttachments = frames,
+                            summaryLabel = summaryLabel,
+                            textContext = "[Attached Video: $safeName ($effectiveMime, $metaPart$sizeLabel — $frameNote; $audioNote)]$notesLine$transcriptBlock",
+                            llmAttachments = combinedAttachments,
                         )
                     )
                 }

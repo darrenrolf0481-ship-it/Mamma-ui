@@ -493,10 +493,12 @@ class ToolCallingOrchestrator(
             )
         }
         if (hasAudioAttachment) {
-            android.util.Log.i(
-                "ToolCallingOrchestrator",
-                "Audio turn routing: transcriptPresent=$hasTranscriptBlock firstCandidate=${candidates.firstOrNull()} totalCandidates=${candidates.size}",
-            )
+            runCatching {
+                android.util.Log.i(
+                    "ToolCallingOrchestrator",
+                    "Audio turn routing: transcriptPresent=$hasTranscriptBlock firstCandidate=${candidates.firstOrNull()} totalCandidates=${candidates.size}",
+                )
+            }
         }
 
         suspend fun executeRoundTurn(
