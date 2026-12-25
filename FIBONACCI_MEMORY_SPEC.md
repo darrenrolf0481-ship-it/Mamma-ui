@@ -1,6 +1,6 @@
 # Mamma-ui — Fibonacci-Spaced Retention & Ranking Spec (Pass 1)
 
-**Status:** DRAFT ONLY — no source code modified, no APK build until Darren approves.  
+**Status:** PASS 1 LOGIC IMPLEMENTED & UNIT-TESTED (`feat/fibonacci-memory-pass1`) — pending real golden-set DB benchmark before merge to `main`. Zero APK build.  
 **Repo / Vault Scope:** `/root/Mamma-ui` (branched off `security/migration-3-4`, `main` untouched). Strictly isolated from `7-ui`.  
 **Aligned With:** Mama Episode #176 (GL2 consultation, 2026-12-25).  
 **Grounding Note:** Zero Fibonacci retention/decay code exists in live code today. Real `BioOrgans.kt:54` decay is exponential relaxation (`1f - exp(-0.02f * elapsedSec)` toward dopamine `0.50` / cortisol `0.22` / adrenaline `0.12`). Legacy `SAGE_v7.3_HARDENED` (`fibonacci_vfs`) placeholder hashes, `btree_gin_phi`, self-modification endpoints, and `hormonal_decay_factor = 0.618` are **explicitly NOT carried over**.
