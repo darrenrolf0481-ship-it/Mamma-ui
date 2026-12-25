@@ -113,6 +113,7 @@ class CompanionRepository(
     val notebookSources: Flow<List<NotebookSourceEntity>> = database.notebookDao().observeAllSources()
     val notebookNotes: Flow<List<NotebookNoteEntity>> = database.notebookDao().observeAllNotes()
     val diagnosticLogs: Flow<List<DiagnosticLogEntity>> = database.diagnosticLogDao().observeLatest100()
+    val auditMeta: Flow<com.example.data.local.AuditMetaEntity?> = database.auditMetaDao().observe()
     val totalMemoryCount: Flow<Int> = database.memoryDao().observeTotalCount()
     val pinnedMemoryCount: Flow<Int> = database.memoryDao().observePinnedCount()
     val totalJournalCount: Flow<Int> = database.journalDao().observeTotalCount()

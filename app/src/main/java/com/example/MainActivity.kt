@@ -245,6 +245,7 @@ fun MamaCompanionApp(
     val notebookNotes by viewModel.notebookNotes.collectAsStateWithLifecycle()
     val notebookUiState by viewModel.notebookUiState.collectAsStateWithLifecycle()
     val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
+    val auditMeta by viewModel.auditMeta.collectAsStateWithLifecycle()
     val counts by viewModel.vaultCounts.collectAsStateWithLifecycle()
     val isSendingChat by viewModel.isSendingChat.collectAsStateWithLifecycle()
     val isTransferringSaf by viewModel.isTransferringSaf.collectAsStateWithLifecycle()
@@ -529,6 +530,7 @@ fun MamaCompanionApp(
                                         settings = settings,
                                         counts = counts,
                                         logs = diagnosticLogs,
+                                        auditMeta = auditMeta,
                                         sensorState = sensorState,
                                         discordConnectionState = discordConnectionState,
                                         onSaveSettings = viewModel::saveSettings,
