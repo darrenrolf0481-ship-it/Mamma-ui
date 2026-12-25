@@ -1,6 +1,8 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "chat_messages")
@@ -20,6 +22,14 @@ data class MemoryEntity(
     val pinned: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long,
+    @ColumnInfo(name = "provenance")
+    val provenance: String = Provenance.PRESENTED_UNVERIFIED.name,
+    @ColumnInfo(name = "is_quarantined")
+    val isQuarantined: Boolean = false,
+    @ColumnInfo(name = "quarantined_at")
+    val quarantinedAt: Long? = null,
+    @ColumnInfo(name = "quarantine_reason")
+    val quarantineReason: String? = null,
 ) {
     fun tagList(): List<String> = tags
         .split(",")
@@ -33,6 +43,14 @@ data class JournalEntryEntity(
     val title: String,
     val body: String,
     val updatedAt: Long,
+    @ColumnInfo(name = "provenance")
+    val provenance: String = Provenance.PRESENTED_UNVERIFIED.name,
+    @ColumnInfo(name = "is_quarantined")
+    val isQuarantined: Boolean = false,
+    @ColumnInfo(name = "quarantined_at")
+    val quarantinedAt: Long? = null,
+    @ColumnInfo(name = "quarantine_reason")
+    val quarantineReason: String? = null,
 )
 
 /**
@@ -53,6 +71,14 @@ data class DocumentEntity(
     val storageFileName: String,
     val createdAt: Long,
     val updatedAt: Long,
+    @ColumnInfo(name = "provenance")
+    val provenance: String = Provenance.PRESENTED_UNVERIFIED.name,
+    @ColumnInfo(name = "is_quarantined")
+    val isQuarantined: Boolean = false,
+    @ColumnInfo(name = "quarantined_at")
+    val quarantinedAt: Long? = null,
+    @ColumnInfo(name = "quarantine_reason")
+    val quarantineReason: String? = null,
 ) {
     fun tagList(): List<String> = tags
         .split(",")
@@ -110,4 +136,42 @@ data class NotebookNoteEntity(
     val content: String,
     val createdAt: Long,
     val updatedAt: Long,
+)
+
+/**
+ * Per-turn retrieval audit manifest. Stores hashes, IDs, scores, char counts, and toggle state
+ * ONLY — never raw body text.
+ */
+@Entity(
+    tableName = "retrieval_manifest",
+    indices = [Index(value = ["timestamp_ms"])],
+)
+data class RetrievalManifestEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(name = "turn_id") val turnId: String,
+    @ColumnInfo(name = "timestamp_ms") val timestampMs: Long,
+    @ColumnInfo(name = "surfaces_queried") val surfacesQueried: String,
+    @ColumnInfo(name = "toggle_state_json") val toggleStateJson: String,
+    @ColumnInfo(name = "included_items_json") val includedItemsJson: String,
+    @ColumnInfo(name = "excluded_items_json") val excludedItemsJson: String,
+    @ColumnInfo(name = "overflow_items_json") val overflowItemsJson: String,
+    @ColumnInfo(name = "total_prompt_chars") val totalPromptChars: Int,
+    @ColumnInfo(name = "prompt_char_budget") val promptCharBudget: Int,
+    @ColumnInfo(name = "budget_exceeded") val budgetExceeded: Boolean = false,
+)
+
+/**
+ * Singleton row (`id = 1`) holding persistent archive/eviction counters and warning flag.
+ */
+@Entity(tableName = "audit_meta")
+data class AuditMetaEntity(
+    @PrimaryKey val id: Int = 1,
+    @ColumnInfo(name = "retrieval_manifest_archived_count") val retrievalManifestArchivedCount: Long = 0L,
+    @ColumnInfo(name = "retrieval_manifest_archive_failures") val retrievalManifestArchiveFailures: Long = 0L,
+    @ColumnInfo(name = "retrieval_manifest_unarchived_evictions") val retrievalManifestUnarchivedEvictions: Long = 0L,
+    @ColumnInfo(name = "diagnostic_logs_archived_count") val diagnosticLogsArchivedCount: Long = 0L,
+    @ColumnInfo(name = "diagnostic_logs_archive_failures") val diagnosticLogsArchiveFailures: Long = 0L,
+    @ColumnInfo(name = "diagnostic_logs_evicted_count") val diagnosticLogsEvictedCount: Long = 0L,
+    @ColumnInfo(name = "archive_warning_flag") val archiveWarningFlag: Boolean = false,
+    @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long = 0L,
 )

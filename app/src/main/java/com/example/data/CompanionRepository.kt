@@ -130,7 +130,52 @@ class CompanionRepository(
                 ok = safe.ok,
             )
         )
-        database.diagnosticLogDao().trimToLatest100()
+        archiveAndTrimDiagnosticLogs()
+    }
+
+    internal suspend fun archiveAndTrimDiagnosticLogs(
+        archiveWriter: com.example.data.local.AuditArchiveWriter = com.example.data.local.AtomicGzipArchiveWriter,
+        archiveDirOverride: java.io.File? = null,
+    ): Boolean {
+        val older = database.diagnosticLogDao().getOlderThanLatest100()
+        if (older.isEmpty()) return true
+        val dir = archiveDirOverride ?: appContext?.filesDir?.let { java.io.File(it, "audit") }
+        val nowMs = System.currentTimeMillis()
+        val currentMeta = database.auditMetaDao().get() ?: com.example.data.local.AuditMetaEntity(id = 1, updatedAtMs = nowMs)
+        if (dir == null) {
+            database.auditMetaDao().upsert(
+                currentMeta.copy(
+                    diagnosticLogsArchiveFailures = currentMeta.diagnosticLogsArchiveFailures + 1L,
+                    archiveWarningFlag = true,
+                    updatedAtMs = nowMs,
+                )
+            )
+            return false
+        }
+        val lines = older.map { row ->
+            """{"id":${row.id},"timestamp":${row.timestamp},"action":${com.example.data.local.SecurityContextPolicy.jsonEscape(row.action)},"ok":${row.ok}}"""
+        }
+        val fileName = "diagnostic_logs_${nowMs}.jsonl.gz"
+        val ok = archiveWriter.writeCompressedJsonl(dir, fileName, lines)
+        if (!ok) {
+            database.auditMetaDao().upsert(
+                currentMeta.copy(
+                    diagnosticLogsArchiveFailures = currentMeta.diagnosticLogsArchiveFailures + 1L,
+                    archiveWarningFlag = true,
+                    updatedAtMs = nowMs,
+                )
+            )
+            return false
+        }
+        database.diagnosticLogDao().deleteByIds(older.map { it.id })
+        database.auditMetaDao().upsert(
+            currentMeta.copy(
+                diagnosticLogsArchivedCount = currentMeta.diagnosticLogsArchivedCount + older.size.toLong(),
+                diagnosticLogsEvictedCount = currentMeta.diagnosticLogsEvictedCount + older.size.toLong(),
+                updatedAtMs = nowMs,
+            )
+        )
+        return true
     }
 
     suspend fun sendUserMessage(
@@ -1726,13 +1771,28 @@ class CompanionRepository(
             AppSettings.MIN_CONTEXT_MEMORIES,
             AppSettings.MAX_CONTEXT_MEMORIES,
         )
-        val pinned = allMemories
+        val eligibleMemories = mutableListOf<MemoryEntity>()
+        val excludedManifestItems = mutableListOf<String>()
+        for (memory in allMemories) {
+            val decision = com.example.data.local.SecurityContextPolicy.evaluateEligibility(
+                id = memory.id,
+                provenanceRaw = memory.provenance,
+                isQuarantined = memory.isQuarantined,
+            )
+            when (decision) {
+                is com.example.data.local.EligibilityDecision.Exclude -> {
+                    excludedManifestItems += """{"id":${com.example.data.local.SecurityContextPolicy.jsonEscape(memory.id)},"table":"memories","provenance":${com.example.data.local.SecurityContextPolicy.jsonEscape(memory.provenance)},"reason":${com.example.data.local.SecurityContextPolicy.jsonEscape(decision.reason)}}"""
+                }
+                else -> eligibleMemories += memory
+            }
+        }
+        val pinned = eligibleMemories
             .filter { it.pinned }
             .sortedByDescending { if (isCoreIdentityMemory(it)) 1 else 0 }
             .take(maxMemories)
         val remainingSlots = (maxMemories - pinned.size).coerceAtLeast(0)
         val matched = if (remainingSlots > 0) {
-            allMemories
+            eligibleMemories
                 .filter { !it.pinned }
                 .map { memory ->
                     val haystack = "${memory.title} ${memory.body} ${memory.tags}".lowercase()
@@ -1747,7 +1807,33 @@ class CompanionRepository(
             emptyList()
         }
 
-        val recentJournals = allJournals.take(3)
+        val eligibleDocuments = uploadedDocuments.filter { doc ->
+            val decision = com.example.data.local.SecurityContextPolicy.evaluateEligibility(
+                id = doc.id,
+                provenanceRaw = doc.provenance,
+                isQuarantined = doc.isQuarantined,
+            )
+            if (decision is com.example.data.local.EligibilityDecision.Exclude) {
+                excludedManifestItems += """{"id":${com.example.data.local.SecurityContextPolicy.jsonEscape(doc.id)},"table":"documents","provenance":${com.example.data.local.SecurityContextPolicy.jsonEscape(doc.provenance)},"reason":${com.example.data.local.SecurityContextPolicy.jsonEscape(decision.reason)}}"""
+                false
+            } else {
+                true
+            }
+        }
+        val eligibleJournals = allJournals.filter { j ->
+            val decision = com.example.data.local.SecurityContextPolicy.evaluateEligibility(
+                id = j.date,
+                provenanceRaw = j.provenance,
+                isQuarantined = j.isQuarantined,
+            )
+            if (decision is com.example.data.local.EligibilityDecision.Exclude) {
+                excludedManifestItems += """{"id":${com.example.data.local.SecurityContextPolicy.jsonEscape(j.date)},"table":"journal_entries","provenance":${com.example.data.local.SecurityContextPolicy.jsonEscape(j.provenance)},"reason":${com.example.data.local.SecurityContextPolicy.jsonEscape(decision.reason)}}"""
+                false
+            } else {
+                true
+            }
+        }
+        val recentJournals = eligibleJournals.take(3)
 
         val effectiveSupermemoryTag = currentSettings.supermemoryContainerTag
             .trim()
@@ -1771,17 +1857,48 @@ class CompanionRepository(
         val liveBio = appContext?.let { ctx ->
             runCatching { com.example.bio.MammaBrainHost.getOrCreate(ctx).formatLiveBioContext() }.getOrNull()
         }.orEmpty()
-        return formatSystemContextPrompt(
+        val promptText = formatSystemContextPrompt(
             currentSettings = currentSettings,
             localMemories = pinned + matched,
             supermemoryHits = supermemoryHits,
-            uploadedDocuments = uploadedDocuments,
+            uploadedDocuments = eligibleDocuments,
             recentJournals = recentJournals,
             supermemoryReady = supermemoryReady,
             officeConnected = com.example.agent.MamaOfficeSession.instance.isConnected,
             userPrompt = userPrompt,
             liveBioContext = liveBio,
         )
+        runCatching {
+            val includedJson = (pinned + matched).joinToString(",", prefix = "[", postfix = "]") { m ->
+                val allowFull = isCoreIdentityMemory(m) && m.provenance == com.example.data.local.Provenance.VERIFIED.name
+                val t = com.example.data.local.SecurityContextPolicy.formatWithTruncationMarker(
+                    id = m.id,
+                    body = m.body,
+                    maxChars = com.example.data.local.SecurityContextPolicy.MAX_MEMORY_PROMPT_BODY_CHARS,
+                    allowFullBody = allowFull,
+                )
+                val hash = com.example.data.local.SecurityContextPolicy.sha256Hex(m.body)
+                val allowlistOverride = m.provenance == com.example.data.local.Provenance.LEGACY_UNREVIEWED.name &&
+                    m.id in com.example.data.local.SecurityContextPolicy.LEGACY_CORE_ALLOWLIST
+                """{"id":${com.example.data.local.SecurityContextPolicy.jsonEscape(m.id)},"table":"memories","provenance":${com.example.data.local.SecurityContextPolicy.jsonEscape(m.provenance)},"content_sha256":"$hash","score":1,"original_chars":${t.originalChars},"shown_chars":${t.shownChars},"truncated":${t.truncated},"allowlist_override":$allowlistOverride}"""
+            }
+            val nowMs = System.currentTimeMillis()
+            database.retrievalManifestDao().insert(
+                com.example.data.local.RetrievalManifestEntity(
+                    turnId = "turn-$nowMs",
+                    timestampMs = nowMs,
+                    surfacesQueried = """["memories","documents","journal_entries","supermemory"]""",
+                    toggleStateJson = """{"includeMemoryContext":${currentSettings.includeMemoryContext},"includeJournalContext":${currentSettings.includeJournalContext},"supermemoryEnabled":${currentSettings.supermemoryEnabled},"maxContextMemories":$maxMemories}""",
+                    includedItemsJson = includedJson,
+                    excludedItemsJson = excludedManifestItems.joinToString(",", prefix = "[", postfix = "]"),
+                    overflowItemsJson = "[]",
+                    totalPromptChars = promptText.length,
+                    promptCharBudget = com.example.data.local.SecurityContextPolicy.PROMPT_CHAR_BUDGET_CHARS,
+                    budgetExceeded = promptText.length > com.example.data.local.SecurityContextPolicy.PROMPT_CHAR_BUDGET_CHARS,
+                )
+            )
+        }
+        return promptText
     }
 
     /**
@@ -1932,12 +2049,21 @@ class CompanionRepository(
             val unifiedMemoryLines = buildList {
                 localMemories.forEach { m ->
                     val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
-                    val bodySnippet = if (isCoreIdentityMemory(m)) {
-                        m.body.trim()
+                    val allowFull = isCoreIdentityMemory(m) &&
+                        m.provenance == com.example.data.local.Provenance.VERIFIED.name
+                    val truncated = com.example.data.local.SecurityContextPolicy.formatWithTruncationMarker(
+                        id = m.id,
+                        body = m.body.trim(),
+                        maxChars = MAX_MEMORY_PROMPT_BODY_CHARS,
+                        allowFullBody = allowFull,
+                        readToolName = "memory_read",
+                    )
+                    val labelPrefix = if (m.provenance == com.example.data.local.Provenance.TRANSCRIPT.name) {
+                        "[RAW TRANSCRIPT — NOT VERIFIED FACT] "
                     } else {
-                        m.body.take(MAX_MEMORY_PROMPT_BODY_CHARS)
+                        ""
                     }
-                    val entry = "${m.title}$tagSuffix: $bodySnippet"
+                    val entry = "$labelPrefix${m.title}$tagSuffix: ${truncated.text}"
                     seen += normalizeMemoryKey(m.body)
                     seen += normalizeMemoryKey("${m.title}: ${m.body}")
                     seen += normalizeMemoryKey(entry)

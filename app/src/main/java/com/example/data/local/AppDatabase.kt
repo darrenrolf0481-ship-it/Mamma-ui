@@ -17,8 +17,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NotebookEntity::class,
         NotebookSourceEntity::class,
         NotebookNoteEntity::class,
+        RetrievalManifestEntity::class,
+        AuditMetaEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,6 +30,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun documentDao(): DocumentDao
     abstract fun diagnosticLogDao(): DiagnosticLogDao
     abstract fun notebookDao(): NotebookDao
+    abstract fun retrievalManifestDao(): RetrievalManifestDao
+    abstract fun auditMetaDao(): AuditMetaDao
 
     companion object {
         @Volatile
@@ -110,6 +114,65 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4_SECURITY = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val tables = listOf("memories", "documents", "journal_entries")
+                for (table in tables) {
+                    db.execSQL(
+                        "ALTER TABLE `$table` ADD COLUMN `provenance` TEXT NOT NULL DEFAULT 'LEGACY_UNREVIEWED' " +
+                            "CHECK(`provenance` IN ('VERIFIED','PRESENTED_UNVERIFIED','LORE','TRANSCRIPT','LEGACY_UNREVIEWED'))"
+                    )
+                    db.execSQL(
+                        "ALTER TABLE `$table` ADD COLUMN `is_quarantined` INTEGER NOT NULL DEFAULT 0 " +
+                            "CHECK(`is_quarantined` IN (0,1))"
+                    )
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `quarantined_at` INTEGER")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `quarantine_reason` TEXT")
+                }
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `retrieval_manifest` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `turn_id` TEXT NOT NULL,
+                        `timestamp_ms` INTEGER NOT NULL,
+                        `surfaces_queried` TEXT NOT NULL,
+                        `toggle_state_json` TEXT NOT NULL,
+                        `included_items_json` TEXT NOT NULL,
+                        `excluded_items_json` TEXT NOT NULL,
+                        `overflow_items_json` TEXT NOT NULL,
+                        `total_prompt_chars` INTEGER NOT NULL,
+                        `prompt_char_budget` INTEGER NOT NULL,
+                        `budget_exceeded` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_retrieval_manifest_timestamp_ms` " +
+                        "ON `retrieval_manifest` (`timestamp_ms`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `audit_meta` (
+                        `id` INTEGER PRIMARY KEY NOT NULL CHECK(`id` = 1),
+                        `retrieval_manifest_archived_count` INTEGER NOT NULL DEFAULT 0,
+                        `retrieval_manifest_archive_failures` INTEGER NOT NULL DEFAULT 0,
+                        `retrieval_manifest_unarchived_evictions` INTEGER NOT NULL DEFAULT 0,
+                        `diagnostic_logs_archived_count` INTEGER NOT NULL DEFAULT 0,
+                        `diagnostic_logs_archive_failures` INTEGER NOT NULL DEFAULT 0,
+                        `diagnostic_logs_evicted_count` INTEGER NOT NULL DEFAULT 0,
+                        `archive_warning_flag` INTEGER NOT NULL DEFAULT 0 CHECK(`archive_warning_flag` IN (0,1)),
+                        `updated_at_ms` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO `audit_meta` (`id`, `updated_at_ms`) VALUES (1, 0)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -117,7 +180,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "mama_companion.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4_SECURITY)
                     // Downgrade only: reopening an older build against a newer schema would otherwise
                     // crash on open. Upgrades intentionally get NO destructive fallback — bumping
                     // `version` requires an explicit Migration so local-first data is never wiped.

@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -20,6 +21,10 @@ data class DocumentContextSummary(
     val tags: String,
     val createdAt: Long,
     val updatedAt: Long,
+    @ColumnInfo(name = "provenance")
+    val provenance: String = Provenance.LEGACY_UNREVIEWED.name,
+    @ColumnInfo(name = "is_quarantined")
+    val isQuarantined: Boolean = false,
 )
 
 @Dao
@@ -62,6 +67,12 @@ interface MemoryDao {
 
     @Query("DELETE FROM memories WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query(
+        "UPDATE memories SET is_quarantined = 1, quarantined_at = :quarantinedAt, " +
+            "quarantine_reason = :reason WHERE id = :id"
+    )
+    suspend fun quarantineById(id: String, quarantinedAt: Long, reason: String)
 }
 
 @Dao
@@ -85,6 +96,12 @@ interface JournalDao {
 
     @Query("DELETE FROM journal_entries WHERE date = :date")
     suspend fun deleteByDate(date: String)
+
+    @Query(
+        "UPDATE journal_entries SET is_quarantined = 1, quarantined_at = :quarantinedAt, " +
+            "quarantine_reason = :reason WHERE date = :date"
+    )
+    suspend fun quarantineByDate(date: String, quarantinedAt: Long, reason: String)
 }
 
 @Dao
@@ -96,7 +113,8 @@ interface DocumentDao {
     suspend fun getAllOnce(): List<DocumentEntity>
 
     @Query(
-        "SELECT id, fileName, mimeType, category, byteSize, notes, tags, createdAt, updatedAt " +
+        "SELECT id, fileName, mimeType, category, byteSize, notes, tags, createdAt, updatedAt, " +
+            "provenance, is_quarantined " +
             "FROM documents ORDER BY updatedAt DESC"
     )
     suspend fun getContextSummariesOnce(): List<DocumentContextSummary>
@@ -115,6 +133,12 @@ interface DocumentDao {
 
     @Query("DELETE FROM documents WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query(
+        "UPDATE documents SET is_quarantined = 1, quarantined_at = :quarantinedAt, " +
+            "quarantine_reason = :reason WHERE id = :id"
+    )
+    suspend fun quarantineById(id: String, quarantinedAt: Long, reason: String)
 }
 
 @Dao
@@ -126,10 +150,54 @@ interface DiagnosticLogDao {
     suspend fun insert(entry: DiagnosticLogEntity)
 
     @Query(
+        "SELECT * FROM diagnostic_logs WHERE id NOT IN " +
+            "(SELECT id FROM diagnostic_logs ORDER BY timestamp DESC, id DESC LIMIT 100) " +
+            "ORDER BY timestamp ASC, id ASC"
+    )
+    suspend fun getOlderThanLatest100(): List<DiagnosticLogEntity>
+
+    @Query("DELETE FROM diagnostic_logs WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Query(
         "DELETE FROM diagnostic_logs WHERE id NOT IN " +
             "(SELECT id FROM diagnostic_logs ORDER BY timestamp DESC, id DESC LIMIT 100)"
     )
     suspend fun trimToLatest100()
+}
+
+@Dao
+interface RetrievalManifestDao {
+    @Insert
+    suspend fun insert(entry: RetrievalManifestEntity): Long
+
+    @Query("SELECT * FROM retrieval_manifest ORDER BY timestamp_ms DESC, id DESC LIMIT :limit")
+    suspend fun getLatest(limit: Int = 50): List<RetrievalManifestEntity>
+
+    @Query("SELECT COUNT(*) FROM retrieval_manifest")
+    suspend fun count(): Int
+
+    @Query(
+        "SELECT * FROM retrieval_manifest WHERE id NOT IN " +
+            "(SELECT id FROM retrieval_manifest ORDER BY timestamp_ms DESC, id DESC LIMIT :keepCount) " +
+            "ORDER BY timestamp_ms ASC, id ASC"
+    )
+    suspend fun getOlderThanLatest(keepCount: Int = SecurityContextPolicy.MAX_RETRIEVAL_MANIFEST_ROWS): List<RetrievalManifestEntity>
+
+    @Query("DELETE FROM retrieval_manifest WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+}
+
+@Dao
+interface AuditMetaDao {
+    @Query("SELECT * FROM audit_meta WHERE id = 1 LIMIT 1")
+    suspend fun get(): AuditMetaEntity?
+
+    @Query("SELECT * FROM audit_meta WHERE id = 1 LIMIT 1")
+    fun observe(): Flow<AuditMetaEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(meta: AuditMetaEntity)
 }
 
 @Dao
