@@ -418,15 +418,34 @@ class DocumentStorageManager(private val context: Context) {
                     val openRouterFormat = inferOpenRouterAudioFormat(effectiveMime, safeName)
                     val metaPart = if (meta.isNotEmpty()) "$meta, " else ""
                     if (openRouterFormat != null && fileSize <= MAX_INLINE_AUDIO_BYTES) {
-                        val b64 = Base64.getEncoder().encodeToString(file.readBytes())
+                        val audioBytes = file.readBytes()
+                        val b64 = Base64.getEncoder().encodeToString(audioBytes)
+                        // Option 2 (mandatory guarantee): always attempt transcription alongside native input_audio
+                        // so Mama still receives the words even if a model silently ignores input_audio.
+                        val transcript = if (audioTranscriber != null && fileSize <= MAX_TRANSCRIPTION_AUDIO_BYTES) {
+                            runCatching {
+                                audioTranscriber(audioBytes, effectiveMime).getOrNull()?.trim()
+                            }.getOrNull()?.takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                        val transcriptBlock = transcript?.let {
+                            "\n\n[Audio Transcript — $safeName]\n${it.take(MAX_CHAT_TEXT_CHARS)}"
+                        }.orEmpty()
+                        val summary = when {
+                            transcript != null && meta.isNotEmpty() -> "Audio • $meta + Transcript"
+                            transcript != null -> "Audio • $sizeLabel + Transcript"
+                            meta.isNotEmpty() -> "Audio • $meta"
+                            else -> "Audio • $sizeLabel"
+                        }
                         Result.success(
                             PreparedMediaPayload(
                                 displayName = safeName,
                                 category = CATEGORY_AUDIO,
                                 mimeType = effectiveMime,
                                 byteSize = fileSize,
-                                summaryLabel = if (meta.isNotEmpty()) "Audio • $meta" else "Audio • $sizeLabel",
-                                textContext = "[Attached Audio: $safeName ($effectiveMime, $metaPart$sizeLabel)]$notesLine",
+                                summaryLabel = summary,
+                                textContext = "[Attached Audio: $safeName ($effectiveMime, $metaPart$sizeLabel)]$notesLine$transcriptBlock",
                                 llmAttachments = listOf(
                                     LlmAttachment(
                                         type = LlmAttachmentType.AUDIO,

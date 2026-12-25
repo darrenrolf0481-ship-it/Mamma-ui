@@ -45,6 +45,29 @@ object ModelFallbackRouter {
         return result.toList()
     }
 
+    /**
+     * Heuristic identifying models expected to accept native `input_audio` payloads.
+     */
+    fun isLikelyNativeAudioModel(modelId: String): Boolean {
+        val id = modelId.lowercase()
+        return id.contains("omni") ||
+            id.contains("gemini") ||
+            id.contains("-audio") ||
+            id.contains("voxtral")
+    }
+
+    /**
+     * Orders candidate models for audio-bearing turns: promotes native-audio/omni candidates
+     * ahead of text-only primaries (e.g. `meta/muse-ember-1.1`), while keeping every fallback
+     * in relative order so the turn can still fall back cleanly on error or empty reply.
+     * Text-only turns must continue using [buildCandidateChain].
+     */
+    fun buildAudioCandidateChain(primaryModel: String, fallbackModelsRaw: String): List<String> {
+        val base = buildCandidateChain(primaryModel, fallbackModelsRaw)
+        val (audioCapable, other) = base.partition(::isLikelyNativeAudioModel)
+        return audioCapable + other
+    }
+
     fun isRetryableFailure(error: Throwable): Boolean {
         if (error is IllegalArgumentException) return false
         if (error is LlmHttpException) {

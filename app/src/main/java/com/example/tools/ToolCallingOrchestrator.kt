@@ -475,10 +475,29 @@ class ToolCallingOrchestrator(
         )
         var audioTranscriptionFallbackUsed = false
         val toolHistory = mutableListOf<OpenAiChatMessage>()
-        val candidates = ModelFallbackRouter.buildCandidateChain(
-            primaryModel = settings.llmModelId,
-            fallbackModelsRaw = settings.llmFallbackModels,
-        )
+        val hasAudioAttachment = initialMessages.any { msg ->
+            msg.attachments.any { it.type == LlmAttachmentType.AUDIO }
+        }
+        val hasTranscriptBlock = initialMessages.any { msg ->
+            msg.content?.contains("[Audio Transcript —") == true
+        }
+        val candidates = if (hasAudioAttachment) {
+            ModelFallbackRouter.buildAudioCandidateChain(
+                primaryModel = settings.llmModelId,
+                fallbackModelsRaw = settings.llmFallbackModels,
+            )
+        } else {
+            ModelFallbackRouter.buildCandidateChain(
+                primaryModel = settings.llmModelId,
+                fallbackModelsRaw = settings.llmFallbackModels,
+            )
+        }
+        if (hasAudioAttachment) {
+            android.util.Log.i(
+                "ToolCallingOrchestrator",
+                "Audio turn routing: transcriptPresent=$hasTranscriptBlock firstCandidate=${candidates.firstOrNull()} totalCandidates=${candidates.size}",
+            )
+        }
 
         suspend fun executeRoundTurn(
             messagesForRound: List<OpenAiChatMessage>,
