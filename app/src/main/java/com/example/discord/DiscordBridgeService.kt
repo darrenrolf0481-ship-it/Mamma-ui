@@ -189,6 +189,24 @@ class DiscordBridgeService : Service() {
                 val config = DiscordBridgeConfig.fromSettings(activeSettings)
                 activePolicy.refreshAccess(config)
                 val decision = activePolicy.evaluateIncoming(incoming)
+                if (decision is DiscordGateDecision.ObserveOnly) {
+                    val observeTag = when {
+                        decision.isOwner -> "[Discord • Owner]"
+                        decision.isFamilyBot -> "[Discord • Family]"
+                        else -> "[Discord • Guest]"
+                    }
+                    val observedText = incoming.content.trim().ifEmpty {
+                        if (incoming.attachments.isNotEmpty()) "[Attachment(s)]" else ""
+                    }
+                    if (observedText.isNotEmpty()) {
+                        appendSingleChannelMessage(
+                            channelId = incoming.channelId,
+                            role = "user",
+                            content = "$observeTag $observedText".take(MAX_HISTORY_MSG_CHARS),
+                        )
+                    }
+                    return@withLock
+                }
                 if (decision !is DiscordGateDecision.Allow) {
                     return@withLock
                 }
@@ -197,7 +215,11 @@ class DiscordBridgeService : Service() {
                 val (promptText, mediaAttachments) = prepareIncomingForLlm(client, incoming)
                 if (promptText.isBlank() && mediaAttachments.isEmpty()) return@withLock
 
-                val speakerTag = if (decision.isOwner) "[Discord • Owner]" else "[Discord • Family]"
+                val speakerTag = when {
+                    decision.isOwner -> "[Discord • Owner]"
+                    decision.isFamilyBot -> "[Discord • Family]"
+                    else -> "[Discord • Guest]"
+                }
                 val attributedPrompt = "$speakerTag $promptText"
                 val priorHistory = snapshotChannelHistory(incoming.channelId)
 
@@ -254,7 +276,10 @@ class DiscordBridgeService : Service() {
                             assistantReply = chunks.joinToString("\n").take(MAX_HISTORY_MSG_CHARS),
                         )
                     }
-                    activePolicy.recordBotReplySent(triggeredByOwner = decision.isOwner)
+                    activePolicy.recordBotReplySent(
+                        triggeredByOwner = decision.isOwner,
+                        triggeredByHuman = !decision.isFamilyBot,
+                    )
                 }
                 repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = allSent)
             }
@@ -264,6 +289,20 @@ class DiscordBridgeService : Service() {
     private fun snapshotChannelHistory(channelId: String): List<OpenAiChatMessage> {
         synchronized(channelHistory) {
             return channelHistory[channelId]?.toList() ?: emptyList()
+        }
+    }
+
+    private fun appendSingleChannelMessage(channelId: String, role: String, content: String) {
+        synchronized(channelHistory) {
+            val deque = channelHistory.getOrPut(channelId) { ArrayDeque() }
+            deque.addLast(OpenAiChatMessage(role = role, content = content))
+            while (deque.size > MAX_CHANNEL_HISTORY_MESSAGES) {
+                deque.removeFirst()
+            }
+            while (channelHistory.size > MAX_TRACKED_CHANNELS) {
+                val oldestKey = channelHistory.keys.firstOrNull() ?: break
+                channelHistory.remove(oldestKey)
+            }
         }
     }
 

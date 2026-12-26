@@ -31,42 +31,100 @@ class DiscordBridgePolicyTest {
     )
 
     @Test
-    fun allowlistAndScopeAcceptOwnerAndFamilyBotAndIgnoreUnknownAndSelf() {
+    fun allowlistAndScopeObserveUntaggedAndAllowTaggedInChannelAndOwnerDm() {
         val policy = createPolicy()
 
-        // Owner in allowed guild channel -> Allow(isOwner = true)
-        val ownerChannel = policy.evaluateIncoming(
-            DiscordIncomingMessage(allowedChannelId, guildId, ownerId, "Hello ADHD")
+        // Owner in allowed guild channel, untagged -> ObserveOnly
+        val ownerUntagged = policy.evaluateIncoming(
+            DiscordIncomingMessage(allowedChannelId, guildId, ownerId, "Hello Seven")
         )
-        assertEquals(DiscordGateDecision.Allow(isOwner = true), ownerChannel)
+        assertTrue(ownerUntagged is DiscordGateDecision.ObserveOnly)
+        assertEquals(true, (ownerUntagged as DiscordGateDecision.ObserveOnly).isOwner)
 
-        // Owner in DM (guildId == null) -> Allow(isOwner = true)
+        // Owner in allowed guild channel, @mentioned -> Allow(isOwner = true, isFamilyBot = false)
+        val ownerTagged = policy.evaluateIncoming(
+            DiscordIncomingMessage(
+                channelId = allowedChannelId,
+                guildId = guildId,
+                authorId = ownerId,
+                content = "<@$selfBotId> hey",
+                mentionedUserIds = setOf(selfBotId),
+            )
+        )
+        assertEquals(DiscordGateDecision.Allow(isOwner = true, isFamilyBot = false), ownerTagged)
+
+        // Owner in DM (guildId == null), untagged -> Allow(isOwner = true)
         val ownerDm = policy.evaluateIncoming(
             DiscordIncomingMessage("999000000000000009", null, ownerId, "Private check-in")
         )
-        assertEquals(DiscordGateDecision.Allow(isOwner = true), ownerDm)
+        assertEquals(DiscordGateDecision.Allow(isOwner = true, isFamilyBot = false), ownerDm)
 
-        // Family bot in allowed guild channel -> Allow(isOwner = false)
-        val familyChannel = policy.evaluateIncoming(
-            DiscordIncomingMessage(allowedChannelId, guildId, familyBotId, "Status ping")
+        // Guest human in allowed channel, untagged -> ObserveOnly
+        val guestUntagged = policy.evaluateIncoming(
+            DiscordIncomingMessage(allowedChannelId, guildId, unknownUserId, "Hi Seven")
         )
-        assertEquals(DiscordGateDecision.Allow(isOwner = false), familyChannel)
+        assertTrue(guestUntagged is DiscordGateDecision.ObserveOnly)
+        assertEquals(false, (guestUntagged as DiscordGateDecision.ObserveOnly).isOwner)
 
-        // Family bot in DM -> Ignored (DMs are Owner only)
-        val familyDm = policy.evaluateIncoming(
-            DiscordIncomingMessage("999000000000000009", null, familyBotId, "DM from bot")
+        // Guest human in allowed channel, replied to Mama -> Allow(isOwner = false, isFamilyBot = false)
+        val guestReplied = policy.evaluateIncoming(
+            DiscordIncomingMessage(
+                channelId = allowedChannelId,
+                guildId = guildId,
+                authorId = unknownUserId,
+                content = "Question for Mama",
+                repliedToAuthorId = selfBotId,
+            )
         )
-        assertTrue(familyDm is DiscordGateDecision.Ignore)
+        assertEquals(DiscordGateDecision.Allow(isOwner = false, isFamilyBot = false), guestReplied)
 
-        // Unknown user in allowed channel and DM -> Ignored
-        assertTrue(
-            policy.evaluateIncoming(
-                DiscordIncomingMessage(allowedChannelId, guildId, unknownUserId, "Hi")
-            ) is DiscordGateDecision.Ignore
-        )
+        // Guest human in DM -> Ignored (DMs are Owner only)
         assertTrue(
             policy.evaluateIncoming(
                 DiscordIncomingMessage("999000000000000009", null, unknownUserId, "Hi")
+            ) is DiscordGateDecision.Ignore
+        )
+
+        // Family bot in allowed guild channel, untagged -> ObserveOnly
+        val familyUntagged = policy.evaluateIncoming(
+            DiscordIncomingMessage(allowedChannelId, guildId, familyBotId, "Talking to guest")
+        )
+        assertTrue(familyUntagged is DiscordGateDecision.ObserveOnly)
+
+        // Family bot in allowed guild channel, tagged -> Allow(isOwner = false, isFamilyBot = true)
+        val familyTagged = policy.evaluateIncoming(
+            DiscordIncomingMessage(
+                channelId = allowedChannelId,
+                guildId = guildId,
+                authorId = familyBotId,
+                content = "<@$selfBotId> need backup",
+                isBot = true,
+                mentionedUserIds = setOf(selfBotId),
+            )
+        )
+        assertEquals(DiscordGateDecision.Allow(isOwner = false, isFamilyBot = true), familyTagged)
+
+        // Family bot in DM -> Ignored (DMs are Owner only)
+        assertTrue(
+            policy.evaluateIncoming(
+                DiscordIncomingMessage("999000000000000009", null, familyBotId, "DM from bot", isBot = true)
+            ) is DiscordGateDecision.Ignore
+        )
+
+        // Unknown bot in allowed channel -> Ignored
+        assertTrue(
+            policy.evaluateIncoming(
+                DiscordIncomingMessage(allowedChannelId, guildId, unknownUserId, "Bot spam", isBot = true)
+            ) is DiscordGateDecision.Ignore
+        )
+
+        // Webhook in allowed channel -> Ignored
+        assertTrue(
+            policy.evaluateIncoming(
+                DiscordIncomingMessage(
+                    allowedChannelId, guildId, unknownUserId, "Hook",
+                    isWebhook = true, mentionedUserIds = setOf(selfBotId)
+                )
             ) is DiscordGateDecision.Ignore
         )
 
@@ -86,33 +144,35 @@ class DiscordBridgePolicyTest {
     }
 
     @Test
-    fun circuitBreakerBlocksSeventhConsecutiveBotTurnAndOwnerMessageResets() {
+    fun circuitBreakerBlocksSecondConsecutiveBotTurnAndHumanMessageResets() {
         val policy = createPolicy()
-        val botMsg = DiscordIncomingMessage(allowedChannelId, guildId, familyBotId, "Bot turn")
+        val botMsg = DiscordIncomingMessage(
+            channelId = allowedChannelId,
+            guildId = guildId,
+            authorId = familyBotId,
+            content = "<@$selfBotId> Bot summon",
+            isBot = true,
+            mentionedUserIds = setOf(selfBotId),
+        )
 
-        // First 6 consecutive bot turns are allowed
-        for (turn in 1..DiscordBridgePolicy.MAX_CONSECUTIVE_BOT_REPLIES) {
-            val decision = policy.evaluateIncoming(botMsg)
-            assertEquals("Expected bot turn #$turn to be allowed", DiscordGateDecision.Allow(isOwner = false), decision)
-            policy.recordBotReplySent(triggeredByOwner = false)
-        }
-        assertEquals(6, policy.currentConsecutiveBotReplies())
+        // 1st bot summon per human turn is allowed
+        val first = policy.evaluateIncoming(botMsg)
+        assertEquals(DiscordGateDecision.Allow(isOwner = false, isFamilyBot = true), first)
+        policy.recordBotReplySent(triggeredByOwner = false, triggeredByHuman = false)
+        assertEquals(1, policy.currentConsecutiveBotReplies())
 
-        // 7th consecutive bot turn is blocked by the circuit breaker
-        val seventh = policy.evaluateIncoming(botMsg)
-        assertTrue("Expected 7th consecutive bot turn to be blocked", seventh is DiscordGateDecision.Ignore)
+        // 2nd consecutive bot turn is blocked by the circuit breaker
+        val second = policy.evaluateIncoming(botMsg)
+        assertTrue("Expected 2nd consecutive bot turn to be blocked", second is DiscordGateDecision.Ignore)
 
-        // Owner posts a message -> resets counter to 0
-        val ownerMsg = DiscordIncomingMessage(allowedChannelId, guildId, ownerId, "Resume please")
-        val ownerDecision = policy.evaluateIncoming(ownerMsg)
-        assertEquals(DiscordGateDecision.Allow(isOwner = true), ownerDecision)
+        // Any human message in channel resets counter to 0 (even when untagged/observed)
+        val guestMsg = DiscordIncomingMessage(allowedChannelId, guildId, unknownUserId, "Thanks!")
+        assertTrue(policy.evaluateIncoming(guestMsg) is DiscordGateDecision.ObserveOnly)
         assertEquals(0, policy.currentConsecutiveBotReplies())
-        policy.recordBotReplySent(triggeredByOwner = true)
-        assertEquals(0, policy.currentConsecutiveBotReplies())
 
-        // Family bot turn is allowed again after owner reset
+        // Family bot summon is allowed again after human reset
         val resumedBotDecision = policy.evaluateIncoming(botMsg)
-        assertEquals(DiscordGateDecision.Allow(isOwner = false), resumedBotDecision)
+        assertEquals(DiscordGateDecision.Allow(isOwner = false, isFamilyBot = true), resumedBotDecision)
     }
 
     @Test

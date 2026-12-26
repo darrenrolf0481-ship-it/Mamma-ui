@@ -241,7 +241,12 @@ class DiscordGatewayClient(
             )
         }
 
-        val bodyJson = mapAdapter.toJson(mapOf("content" to content.take(DiscordBridgePolicy.MAX_CHUNK_CHARS)))
+        val bodyJson = mapAdapter.toJson(
+            mapOf(
+                "content" to content.take(DiscordBridgePolicy.MAX_CHUNK_CHARS),
+                "allowed_mentions" to mapOf("parse" to listOf("users")),
+            )
+        )
         val request = Request.Builder()
             .url(urlCheck.normalizedUrl)
             .addHeader("Authorization", "Bot $cleanToken")
@@ -473,6 +478,16 @@ class DiscordGatewayClient(
                                 val guildId = data["guild_id"] as? String
                                 val authorObj = data["author"] as? Map<*, *>
                                 val authorId = (authorObj?.get("id") as? String).orEmpty()
+                                val isBot = (authorObj?.get("bot") as? Boolean) ?: false
+                                val isWebhook = data["webhook_id"] != null
+                                val mentionedUserIds = (data["mentions"] as? List<*>)
+                                    ?.mapNotNull { (it as? Map<*, *>)?.get("id") as? String }
+                                    ?.filter { it.isNotBlank() }
+                                    ?.toSet()
+                                    .orEmpty()
+                                val repliedToAuthorId = ((data["referenced_message"] as? Map<*, *>)
+                                    ?.get("author") as? Map<*, *>)
+                                    ?.get("id") as? String
                                 val content = (data["content"] as? String).orEmpty()
                                 val attachments = parseAttachments(data["attachments"])
                                 onMessageCreate(
@@ -482,6 +497,10 @@ class DiscordGatewayClient(
                                         authorId = authorId,
                                         content = content,
                                         attachments = attachments,
+                                        isBot = isBot,
+                                        isWebhook = isWebhook,
+                                        mentionedUserIds = mentionedUserIds,
+                                        repliedToAuthorId = repliedToAuthorId,
                                     )
                                 )
                             }
