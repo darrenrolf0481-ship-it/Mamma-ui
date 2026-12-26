@@ -42,21 +42,28 @@ data class DiscordIncomingMessage(
     val authorId: String,
     val content: String,
     val attachments: List<DiscordAttachment> = emptyList(),
+    val isBot: Boolean = false,
+    val isWebhook: Boolean = false,
+    val mentionedUserIds: Set<String> = emptySet(),
+    val repliedToAuthorId: String? = null,
 ) {
     val isDm: Boolean
         get() = guildId.isNullOrBlank()
 }
 
 sealed class DiscordGateDecision {
-    data class Allow(val isOwner: Boolean) : DiscordGateDecision()
+    data class Allow(val isOwner: Boolean, val isFamilyBot: Boolean = false) : DiscordGateDecision()
+    data class ObserveOnly(val isOwner: Boolean, val isFamilyBot: Boolean, val reason: String) : DiscordGateDecision()
     data class Ignore(val reason: String) : DiscordGateDecision()
 }
 
 /**
- * Pure Kotlin safety policy for the in-APK Discord Bot Bridge:
- * 1. Allowlist: Accepts only Owner User ID or configured Family Bot IDs; always ignores own bot ID.
- * 2. Scope: Responds only in DMs from the Owner User ID, or in the configured Allowed Channel ID.
- * 3. Circuit breaker: Caps consecutive bot-to-bot replies at 6; pauses until Owner posts (resets counter).
+ * Pure Kotlin safety policy for the in-APK Discord Bot Bridge (Mama observer mode):
+ * 1. Allowlist: Accepts Owner, configured Family Bots, and human guests in the configured private channel.
+ *    Always ignores own bot ID, webhooks, and unknown bots.
+ * 2. Scope: Owner DMs respond directly. In the configured guild channel, Mama observes silently
+ *    and responds only when structurally @mentioned or replied-to by a human or allowlisted family bot.
+ * 3. Circuit breaker: Caps consecutive bot-to-bot replies at 1 per human turn; resets on any human post.
  * 4. Reply sanitizer: Strips reasoning blocks, splits > 1,900 chars, and suppresses empty output.
  */
 class DiscordBridgePolicy(
@@ -91,14 +98,18 @@ class DiscordBridgePolicy(
         if (authorId.isEmpty()) {
             return DiscordGateDecision.Ignore("Missing author ID.")
         }
+        if (message.isWebhook) {
+            return DiscordGateDecision.Ignore("Webhook messages ignored.")
+        }
         if (config.selfBotId.isNotEmpty() && authorId == config.selfBotId) {
             return DiscordGateDecision.Ignore("Own bot message ignored.")
         }
 
         val isOwner = config.ownerUserId.isNotEmpty() && authorId == config.ownerUserId
         val isFamilyBot = !isOwner && authorId in config.allowedFamilyBotIds
+        val isGuestHuman = !isOwner && !isFamilyBot && !message.isBot
 
-        if (!isOwner && !isFamilyBot) {
+        if (!isOwner && !isFamilyBot && !isGuestHuman) {
             return DiscordGateDecision.Ignore("Author not in allowlist.")
         }
 
@@ -116,26 +127,64 @@ class DiscordBridgePolicy(
             return DiscordGateDecision.Ignore("Empty incoming message.")
         }
 
-        if (isOwner) {
+        if (message.isDm && isOwner) {
             consecutiveBotReplies = 0
-            return DiscordGateDecision.Allow(isOwner = true)
+            return DiscordGateDecision.Allow(isOwner = true, isFamilyBot = false)
         }
 
-        // Family bot turn — enforce max 6 consecutive bot replies
-        if (consecutiveBotReplies >= MAX_CONSECUTIVE_BOT_REPLIES) {
-            return DiscordGateDecision.Ignore(
-                "Circuit breaker paused after $MAX_CONSECUTIVE_BOT_REPLIES consecutive bot replies until owner posts."
+        val isTagged = config.selfBotId.isNotEmpty() && (
+            config.selfBotId in message.mentionedUserIds ||
+                message.repliedToAuthorId == config.selfBotId
+            )
+
+        if (isOwner) {
+            consecutiveBotReplies = 0
+            return if (isTagged) {
+                DiscordGateDecision.Allow(isOwner = true, isFamilyBot = false)
+            } else {
+                DiscordGateDecision.ObserveOnly(
+                    isOwner = true,
+                    isFamilyBot = false,
+                    reason = "Observer mode: owner message not tagged.",
+                )
+            }
+        }
+
+        if (isGuestHuman) {
+            consecutiveBotReplies = 0
+            return if (isTagged) {
+                DiscordGateDecision.Allow(isOwner = false, isFamilyBot = false)
+            } else {
+                DiscordGateDecision.ObserveOnly(
+                    isOwner = false,
+                    isFamilyBot = false,
+                    reason = "Observer mode: guest message not tagged.",
+                )
+            }
+        }
+
+        // Family bot turn (e.g., Seven) — only respond when tagged, max 1 reply per human turn
+        if (!isTagged) {
+            return DiscordGateDecision.ObserveOnly(
+                isOwner = false,
+                isFamilyBot = true,
+                reason = "Observer mode: family bot message not tagged.",
             )
         }
-        return DiscordGateDecision.Allow(isOwner = false)
+        if (consecutiveBotReplies >= MAX_CONSECUTIVE_BOT_REPLIES) {
+            return DiscordGateDecision.Ignore(
+                "Circuit breaker paused after $MAX_CONSECUTIVE_BOT_REPLIES consecutive bot reply until a human posts."
+            )
+        }
+        return DiscordGateDecision.Allow(isOwner = false, isFamilyBot = true)
     }
 
     /**
      * Records a completed outbound bot reply.
-     * Bot-to-bot replies increment the circuit breaker counter; owner-triggered replies keep it reset at 0.
+     * Bot-to-bot replies increment the circuit breaker counter; human-triggered replies keep it reset at 0.
      */
-    fun recordBotReplySent(triggeredByOwner: Boolean = false) = synchronized(lock) {
-        if (triggeredByOwner) {
+    fun recordBotReplySent(triggeredByOwner: Boolean = false, triggeredByHuman: Boolean = triggeredByOwner) = synchronized(lock) {
+        if (triggeredByOwner || triggeredByHuman) {
             consecutiveBotReplies = 0
         } else {
             consecutiveBotReplies++
@@ -143,7 +192,7 @@ class DiscordBridgePolicy(
     }
 
     companion object {
-        const val MAX_CONSECUTIVE_BOT_REPLIES = 6
+        const val MAX_CONSECUTIVE_BOT_REPLIES = 1
         const val MAX_CHUNK_CHARS = 1900
 
         private val TRUSTED_ATTACHMENT_HOSTS = setOf(

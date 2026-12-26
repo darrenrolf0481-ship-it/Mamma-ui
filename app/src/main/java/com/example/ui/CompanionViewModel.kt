@@ -183,6 +183,9 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     val diagnosticLogs: StateFlow<List<DiagnosticLogEntity>> = repository.diagnosticLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val auditMeta: StateFlow<com.example.data.local.AuditMetaEntity?> = repository.auditMeta
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     val vaultCounts: StateFlow<VaultCounts> = combine(
         repository.totalMemoryCount,
         repository.pinnedMemoryCount,

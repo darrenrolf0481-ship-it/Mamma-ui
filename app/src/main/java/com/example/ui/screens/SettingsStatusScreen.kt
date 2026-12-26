@@ -145,6 +145,7 @@ fun SettingsStatusScreen(
     counts: VaultCounts,
     logs: List<DiagnosticLogEntity>,
     sensorState: SensorRuntimeState,
+    auditMeta: com.example.data.local.AuditMetaEntity? = null,
     discordConnectionState: DiscordConnectionState,
     onOpenVault: () -> Unit,
     onSaveSettings: (AppSettings) -> Unit,
@@ -1254,6 +1255,18 @@ fun SettingsStatusScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (auditMeta != null) {
+                        val hasWarning = auditMeta.archiveWarningFlag
+                        Text(
+                            text = if (hasWarning) {
+                                "ARCHIVE WARNING: eviction blocked after failure (failures=${auditMeta.diagnosticLogsArchiveFailures}, archived=${auditMeta.diagnosticLogsArchivedCount}, evicted=${auditMeta.diagnosticLogsEvictedCount})"
+                            } else {
+                                "Audit archive OK (archived=${auditMeta.diagnosticLogsArchivedCount}, failures=${auditMeta.diagnosticLogsArchiveFailures}, evicted=${auditMeta.diagnosticLogsEvictedCount})"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
