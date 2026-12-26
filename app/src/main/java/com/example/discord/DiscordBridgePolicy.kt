@@ -118,7 +118,8 @@ class DiscordBridgePolicy(
                 return DiscordGateDecision.Ignore("DMs are allowed from Owner User ID only.")
             }
         } else {
-            if (config.allowedChannelId.isEmpty() || channelId != config.allowedChannelId) {
+            val allowedChannelIds = DiscordBridgeConfig.parseIdList(config.allowedChannelId)
+            if (allowedChannelIds.isEmpty() || channelId !in allowedChannelIds) {
                 return DiscordGateDecision.Ignore("Channel is outside configured Allowed Channel ID.")
             }
         }

@@ -100,7 +100,16 @@ fun DiscordSettingsCard(
     }
 
     val ownerValid = ownerUserId.isBlank() || EndpointValidator.isValidDiscordSnowflake(ownerUserId)
-    val channelValid = channelId.isBlank() || EndpointValidator.isValidDiscordSnowflake(channelId)
+    val channelValid = remember(channelId) {
+        if (channelId.isBlank()) {
+            true
+        } else {
+            channelId.split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .all { EndpointValidator.isValidDiscordSnowflake(it) }
+        }
+    }
     val familyBotsValid = remember(familyBotIds) {
         if (familyBotIds.isBlank()) {
             true
