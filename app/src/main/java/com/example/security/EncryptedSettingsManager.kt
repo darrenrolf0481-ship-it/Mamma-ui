@@ -63,6 +63,10 @@ data class AppSettings(
     val llmEndpointUrl: String = DEFAULT_LLM_ENDPOINT,
     val llmModelId: String = DEFAULT_LLM_MODEL,
     val llmFallbackModels: String = DEFAULT_LLM_FALLBACK_MODELS,
+    val openRouterAudioEndpointUrl: String = "",
+    val openRouterAudioModelId: String = "",
+    val openRouterVideoEndpointUrl: String = "",
+    val openRouterVideoModelId: String = "",
     val llmApiKey: String = "",
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val includeMemoryContext: Boolean = true,
@@ -289,6 +293,10 @@ class EncryptedSettingsManager(
             putString(KEY_LLM_ENDPOINT, updated.llmEndpointUrl.trim())
             putString(KEY_LLM_MODEL, updated.llmModelId.trim())
             putString(KEY_LLM_FALLBACK_MODELS, updated.llmFallbackModels.trim())
+            putString(KEY_OPENROUTER_AUDIO_ENDPOINT, updated.openRouterAudioEndpointUrl.trim())
+            putString(KEY_OPENROUTER_AUDIO_MODEL, updated.openRouterAudioModelId.trim())
+            putString(KEY_OPENROUTER_VIDEO_ENDPOINT, updated.openRouterVideoEndpointUrl.trim())
+            putString(KEY_OPENROUTER_VIDEO_MODEL, updated.openRouterVideoModelId.trim())
             putString(KEY_LLM_API_KEY, updated.llmApiKey.trim())
             putString(
                 KEY_SYSTEM_PROMPT,
@@ -406,6 +414,10 @@ class EncryptedSettingsManager(
         llmEndpointUrl = backend.getString(KEY_LLM_ENDPOINT, AppSettings.DEFAULT_LLM_ENDPOINT),
         llmModelId = backend.getString(KEY_LLM_MODEL, AppSettings.DEFAULT_LLM_MODEL),
         llmFallbackModels = backend.getString(KEY_LLM_FALLBACK_MODELS, AppSettings.DEFAULT_LLM_FALLBACK_MODELS),
+        openRouterAudioEndpointUrl = backend.getString(KEY_OPENROUTER_AUDIO_ENDPOINT, ""),
+        openRouterAudioModelId = backend.getString(KEY_OPENROUTER_AUDIO_MODEL, ""),
+        openRouterVideoEndpointUrl = backend.getString(KEY_OPENROUTER_VIDEO_ENDPOINT, ""),
+        openRouterVideoModelId = backend.getString(KEY_OPENROUTER_VIDEO_MODEL, ""),
         llmApiKey = backend.getString(KEY_LLM_API_KEY, ""),
         systemPrompt = backend.getString(KEY_SYSTEM_PROMPT, AppSettings.DEFAULT_SYSTEM_PROMPT)
             .ifBlank { AppSettings.DEFAULT_SYSTEM_PROMPT },
@@ -501,6 +513,10 @@ class EncryptedSettingsManager(
         private const val KEY_LLM_ENDPOINT = "llm_endpoint_url"
         private const val KEY_LLM_MODEL = "llm_model_id"
         private const val KEY_LLM_FALLBACK_MODELS = "llm_fallback_models"
+        private const val KEY_OPENROUTER_AUDIO_ENDPOINT = "openrouter_audio_endpoint_url"
+        private const val KEY_OPENROUTER_AUDIO_MODEL = "openrouter_audio_model_id"
+        private const val KEY_OPENROUTER_VIDEO_ENDPOINT = "openrouter_video_endpoint_url"
+        private const val KEY_OPENROUTER_VIDEO_MODEL = "openrouter_video_model_id"
         private const val KEY_LLM_API_KEY = "llm_api_key"
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_SEEDED_ADHD_PROMPT_PDF = "seeded_adhd_prompt_pdf"

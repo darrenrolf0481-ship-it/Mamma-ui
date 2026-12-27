@@ -185,6 +185,10 @@ fun SettingsStatusScreen(
     var endpointUrl by drafts.field("llmEndpointUrl", settings.llmEndpointUrl)
     var modelId by drafts.field("llmModelId", settings.llmModelId)
     var fallbackModels by drafts.field("llmFallbackModels", settings.llmFallbackModels)
+    var openRouterAudioEndpointUrl by drafts.field("openRouterAudioEndpointUrl", settings.openRouterAudioEndpointUrl)
+    var openRouterAudioModelId by drafts.field("openRouterAudioModelId", settings.openRouterAudioModelId)
+    var openRouterVideoEndpointUrl by drafts.field("openRouterVideoEndpointUrl", settings.openRouterVideoEndpointUrl)
+    var openRouterVideoModelId by drafts.field("openRouterVideoModelId", settings.openRouterVideoModelId)
     var apiKey by drafts.field("llmApiKey", settings.llmApiKey)
     var systemPrompt by drafts.field("systemPrompt", settings.systemPrompt)
     var showApiKey by rememberSaveable { mutableStateOf(false) }
@@ -725,6 +729,37 @@ fun SettingsStatusScreen(
                         )
                     }
 
+                    OutlinedTextField(
+                        value = openRouterAudioEndpointUrl,
+                        onValueChange = { openRouterAudioEndpointUrl = it },
+                        label = { Text("OpenRouter Audio Endpoint URL (optional)") },
+                        placeholder = { Text("https://openrouter.ai/api/v1/...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_openrouter_audio_endpoint_input"),
+                    )
+                    OutlinedTextField(
+                        value = openRouterAudioModelId,
+                        onValueChange = { openRouterAudioModelId = it },
+                        label = { Text("OpenRouter Audio Model ID (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_openrouter_audio_model_input"),
+                    )
+                    OutlinedTextField(
+                        value = openRouterVideoEndpointUrl,
+                        onValueChange = { openRouterVideoEndpointUrl = it },
+                        label = { Text("OpenRouter Video Endpoint URL (optional)") },
+                        placeholder = { Text("https://openrouter.ai/api/v1/...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_openrouter_video_endpoint_input"),
+                    )
+                    OutlinedTextField(
+                        value = openRouterVideoModelId,
+                        onValueChange = { openRouterVideoModelId = it },
+                        label = { Text("OpenRouter Video Model ID (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_openrouter_video_model_input"),
+                    )
+
                     Button(
                         onClick = {
                             onSaveSettings(
@@ -732,6 +767,10 @@ fun SettingsStatusScreen(
                                     llmEndpointUrl = endpointUrl.trim(),
                                     llmModelId = modelId.trim(),
                                     llmFallbackModels = fallbackModels.trim(),
+                                    openRouterAudioEndpointUrl = openRouterAudioEndpointUrl.trim(),
+                                    openRouterAudioModelId = openRouterAudioModelId.trim(),
+                                    openRouterVideoEndpointUrl = openRouterVideoEndpointUrl.trim(),
+                                    openRouterVideoModelId = openRouterVideoModelId.trim(),
                                     llmApiKey = apiKey.trim(),
                                     systemPrompt = systemPrompt.trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT },
                                     includeMemoryContext = includeMemoryContext,
