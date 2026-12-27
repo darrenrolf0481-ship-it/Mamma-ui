@@ -46,6 +46,7 @@ data class DiscordIncomingMessage(
     val isWebhook: Boolean = false,
     val mentionedUserIds: Set<String> = emptySet(),
     val repliedToAuthorId: String? = null,
+    val messageId: String = "",
 ) {
     val isDm: Boolean
         get() = guildId.isNullOrBlank()

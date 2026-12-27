@@ -477,6 +477,7 @@ class DiscordGatewayClient(
                                 val channelId = (data["channel_id"] as? String).orEmpty()
                                 val guildId = data["guild_id"] as? String
                                 val authorObj = data["author"] as? Map<*, *>
+                                val messageId = (data["id"] as? String).orEmpty()
                                 val authorId = (authorObj?.get("id") as? String).orEmpty()
                                 val isBot = (authorObj?.get("bot") as? Boolean) ?: false
                                 val isWebhook = data["webhook_id"] != null
@@ -501,6 +502,7 @@ class DiscordGatewayClient(
                                         isWebhook = isWebhook,
                                         mentionedUserIds = mentionedUserIds,
                                         repliedToAuthorId = repliedToAuthorId,
+                                        messageId = messageId,
                                     )
                                 )
                             }
