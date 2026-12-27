@@ -59,6 +59,9 @@ interface MemoryDao {
     @Query("SELECT COUNT(*) FROM memories WHERE pinned = 1")
     fun observePinnedCount(): Flow<Int>
 
+    @Query("SELECT * FROM memories WHERE id = :id LIMIT 1")
+    suspend fun findById(id: String): MemoryEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(memory: MemoryEntity)
 

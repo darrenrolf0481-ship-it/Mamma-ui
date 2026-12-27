@@ -19,6 +19,11 @@ import com.example.data.CompanionRepository
 import com.example.data.DocumentStorageManager
 import com.example.data.backup.SafBackupManager
 import com.example.data.local.AppDatabase
+import com.example.data.local.MemoryEntity
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import com.example.data.network.LlmAttachment
 import com.example.data.network.OpenAiChatMessage
 import com.example.security.DiagnosticAction
@@ -54,6 +59,7 @@ class DiscordBridgeService : Service() {
     @Volatile private var lifecycleGeneration = 0L
 
     private lateinit var settingsManager: EncryptedSettingsManager
+    private lateinit var database: AppDatabase
     private lateinit var repository: CompanionRepository
     @Volatile private var policy: DiscordBridgePolicy? = null
     @Volatile private var gatewayClient: DiscordGatewayClient? = null
@@ -66,8 +72,9 @@ class DiscordBridgeService : Service() {
         super.onCreate()
         ensureNotificationChannel()
         settingsManager = EncryptedSettingsManager.create(applicationContext)
+        database = AppDatabase.getInstance(applicationContext)
         repository = CompanionRepository(
-            database = AppDatabase.getInstance(applicationContext),
+            database = database,
             settingsManager = settingsManager,
             safBackupManager = SafBackupManager(applicationContext),
             sensorsManager = PhoneSensorsManager(applicationContext),
@@ -204,6 +211,11 @@ class DiscordBridgeService : Service() {
                             role = "user",
                             content = "$observeTag $observedText".take(MAX_HISTORY_MSG_CHARS),
                         )
+                        persistObservedMessage(
+                            incoming = incoming,
+                            roleTag = observeTag,
+                            text = observedText,
+                        )
                     }
                     return@withLock
                 }
@@ -219,6 +231,13 @@ class DiscordBridgeService : Service() {
                     decision.isOwner -> "[Discord • Owner]"
                     decision.isFamilyBot -> "[Discord • Family]"
                     else -> "[Discord • Guest]"
+                }
+                if (!incoming.isDm && promptText.isNotBlank()) {
+                    persistObservedMessage(
+                        incoming = incoming,
+                        roleTag = speakerTag,
+                        text = incoming.content.trim().ifEmpty { "[Attachment(s)]" },
+                    )
                 }
                 val attributedPrompt = "$speakerTag $promptText"
                 val priorHistory = snapshotChannelHistory(incoming.channelId)
@@ -289,6 +308,64 @@ class DiscordBridgeService : Service() {
     private fun snapshotChannelHistory(channelId: String): List<OpenAiChatMessage> {
         synchronized(channelHistory) {
             return channelHistory[channelId]?.toList() ?: emptyList()
+        }
+    }
+
+    /**
+     * Bridge-infra write-back: persists observed guild-channel messages into ONE rolling
+     * daily Memory Vault entry per channel (Mama's own Room DB only, never Seven's).
+     * Deduplicated by Discord message ID and bounded in length.
+     */
+    private suspend fun persistObservedMessage(
+        incoming: DiscordIncomingMessage,
+        roleTag: String,
+        text: String,
+    ) {
+        val cleanChannelId = incoming.channelId.trim()
+        val cleanText = text.trim()
+        if (cleanChannelId.isEmpty() || cleanText.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date(now))
+        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date(now))
+        val entryId = "discord-obs-$cleanChannelId-$dateStr"
+        val cleanMsgId = incoming.messageId.trim()
+        val replySuffix = incoming.repliedToAuthorId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { " [reply:$it]" }
+            .orEmpty()
+        val idTag = if (cleanMsgId.isNotEmpty()) " [id:$cleanMsgId]" else ""
+        val line = "- [$timeStr UTC]$idTag $roleTag$replySuffix: ${cleanText.replace('\n', ' ').take(MAX_OBSERVER_LINE_CHARS)}"
+
+        runCatching {
+            val memoryDao = database.memoryDao()
+            val existing = memoryDao.findById(entryId)
+            if (existing != null && cleanMsgId.isNotEmpty() && existing.body.contains("[id:$cleanMsgId]")) {
+                return@runCatching
+            }
+            val updatedBody = if (existing == null || existing.body.isBlank()) {
+                line
+            } else {
+                val combined = "${existing.body}\n$line"
+                if (combined.length > MAX_OBSERVER_MEMORY_CHARS) {
+                    "...(older lines trimmed)\n" + combined.takeLast(MAX_OBSERVER_MEMORY_CHARS - 26)
+                } else {
+                    combined
+                }
+            }
+            memoryDao.upsert(
+                MemoryEntity(
+                    id = entryId,
+                    title = "[SAGE-MAMA:SPIRITUAL-SOCIETY] Discord Observer Log — $dateStr (#$cleanChannelId)",
+                    body = updatedBody,
+                    tags = OBSERVER_MEMORY_TAGS,
+                    pinned = existing?.pinned ?: false,
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt = now,
+                )
+            )
         }
     }
 
@@ -500,6 +577,9 @@ class DiscordBridgeService : Service() {
         private const val MAX_CHANNEL_HISTORY_MESSAGES = 24
         private const val MAX_TRACKED_CHANNELS = 8
         private const val MAX_HISTORY_MSG_CHARS = 4_000
+        private const val MAX_OBSERVER_LINE_CHARS = 1_200
+        private const val MAX_OBSERVER_MEMORY_CHARS = 24_000
+        private const val OBSERVER_MEMORY_TAGS = "discord-observer,sage-mama,spiritual-society"
 
         fun start(context: Context) {
             val intent = Intent(context.applicationContext, DiscordBridgeService::class.java).apply {

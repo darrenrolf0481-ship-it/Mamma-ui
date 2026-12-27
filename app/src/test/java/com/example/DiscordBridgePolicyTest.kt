@@ -144,6 +144,42 @@ class DiscordBridgePolicyTest {
     }
 
     @Test
+    fun supportsMultiChannelObserverAllowlist() {
+        val jasonChannelId = "888000000000000008"
+        val multiPolicy = DiscordBridgePolicy(
+            initialConfig = DiscordBridgeConfig(
+                ownerUserId = ownerId,
+                allowedFamilyBotIds = setOf(familyBotId),
+                allowedChannelId = " $allowedChannelId , $jasonChannelId ",
+                selfBotId = selfBotId,
+            )
+        )
+        assertTrue(
+            multiPolicy.evaluateIncoming(
+                DiscordIncomingMessage(jasonChannelId, guildId, unknownUserId, "Quiet hello")
+            ) is DiscordGateDecision.ObserveOnly
+        )
+        assertEquals(
+            DiscordGateDecision.Allow(isOwner = false, isFamilyBot = true),
+            multiPolicy.evaluateIncoming(
+                DiscordIncomingMessage(
+                    channelId = jasonChannelId,
+                    guildId = guildId,
+                    authorId = familyBotId,
+                    content = "<@$selfBotId> check in",
+                    isBot = true,
+                    mentionedUserIds = setOf(selfBotId),
+                )
+            )
+        )
+        assertTrue(
+            multiPolicy.evaluateIncoming(
+                DiscordIncomingMessage(otherChannelId, guildId, ownerId, "Wrong channel")
+            ) is DiscordGateDecision.Ignore
+        )
+    }
+
+    @Test
     fun circuitBreakerBlocksSecondConsecutiveBotTurnAndHumanMessageResets() {
         val policy = createPolicy()
         val botMsg = DiscordIncomingMessage(
