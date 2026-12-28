@@ -130,6 +130,7 @@ class MamaCorePromptTest {
             pinned = true,
             createdAt = 1L,
             updatedAt = 2L,
+            provenance = com.example.data.local.Provenance.VERIFIED.name,
         )
         val regularMem = MemoryEntity(
             id = "ep-999",
@@ -154,11 +155,13 @@ class MamaCorePromptTest {
         assertTrue(prompt.contains("THE NEURO-DYNAMIC SPECTRUM / ADHD CORE"))
         assertTrue(prompt.contains("[HIGH-PRIORITY MANUAL OVERRIDE WEIGHTING"))
         assertTrue(prompt.contains("[ACTIVE MANUAL OVERRIDE TRIGGERED BY ARCHITECT: \"Goggles On\" => THE INVESTIGATOR"))
-        // Core identity memory is kept intact (not sliced at 600 chars)
+        // Verified core identity memory is kept intact (untruncated)
         assertTrue(prompt.contains(longIdentityBody.trim()))
-        // Regular non-identity memories still obey the 600-char context cap
-        assertFalse(prompt.contains("X".repeat(601)))
-        assertTrue(prompt.contains("X".repeat(600)))
+        // Regular non-identity memories obey the MIGRATION_3_4_SECURITY 400-char cap + truncation marker
+        val cap = com.example.data.local.SecurityContextPolicy.MAX_MEMORY_PROMPT_BODY_CHARS
+        assertFalse(prompt.contains("X".repeat(cap + 1)))
+        assertTrue(prompt.contains("X".repeat(cap)))
+        assertTrue(prompt.contains("[TRUNCATED id=ep-999 original=900 chars shown=$cap chars"))
     }
 
     @Test

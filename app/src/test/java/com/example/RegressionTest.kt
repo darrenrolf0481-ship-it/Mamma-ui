@@ -76,7 +76,11 @@ class RegressionTest {
         policy.refreshAccess(DiscordBridgeConfig("owner", setOf("self"), "new"))
         val message = DiscordIncomingMessage("old", "guild", "owner", "hello")
         assertTrue(policy.evaluateIncoming(message) is DiscordGateDecision.Ignore)
-        assertTrue(policy.evaluateIncoming(message.copy(channelId = "new")) is DiscordGateDecision.Allow)
+        assertTrue(policy.evaluateIncoming(message.copy(channelId = "new")) is DiscordGateDecision.ObserveOnly)
+        assertTrue(
+            policy.evaluateIncoming(message.copy(channelId = "new", mentionedUserIds = setOf("self")))
+                is DiscordGateDecision.Allow
+        )
         assertTrue(policy.evaluateIncoming(message.copy(channelId = "new", authorId = "self")) is DiscordGateDecision.Ignore)
     }
 

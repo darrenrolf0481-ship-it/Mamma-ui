@@ -246,6 +246,7 @@ class DiscordBridgeService : Service() {
                     incomingText = attributedPrompt,
                     attachments = mediaAttachments,
                     historyMessages = priorHistory,
+                    isOwnerPrivate = decision.isOwner && incoming.isDm,
                 )
                 val rawReply = if (replyResult.isSuccess) {
                     replyResult.getOrThrow()
@@ -337,7 +338,8 @@ class DiscordBridgeService : Service() {
             ?.let { " [reply:$it]" }
             .orEmpty()
         val idTag = if (cleanMsgId.isNotEmpty()) " [id:$cleanMsgId]" else ""
-        val line = "- [$timeStr UTC]$idTag $roleTag$replySuffix: ${cleanText.replace('\n', ' ').take(MAX_OBSERVER_LINE_CHARS)}"
+        val sanitizedText = cleanText.replace(Regex("[\\r\\n]+"), " ").take(MAX_OBSERVER_LINE_CHARS)
+        val line = "- [$timeStr UTC]$idTag $roleTag$replySuffix: $sanitizedText"
 
         runCatching {
             val memoryDao = database.memoryDao()
@@ -350,7 +352,10 @@ class DiscordBridgeService : Service() {
             } else {
                 val combined = "${existing.body}\n$line"
                 if (combined.length > MAX_OBSERVER_MEMORY_CHARS) {
-                    "...(older lines trimmed)\n" + combined.takeLast(MAX_OBSERVER_MEMORY_CHARS - 26)
+                    val prefix = "...(older lines trimmed)\n"
+                    val tail = combined.takeLast(MAX_OBSERVER_MEMORY_CHARS - prefix.length)
+                    val firstNewline = tail.indexOf('\n')
+                    prefix + if (firstNewline >= 0) tail.substring(firstNewline + 1) else tail
                 } else {
                     combined
                 }
@@ -364,6 +369,10 @@ class DiscordBridgeService : Service() {
                     pinned = existing?.pinned ?: false,
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now,
+                    provenance = existing?.provenance ?: com.example.data.local.Provenance.PRESENTED_UNVERIFIED.name,
+                    isQuarantined = existing?.isQuarantined ?: false,
+                    quarantinedAt = existing?.quarantinedAt,
+                    quarantineReason = existing?.quarantineReason,
                 )
             )
         }
