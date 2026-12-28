@@ -323,6 +323,7 @@ class CompanionRepository(
         attachments: List<LlmAttachment> = emptyList(),
         historyMessages: List<OpenAiChatMessage> = emptyList(),
         isOwnerPrivate: Boolean = false,
+        conversationIdentity: com.example.discord.ConversationIdentity? = null,
     ): Result<String> {
         val trimmed = incomingText.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return Result.success("")
@@ -371,7 +372,12 @@ class CompanionRepository(
         }
 
         val relevantContext = withContext(Dispatchers.Default) {
-            buildLocalContextPrompt(prompt, currentSettings, audience = audience)
+            buildLocalContextPrompt(
+                prompt,
+                currentSettings,
+                audience = audience,
+                conversationIdentity = conversationIdentity,
+            )
         }
         val outgoingMessages = buildList {
             add(OpenAiChatMessage(role = "system", content = relevantContext))
@@ -1861,6 +1867,7 @@ class CompanionRepository(
         userPrompt: String,
         currentSettings: AppSettings,
         audience: DiscordMemoryAudience = DiscordMemoryAudience.OWNER_PRIVATE,
+        conversationIdentity: com.example.discord.ConversationIdentity? = null,
     ): String {
         val isOwnerPrivate = audience == DiscordMemoryAudience.OWNER_PRIVATE
         val allMemories = if (currentSettings.includeMemoryContext) {
@@ -1974,7 +1981,7 @@ class CompanionRepository(
         val liveBio = appContext?.let { ctx ->
             runCatching { com.example.bio.MammaBrainHost.getOrCreate(ctx).formatLiveBioContext() }.getOrNull()
         }.orEmpty()
-        val promptText = formatSystemContextPrompt(
+        val basePromptText = formatSystemContextPrompt(
             currentSettings = currentSettings,
             localMemories = pinned + matched,
             supermemoryHits = supermemoryHits,
@@ -1985,6 +1992,11 @@ class CompanionRepository(
             userPrompt = userPrompt,
             liveBioContext = liveBio,
         )
+        val promptText = if (conversationIdentity != null) {
+            "$basePromptText\n\n${conversationIdentity.toContextBlock()}"
+        } else {
+            basePromptText
+        }
         runCatching {
             val includedJson = (pinned + matched).joinToString(",", prefix = "[", postfix = "]") { m ->
                 val allowFull = isCoreIdentityMemory(m) && m.provenance == com.example.data.local.Provenance.VERIFIED.name
