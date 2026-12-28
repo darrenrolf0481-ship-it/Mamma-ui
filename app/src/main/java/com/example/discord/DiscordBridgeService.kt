@@ -26,6 +26,9 @@ import java.util.Locale
 import java.util.TimeZone
 import com.example.data.network.LlmAttachment
 import com.example.data.network.OpenAiChatMessage
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import java.io.File
 import com.example.security.DiagnosticAction
 import com.example.security.EncryptedSettingsManager
 import com.example.sensors.PhoneSensorsManager
@@ -51,7 +54,15 @@ class DiscordBridgeService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val messageMutex = Mutex()
-    private val channelHistory = LinkedHashMap<String, ArrayDeque<OpenAiChatMessage>>()
+    private val channelHistory = LinkedHashMap<String, ArrayDeque<PersistedHistoryEntry>>()
+    private val historyMoshi: Moshi = Moshi.Builder().build()
+    private val historyMapType = Types.newParameterizedType(
+        Map::class.java,
+        String::class.java,
+        Types.newParameterizedType(List::class.java, Map::class.java),
+    )
+    private val historyAdapter = historyMoshi.adapter<Map<String, List<Map<String, String>>>>(historyMapType)
+    private var historyLoaded = false
     // Serializes connect/disconnect transitions. The settings collector and onStartCommand
     // both drive the lifecycle; without this they can overlap and swap client/policy/token
     // mid-teardown. A monotonically increasing generation lets superseded requests no-op.
@@ -197,11 +208,17 @@ class DiscordBridgeService : Service() {
                 activePolicy.refreshAccess(config)
                 val decision = activePolicy.evaluateIncoming(incoming)
                 if (decision is DiscordGateDecision.ObserveOnly) {
-                    val observeTag = when {
-                        decision.isOwner -> "[Discord • Owner]"
-                        decision.isFamilyBot -> "[Discord • Family]"
-                        else -> "[Discord • Guest]"
-                    }
+                    val observeTag = DiscordBridgePolicy.formatSpeakerTag(
+                        isOwner = decision.isOwner,
+                        isFamilyBot = decision.isFamilyBot,
+                        authorDisplayName = incoming.authorDisplayName,
+                        authorId = incoming.authorId,
+                        channelId = incoming.channelId,
+                    )
+                    val observedRole = DiscordBridgePolicy.resolveSpeakerRole(
+                        isOwner = decision.isOwner,
+                        isFamilyBot = decision.isFamilyBot,
+                    )
                     val observedText = incoming.content.trim().ifEmpty {
                         if (incoming.attachments.isNotEmpty()) "[Attachment(s)]" else ""
                     }
@@ -210,6 +227,9 @@ class DiscordBridgeService : Service() {
                             channelId = incoming.channelId,
                             role = "user",
                             content = "$observeTag $observedText".take(MAX_HISTORY_MSG_CHARS),
+                            authorId = incoming.authorId.trim(),
+                            authorName = DiscordBridgePolicy.sanitizeSpeakerName(incoming.authorDisplayName),
+                            authorRole = observedRole.label,
                         )
                         persistObservedMessage(
                             incoming = incoming,
@@ -227,11 +247,25 @@ class DiscordBridgeService : Service() {
                 val (promptText, mediaAttachments) = prepareIncomingForLlm(client, incoming)
                 if (promptText.isBlank() && mediaAttachments.isEmpty()) return@withLock
 
-                val speakerTag = when {
-                    decision.isOwner -> "[Discord • Owner]"
-                    decision.isFamilyBot -> "[Discord • Family]"
-                    else -> "[Discord • Guest]"
-                }
+                val speakerRole = DiscordBridgePolicy.resolveSpeakerRole(
+                    isOwner = decision.isOwner,
+                    isFamilyBot = decision.isFamilyBot,
+                )
+                val speakerTag = DiscordBridgePolicy.formatSpeakerTag(
+                    isOwner = decision.isOwner,
+                    isFamilyBot = decision.isFamilyBot,
+                    authorDisplayName = incoming.authorDisplayName,
+                    authorId = incoming.authorId,
+                    channelId = incoming.channelId,
+                )
+                val conversationIdentity = ConversationIdentity(
+                    speakerId = incoming.authorId.trim(),
+                    speakerName = DiscordBridgePolicy.sanitizeSpeakerName(incoming.authorDisplayName),
+                    speakerRole = speakerRole,
+                    channelId = incoming.channelId.trim(),
+                    isDm = incoming.isDm,
+                    parentChannelId = incoming.parentChannelId?.trim()?.takeIf { it.isNotEmpty() },
+                )
                 if (!incoming.isDm && promptText.isNotBlank()) {
                     persistObservedMessage(
                         incoming = incoming,
@@ -247,6 +281,7 @@ class DiscordBridgeService : Service() {
                     attachments = mediaAttachments,
                     historyMessages = priorHistory,
                     isOwnerPrivate = decision.isOwner && incoming.isDm,
+                    conversationIdentity = conversationIdentity,
                 )
                 val rawReply = if (replyResult.isSuccess) {
                     replyResult.getOrThrow()
@@ -294,6 +329,9 @@ class DiscordBridgeService : Service() {
                             channelId = incoming.channelId,
                             userSummary = attributedPrompt.take(MAX_HISTORY_MSG_CHARS),
                             assistantReply = chunks.joinToString("\n").take(MAX_HISTORY_MSG_CHARS),
+                            authorId = conversationIdentity.speakerId,
+                            authorName = conversationIdentity.speakerName,
+                            authorRole = conversationIdentity.speakerRole.label,
                         )
                     }
                     activePolicy.recordBotReplySent(
@@ -306,9 +344,58 @@ class DiscordBridgeService : Service() {
         }
     }
 
+    private fun historyFile(): File = File(filesDir, HISTORY_FILE_NAME)
+
+    private fun ensureHistoryLoadedLocked() {
+        if (historyLoaded) return
+        historyLoaded = true
+        val file = historyFile()
+        if (!file.exists()) return
+        runCatching {
+            val raw = file.readText(Charsets.UTF_8)
+            val decoded = historyAdapter.fromJson(raw) ?: return
+            for ((channelId, entries) in decoded) {
+                if (channelId.isBlank()) continue
+                val deque = ArrayDeque<PersistedHistoryEntry>()
+                for (entry in entries.takeLast(MAX_CHANNEL_HISTORY_MESSAGES)) {
+                    val parsed = PersistedHistoryEntry.fromMap(entry, fallbackChannelId = channelId) ?: continue
+                    deque.addLast(parsed.copy(content = parsed.content.take(MAX_HISTORY_MSG_CHARS)))
+                }
+                if (deque.isNotEmpty()) {
+                    channelHistory[channelId] = deque
+                }
+            }
+            while (channelHistory.size > MAX_TRACKED_CHANNELS) {
+                val oldestKey = channelHistory.keys.firstOrNull() ?: break
+                channelHistory.remove(oldestKey)
+            }
+        }
+    }
+
+    private fun persistHistoryLocked() {
+        runCatching {
+            val payload = LinkedHashMap<String, List<Map<String, String>>>()
+            for ((channelId, deque) in channelHistory) {
+                payload[channelId] = deque.map { msg ->
+                    msg.copy(content = msg.content.take(MAX_HISTORY_MSG_CHARS)).toMap()
+                }
+            }
+            val target = historyFile()
+            val temp = File(filesDir, "$HISTORY_FILE_NAME.tmp")
+            temp.writeText(historyAdapter.toJson(payload), Charsets.UTF_8)
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+        }
+    }
+
     private fun snapshotChannelHistory(channelId: String): List<OpenAiChatMessage> {
         synchronized(channelHistory) {
-            return channelHistory[channelId]?.toList() ?: emptyList()
+            ensureHistoryLoadedLocked()
+            return channelHistory[channelId]?.map { entry ->
+                OpenAiChatMessage(role = entry.role, content = entry.content)
+            } ?: emptyList()
         }
     }
 
@@ -378,10 +465,27 @@ class DiscordBridgeService : Service() {
         }
     }
 
-    private fun appendSingleChannelMessage(channelId: String, role: String, content: String) {
+    private fun appendSingleChannelMessage(
+        channelId: String,
+        role: String,
+        content: String,
+        authorId: String = "",
+        authorName: String = "",
+        authorRole: String = "",
+    ) {
         synchronized(channelHistory) {
+            ensureHistoryLoadedLocked()
             val deque = channelHistory.getOrPut(channelId) { ArrayDeque() }
-            deque.addLast(OpenAiChatMessage(role = role, content = content))
+            deque.addLast(
+                PersistedHistoryEntry(
+                    role = role,
+                    content = content,
+                    authorId = authorId,
+                    authorName = authorName,
+                    authorRole = authorRole,
+                    channelId = channelId,
+                )
+            )
             while (deque.size > MAX_CHANNEL_HISTORY_MESSAGES) {
                 deque.removeFirst()
             }
@@ -389,14 +493,41 @@ class DiscordBridgeService : Service() {
                 val oldestKey = channelHistory.keys.firstOrNull() ?: break
                 channelHistory.remove(oldestKey)
             }
+            persistHistoryLocked()
         }
     }
 
-    private fun appendChannelHistory(channelId: String, userSummary: String, assistantReply: String) {
+    private fun appendChannelHistory(
+        channelId: String,
+        userSummary: String,
+        assistantReply: String,
+        authorId: String = "",
+        authorName: String = "",
+        authorRole: String = "",
+    ) {
         synchronized(channelHistory) {
+            ensureHistoryLoadedLocked()
             val deque = channelHistory.getOrPut(channelId) { ArrayDeque() }
-            deque.addLast(OpenAiChatMessage(role = "user", content = userSummary))
-            deque.addLast(OpenAiChatMessage(role = "assistant", content = assistantReply))
+            deque.addLast(
+                PersistedHistoryEntry(
+                    role = "user",
+                    content = userSummary,
+                    authorId = authorId,
+                    authorName = authorName,
+                    authorRole = authorRole,
+                    channelId = channelId,
+                )
+            )
+            deque.addLast(
+                PersistedHistoryEntry(
+                    role = "assistant",
+                    content = assistantReply,
+                    authorId = "",
+                    authorName = "Mama",
+                    authorRole = "self",
+                    channelId = channelId,
+                )
+            )
             while (deque.size > MAX_CHANNEL_HISTORY_MESSAGES) {
                 deque.removeFirst()
             }
@@ -404,6 +535,7 @@ class DiscordBridgeService : Service() {
                 val oldestKey = channelHistory.keys.firstOrNull() ?: break
                 channelHistory.remove(oldestKey)
             }
+            persistHistoryLocked()
         }
     }
 
@@ -488,7 +620,6 @@ class DiscordBridgeService : Service() {
         gatewayClient = null
         policy = null
         sessionToken = ""
-        synchronized(channelHistory) { channelHistory.clear() }
         DiscordBridgeStateHolder.update(finalState)
         if (hadClient && !hasRecordedDisconnect) {
             hasRecordedDisconnect = true
@@ -589,6 +720,7 @@ class DiscordBridgeService : Service() {
         private const val MAX_OBSERVER_LINE_CHARS = 1_200
         private const val MAX_OBSERVER_MEMORY_CHARS = 24_000
         private const val OBSERVER_MEMORY_TAGS = "discord-observer,sage-mama,spiritual-society"
+        private const val HISTORY_FILE_NAME = "discord_channel_history.json"
 
         fun start(context: Context) {
             val intent = Intent(context.applicationContext, DiscordBridgeService::class.java).apply {

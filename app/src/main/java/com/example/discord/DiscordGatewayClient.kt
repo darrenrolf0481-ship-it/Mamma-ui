@@ -477,8 +477,15 @@ class DiscordGatewayClient(
                                 val channelId = (data["channel_id"] as? String).orEmpty()
                                 val guildId = data["guild_id"] as? String
                                 val authorObj = data["author"] as? Map<*, *>
+                                val memberObj = data["member"] as? Map<*, *>
                                 val messageId = (data["id"] as? String).orEmpty()
                                 val authorId = (authorObj?.get("id") as? String).orEmpty()
+                                val authorDisplayName = DiscordBridgePolicy.sanitizeSpeakerName(
+                                    (memberObj?.get("nick") as? String)?.takeIf { it.isNotBlank() }
+                                        ?: (authorObj?.get("global_name") as? String)?.takeIf { it.isNotBlank() }
+                                        ?: (authorObj?.get("username") as? String).orEmpty()
+                                )
+                                val parentChannelId = (data["channel"] as? Map<*, *>)?.get("parent_id") as? String
                                 val isBot = (authorObj?.get("bot") as? Boolean) ?: false
                                 val isWebhook = data["webhook_id"] != null
                                 val mentionedUserIds = (data["mentions"] as? List<*>)
@@ -503,6 +510,8 @@ class DiscordGatewayClient(
                                         mentionedUserIds = mentionedUserIds,
                                         repliedToAuthorId = repliedToAuthorId,
                                         messageId = messageId,
+                                        authorDisplayName = authorDisplayName,
+                                        parentChannelId = parentChannelId,
                                     )
                                 )
                             }

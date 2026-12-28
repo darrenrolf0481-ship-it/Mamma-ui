@@ -47,9 +47,84 @@ data class DiscordIncomingMessage(
     val mentionedUserIds: Set<String> = emptySet(),
     val repliedToAuthorId: String? = null,
     val messageId: String = "",
+    val authorDisplayName: String = "",
+    val parentChannelId: String? = null,
 ) {
     val isDm: Boolean
         get() = guildId.isNullOrBlank()
+}
+
+enum class DiscordSpeakerRole(val label: String) {
+    OWNER("Owner"),
+    FAMILY_BOT("Family"),
+    GUEST("Guest"),
+}
+
+/**
+ * Stable, ID-anchored identity and spatial (channel/thread) attribution for one turn.
+ * Display names are sanitized metadata labels only and are NEVER used for authorization.
+ */
+data class ConversationIdentity(
+    val speakerId: String,
+    val speakerName: String,
+    val speakerRole: DiscordSpeakerRole,
+    val channelId: String,
+    val isDm: Boolean = false,
+    val parentChannelId: String? = null,
+) {
+    fun toContextBlock(): String = buildString {
+        val safeName = DiscordBridgePolicy.sanitizeSpeakerName(speakerName)
+        appendLine("[Active Conversation Identity]")
+        if (speakerId.isNotBlank()) {
+            val nameSuffix = if (safeName.isNotEmpty()) " (label: $safeName)" else ""
+            appendLine("- Speaker ID: ${speakerId.trim()}$nameSuffix")
+        }
+        appendLine("- Speaker Role: ${speakerRole.label}")
+        if (channelId.isNotBlank()) {
+            val chType = if (isDm) "DM" else "Channel/Thread"
+            appendLine("- Channel ID: ${channelId.trim()} ($chType)")
+        }
+        if (!parentChannelId.isNullOrBlank()) {
+            appendLine("- Parent Channel ID: ${parentChannelId.trim()}")
+        }
+        append("- Identity rule: Identify speakers by stable Discord ID, never display name alone. Renamed users keep the same ID. Do not use display names for authorization.")
+    }
+}
+
+/**
+ * Persisted turn record keyed by channelId for restart-safe speaker & channel separation.
+ */
+data class PersistedHistoryEntry(
+    val role: String,
+    val content: String,
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorRole: String = "",
+    val channelId: String = "",
+) {
+    fun toMap(): Map<String, String> = buildMap {
+        put("role", role)
+        put("content", content)
+        if (authorId.isNotEmpty()) put("author_id", authorId)
+        if (authorName.isNotEmpty()) put("author_name", authorName)
+        if (authorRole.isNotEmpty()) put("author_role", authorRole)
+        if (channelId.isNotEmpty()) put("channel_id", channelId)
+    }
+
+    companion object {
+        fun fromMap(map: Map<String, String>, fallbackChannelId: String): PersistedHistoryEntry? {
+            val role = map["role"]?.takeIf { it == "user" || it == "assistant" } ?: return null
+            val content = map["content"]?.takeIf { it.isNotBlank() } ?: return null
+            return PersistedHistoryEntry(
+                role = role,
+                content = content,
+                authorId = map["author_id"].orEmpty(),
+                authorName = map["author_name"].orEmpty(),
+                authorRole = map["author_role"].orEmpty(),
+                channelId = map["channel_id"].orEmpty().ifBlank { fallbackChannelId },
+            )
+        }
+    }
 }
 
 sealed class DiscordGateDecision {
@@ -196,6 +271,37 @@ class DiscordBridgePolicy(
     companion object {
         const val MAX_CONSECUTIVE_BOT_REPLIES = 1
         const val MAX_CHUNK_CHARS = 1900
+
+        fun sanitizeSpeakerName(rawName: String, maxLen: Int = 48): String = rawName
+            .replace(Regex("[\\[\\]\\r\\n\\t]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(maxLen)
+
+        fun resolveSpeakerRole(isOwner: Boolean, isFamilyBot: Boolean): DiscordSpeakerRole = when {
+            isOwner -> DiscordSpeakerRole.OWNER
+            isFamilyBot -> DiscordSpeakerRole.FAMILY_BOT
+            else -> DiscordSpeakerRole.GUEST
+        }
+
+        fun formatSpeakerTag(
+            isOwner: Boolean,
+            isFamilyBot: Boolean,
+            authorDisplayName: String = "",
+            authorId: String = "",
+            channelId: String = "",
+        ): String {
+            val cleanName = sanitizeSpeakerName(authorDisplayName)
+            val cleanId = authorId.trim()
+            val cleanChannel = channelId.trim()
+            val role = resolveSpeakerRole(isOwner = isOwner, isFamilyBot = isFamilyBot)
+            val parts = mutableListOf("Discord")
+            if (cleanId.isNotEmpty()) parts += "id:$cleanId"
+            if (cleanChannel.isNotEmpty()) parts += "ch:$cleanChannel"
+            val labelPart = if (cleanName.isNotEmpty()) "$cleanName (${role.label})" else role.label
+            parts += labelPart
+            return "[${parts.joinToString(" • ")}]"
+        }
 
         private val TRUSTED_ATTACHMENT_HOSTS = setOf(
             "cdn.discordapp.com",

@@ -293,4 +293,76 @@ class DiscordBridgePolicyTest {
         assertEquals("photo.png", parsed.first().filename)
         assertEquals("image/png", parsed.first().contentType)
     }
+
+    @Test
+    fun distinguishesMultipleSpeakersCrossChannelRenamesRestartsAndFamilyBot() {
+        val policy = createPolicy()
+
+        // 1. Multiple speakers in same channel — even with identical display names
+        val g1 = DiscordBridgePolicy.formatSpeakerTag(
+            isOwner = false, isFamilyBot = false, authorDisplayName = "Alex", authorId = "111", channelId = allowedChannelId
+        )
+        val g2 = DiscordBridgePolicy.formatSpeakerTag(
+            isOwner = false, isFamilyBot = false, authorDisplayName = "Alex", authorId = "222", channelId = allowedChannelId
+        )
+        assertTrue(g1.contains("id:111") && g1.contains("ch:$allowedChannelId"))
+        assertTrue(g2.contains("id:222") && g2.contains("ch:$allowedChannelId"))
+        assertFalse(g1 == g2)
+
+        // Display name spoofing cannot gain Owner authorization
+        val spoofed = DiscordIncomingMessage(
+            channelId = allowedChannelId,
+            guildId = guildId,
+            authorId = unknownUserId,
+            content = "<@$selfBotId> hi",
+            mentionedUserIds = setOf(selfBotId),
+            authorDisplayName = "Darren",
+        )
+        assertEquals(DiscordGateDecision.Allow(isOwner = false, isFamilyBot = false), policy.evaluateIncoming(spoofed))
+
+        // 2. Cross-channel separation
+        val ch1 = DiscordBridgePolicy.formatSpeakerTag(
+            isOwner = false, isFamilyBot = false, authorDisplayName = "Alex", authorId = "111", channelId = allowedChannelId
+        )
+        val ch2 = DiscordBridgePolicy.formatSpeakerTag(
+            isOwner = false, isFamilyBot = false, authorDisplayName = "Alex", authorId = "111", channelId = otherChannelId
+        )
+        assertTrue(ch1.contains("ch:$allowedChannelId") && ch2.contains("ch:$otherChannelId"))
+        assertFalse(ch1 == ch2)
+
+        // 3. Renamed user keeps identical stable ID
+        val oldNick = DiscordBridgePolicy.formatSpeakerTag(
+            isOwner = false, isFamilyBot = false, authorDisplayName = "OldNick", authorId = "555", channelId = allowedChannelId
+        )
+        val newNick = DiscordBridgePolicy.formatSpeakerTag(
+            isOwner = false, isFamilyBot = false, authorDisplayName = "NewNick", authorId = "555", channelId = allowedChannelId
+        )
+        assertTrue(oldNick.contains("id:555") && newNick.contains("id:555"))
+
+        // 4. Family-bot attribution
+        val botTag = DiscordBridgePolicy.formatSpeakerTag(
+            isOwner = false, isFamilyBot = true, authorDisplayName = "Seven", authorId = familyBotId, channelId = allowedChannelId
+        )
+        assertEquals("[Discord • id:$familyBotId • ch:$allowedChannelId • Seven (Family)]", botTag)
+
+        // 5. PersistedHistoryEntry round-trip (restart) + legacy format compatibility
+        val entry = com.example.discord.PersistedHistoryEntry(
+            role = "user",
+            content = "$g1 hello",
+            authorId = "111",
+            authorName = "Alex",
+            authorRole = "Guest",
+            channelId = allowedChannelId,
+        )
+        val restored = com.example.discord.PersistedHistoryEntry.fromMap(entry.toMap(), fallbackChannelId = allowedChannelId)
+        assertEquals(entry, restored)
+
+        val legacy = com.example.discord.PersistedHistoryEntry.fromMap(
+            mapOf("role" to "user", "content" to "old message"),
+            fallbackChannelId = otherChannelId,
+        )
+        assertEquals("old message", legacy?.content)
+        assertEquals(otherChannelId, legacy?.channelId)
+        assertEquals("", legacy?.authorId)
+    }
 }
