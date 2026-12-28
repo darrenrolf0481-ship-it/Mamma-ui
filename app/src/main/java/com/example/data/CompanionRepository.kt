@@ -134,6 +134,8 @@ class CompanionRepository(
         archiveAndTrimDiagnosticLogs()
     }
 
+    @Volatile private var diagnosticArchiveSeq: Long = 0L
+
     internal suspend fun archiveAndTrimDiagnosticLogs(
         archiveWriter: com.example.data.local.AuditArchiveWriter = com.example.data.local.AtomicGzipArchiveWriter,
         archiveDirOverride: java.io.File? = null,
@@ -156,7 +158,7 @@ class CompanionRepository(
         val lines = older.map { row ->
             """{"id":${row.id},"timestamp":${row.timestamp},"action":${com.example.data.local.SecurityContextPolicy.jsonEscape(row.action)},"ok":${row.ok}}"""
         }
-        val fileName = "diagnostic_logs_${nowMs}.jsonl.gz"
+        val fileName = "diagnostic_logs_${nowMs}_${++diagnosticArchiveSeq}.jsonl.gz"
         val ok = archiveWriter.writeCompressedJsonl(dir, fileName, lines)
         if (!ok) {
             database.auditMetaDao().upsert(
@@ -320,12 +322,34 @@ class CompanionRepository(
         incomingText: String,
         attachments: List<LlmAttachment> = emptyList(),
         historyMessages: List<OpenAiChatMessage> = emptyList(),
+        isOwnerPrivate: Boolean = false,
     ): Result<String> {
         val trimmed = incomingText.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return Result.success("")
         val prompt = trimmed.ifEmpty { "Please analyze the attached file(s)." }
 
-        val currentSettings = settingsManager.current()
+        val rawSettings = settingsManager.current()
+        val audience = if (isOwnerPrivate) {
+            DiscordMemoryAudience.OWNER_PRIVATE
+        } else {
+            DiscordMemoryAudience.DISCORD_SHARED_CHANNEL
+        }
+        val currentSettings = if (isOwnerPrivate) {
+            rawSettings.copy(mcpEnabled = false)
+        } else {
+            rawSettings.copy(
+                mcpEnabled = false,
+                includeMemoryContext = rawSettings.includeMemoryContext,
+                includeJournalContext = false,
+                supermemoryEnabled = false,
+                githubEnabled = false,
+                geminiNotebookToolsEnabled = false,
+                sensorStatusEnabled = false,
+                sensorLocationEnabled = false,
+                sensorSpeechEnabled = false,
+                sensorCameraEnabled = false,
+            )
+        }
         val endpointCheck = EndpointValidator.validateLlmEndpoint(currentSettings.llmEndpointUrl)
         if (endpointCheck !is UrlValidationResult.Valid) {
             recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
@@ -347,7 +371,7 @@ class CompanionRepository(
         }
 
         val relevantContext = withContext(Dispatchers.Default) {
-            buildLocalContextPrompt(prompt, currentSettings)
+            buildLocalContextPrompt(prompt, currentSettings, audience = audience)
         }
         val outgoingMessages = buildList {
             add(OpenAiChatMessage(role = "system", content = relevantContext))
@@ -357,7 +381,7 @@ class CompanionRepository(
 
         val orchestrator = ToolCallingOrchestrator(
             gateway = llmClient,
-            env = createToolExecutionEnvironment(),
+            env = createToolExecutionEnvironment(audience = audience),
         )
         return orchestrator.runConversation(
             settings = currentSettings,
@@ -367,7 +391,7 @@ class CompanionRepository(
                 rawReply = rawReply,
                 current = settingsManager.current().avatar,
             )
-            if (parsed.avatarChanged) {
+            if (isOwnerPrivate && parsed.avatarChanged) {
                 settingsManager.update { it.copy(avatar = parsed.updatedAvatar) }
                 recordDiagnostic(DiagnosticAction.AVATAR_UPDATE, ok = true)
             }
@@ -391,14 +415,19 @@ class CompanionRepository(
             .distinct()
             .joinToString(", ")
 
+        val existing = existingId?.let { database.memoryDao().findById(it) }
         val entity = MemoryEntity(
             id = existingId ?: UUID.randomUUID().toString(),
             title = title.trim(),
             body = body.trim(),
             tags = normalizedTags,
             pinned = pinned,
-            createdAt = existingCreatedAt ?: now,
+            createdAt = existingCreatedAt ?: existing?.createdAt ?: now,
             updatedAt = now,
+            provenance = existing?.provenance ?: com.example.data.local.Provenance.PRESENTED_UNVERIFIED.name,
+            isQuarantined = existing?.isQuarantined ?: false,
+            quarantinedAt = existing?.quarantinedAt,
+            quarantineReason = existing?.quarantineReason,
         )
         database.memoryDao().upsert(entity)
         recordDiagnostic(
@@ -1239,15 +1268,49 @@ class CompanionRepository(
         return result
     }
 
+    enum class DiscordMemoryAudience {
+        OWNER_PRIVATE,
+        DISCORD_SHARED_CHANNEL,
+    }
+
+    private fun isMemoryVisibleForAudience(
+        memory: MemoryEntity,
+        audience: DiscordMemoryAudience,
+    ): Boolean {
+        if (audience == DiscordMemoryAudience.OWNER_PRIVATE) return true
+        val normalizedTags = memory.tags
+            .split(",")
+            .map { it.trim().lowercase(java.util.Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (normalizedTags.any { it in PRIVATE_MEMORY_TAGS }) return false
+        if (normalizedTags.any { it in PUBLIC_IDENTITY_TAGS } || isCoreIdentityMemory(memory)) {
+            return true
+        }
+        val haystack = "${memory.title} ${memory.tags}".lowercase(java.util.Locale.US)
+        return haystack.contains("[sage-mama:spiritual-society]") ||
+            "discord-observer" in normalizedTags
+    }
+
     internal fun createToolExecutionEnvironment(
         transient: TransientLocation = TransientLocation(),
+        audience: DiscordMemoryAudience = DiscordMemoryAudience.OWNER_PRIVATE,
     ): ToolExecutionEnvironment = object : ToolExecutionEnvironment {
+        private val isOwnerPrivate = audience == DiscordMemoryAudience.OWNER_PRIVATE
+
         override suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean) {
             this@CompanionRepository.recordDiagnostic(action, ok)
         }
 
         override suspend fun memorySearch(query: String, limit: Int): String {
-            val all = database.memoryDao().getAllOnce()
+            val all = database.memoryDao().getAllOnce().filter { memory ->
+                com.example.data.local.SecurityContextPolicy.evaluateEligibility(
+                    id = memory.id,
+                    provenanceRaw = memory.provenance,
+                    isQuarantined = memory.isQuarantined,
+                ) !is com.example.data.local.EligibilityDecision.Exclude &&
+                    isMemoryVisibleForAudience(memory, audience)
+            }
             val tokens = query.lowercase()
                 .split(Regex("[^a-z0-9]+"))
                 .filter { it.length >= 2 }
@@ -1272,7 +1335,8 @@ class CompanionRepository(
             val effectiveTag = currentSettings.supermemoryContainerTag
                 .trim()
                 .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
-            val supermemoryReady = currentSettings.supermemoryEnabled &&
+            val supermemoryReady = isOwnerPrivate &&
+                currentSettings.supermemoryEnabled &&
                 currentSettings.supermemoryApiKey.isNotBlank() &&
                 EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid &&
                 !ToolCallingOrchestrator.isOtherCompanionTag(effectiveTag)
@@ -1289,9 +1353,15 @@ class CompanionRepository(
                 emptyList()
             }
 
-            val journalMatches = if (currentSettings.includeJournalContext) {
+            val journalMatches = if (isOwnerPrivate && currentSettings.includeJournalContext) {
                 matchLocalJournals(
-                    allJournals = database.journalDao().getAllOnce(),
+                    allJournals = database.journalDao().getAllOnce().filter { j ->
+                        com.example.data.local.SecurityContextPolicy.evaluateEligibility(
+                            id = j.date,
+                            provenanceRaw = j.provenance,
+                            isQuarantined = j.isQuarantined,
+                        ) !is com.example.data.local.EligibilityDecision.Exclude
+                    },
                     tokens = tokens,
                     limit = 3,
                 )
@@ -1311,20 +1381,38 @@ class CompanionRepository(
         override suspend fun memorySave(title: String, body: String, tags: String, pinned: Boolean): String {
             val safeTitle = transient.redact(title)
             val safeBody = transient.redact(body)
-            val safeTags = transient.redact(tags)
+            val rawTags = transient.redact(tags)
+            val safeTags: String
+            val safePinned: Boolean
+            if (!isOwnerPrivate) {
+                val filtered = rawTags
+                    .split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it.lowercase(java.util.Locale.US) !in PUBLIC_IDENTITY_TAGS }
+                    .toMutableList()
+                if (filtered.none { it.equals("[SAGE-MAMA:SPIRITUAL-SOCIETY]", ignoreCase = true) }) {
+                    filtered += "[SAGE-MAMA:SPIRITUAL-SOCIETY]"
+                }
+                safeTags = filtered.distinct().joinToString(", ")
+                safePinned = false
+            } else {
+                safeTags = rawTags
+                safePinned = pinned
+            }
             saveMemory(
                 existingId = null,
                 title = safeTitle,
                 body = safeBody,
                 tags = safeTags,
-                pinned = pinned,
+                pinned = safePinned,
                 existingCreatedAt = null,
             )
             val currentSettings = settingsManager.current()
             val effectiveTag = currentSettings.supermemoryContainerTag
                 .trim()
                 .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
-            val supermemoryReady = currentSettings.supermemoryEnabled &&
+            val supermemoryReady = isOwnerPrivate &&
+                currentSettings.supermemoryEnabled &&
                 currentSettings.supermemoryApiKey.isNotBlank() &&
                 EndpointValidator.validateSupermemoryTag(effectiveTag) is UrlValidationResult.Valid &&
                 !ToolCallingOrchestrator.isOtherCompanionTag(effectiveTag)
@@ -1347,7 +1435,14 @@ class CompanionRepository(
         }
 
         override suspend fun documentList(query: String, limit: Int): String {
-            val all = database.documentDao().getContextSummariesOnce()
+            if (!isOwnerPrivate) return "Uploaded documents are Owner-only."
+            val all = database.documentDao().getContextSummariesOnce().filter { doc ->
+                com.example.data.local.SecurityContextPolicy.evaluateEligibility(
+                    id = doc.id,
+                    provenanceRaw = doc.provenance,
+                    isQuarantined = doc.isQuarantined,
+                ) !is com.example.data.local.EligibilityDecision.Exclude
+            }
             if (all.isEmpty()) return "No uploaded documents stored yet."
             val q = query.trim().lowercase()
             val matches = if (q.isEmpty()) {
@@ -1383,6 +1478,15 @@ class CompanionRepository(
                     it.fileName.equals(needle, ignoreCase = true) ||
                     it.fileName.lowercase().contains(needle)
             } ?: return "No uploaded document found matching '$idOrName'."
+            if (!isOwnerPrivate) return "Uploaded documents are Owner-only."
+            if (com.example.data.local.SecurityContextPolicy.evaluateEligibility(
+                    id = match.id,
+                    provenanceRaw = match.provenance,
+                    isQuarantined = match.isQuarantined,
+                ) is com.example.data.local.EligibilityDecision.Exclude
+            ) {
+                return "No uploaded document found matching '$idOrName'."
+            }
             val full = database.documentDao().findById(match.id)
             val sizeLabel = DocumentStorageManager.formatByteSize(match.byteSize)
             val fullText = if (full != null) {
@@ -1409,7 +1513,14 @@ class CompanionRepository(
         }
 
         override suspend fun journalRead(date: String?, limit: Int): String {
-            val all = database.journalDao().getAllOnce()
+            if (!isOwnerPrivate) return "Journal is Owner-only."
+            val all = database.journalDao().getAllOnce().filter { j ->
+                com.example.data.local.SecurityContextPolicy.evaluateEligibility(
+                    id = j.date,
+                    provenanceRaw = j.provenance,
+                    isQuarantined = j.isQuarantined,
+                ) !is com.example.data.local.EligibilityDecision.Exclude
+            }
             if (all.isEmpty()) return "No journal entries stored yet."
             val entries = if (!date.isNullOrBlank()) {
                 all.filter { it.date == date }
@@ -1423,6 +1534,7 @@ class CompanionRepository(
         }
 
         override suspend fun journalWriteLocalOnly(date: String, title: String, body: String): String {
+            if (!isOwnerPrivate) return "Journal is Owner-only."
             return saveOrAppendAssistantJournalEntry(
                 date = date,
                 title = transient.redact(title),
@@ -1434,6 +1546,7 @@ class CompanionRepository(
         }
 
         override suspend fun journalWrite(date: String, title: String, body: String): String {
+            if (!isOwnerPrivate) return "Journal is Owner-only."
             val safeTitle = transient.redact(title)
             val safeBody = transient.redact(body)
             val localOutcome = saveOrAppendAssistantJournalEntry(
@@ -1514,12 +1627,13 @@ class CompanionRepository(
         )
 
         override fun isGrokBotOfficeConnected(): Boolean =
-            com.example.agent.MamaOfficeSession.instance.isConnected
+            isOwnerPrivate && com.example.agent.MamaOfficeSession.instance.isConnected
 
         override suspend fun callGrokBotOffice(action: String, args: Map<String, Any?>): Result<String> =
-            com.example.agent.MamaOfficeSession.instance.executeToolAction(action, args)
+            if (!isOwnerPrivate) Result.failure(SecurityException("GrokBot Office is Owner-only."))
+            else com.example.agent.MamaOfficeSession.instance.executeToolAction(action, args)
 
-        override fun canProposeScheduledTasks(): Boolean = appContext != null
+        override fun canProposeScheduledTasks(): Boolean = isOwnerPrivate && appContext != null
 
         override suspend fun transcribeAudio(audioBytes: ByteArray, mimeType: String): Result<String> =
             geminiNotebookGateway.transcribeAudio(audioBytes = audioBytes, mimeType = mimeType)
@@ -1746,18 +1860,20 @@ class CompanionRepository(
     private suspend fun buildLocalContextPrompt(
         userPrompt: String,
         currentSettings: AppSettings,
+        audience: DiscordMemoryAudience = DiscordMemoryAudience.OWNER_PRIVATE,
     ): String {
+        val isOwnerPrivate = audience == DiscordMemoryAudience.OWNER_PRIVATE
         val allMemories = if (currentSettings.includeMemoryContext) {
-            database.memoryDao().getAllOnce()
+            database.memoryDao().getAllOnce().filter { isMemoryVisibleForAudience(it, audience) }
         } else {
             emptyList()
         }
-        val uploadedDocuments = if (currentSettings.includeMemoryContext) {
+        val uploadedDocuments = if (isOwnerPrivate && currentSettings.includeMemoryContext) {
             database.documentDao().getContextSummariesOnce().take(10)
         } else {
             emptyList()
         }
-        val allJournals = if (currentSettings.includeJournalContext) {
+        val allJournals = if (isOwnerPrivate && currentSettings.includeJournalContext) {
             database.journalDao().getAllOnce()
         } else {
             emptyList()
@@ -1969,6 +2085,8 @@ class CompanionRepository(
         }
 
     companion object {
+        private val PUBLIC_IDENTITY_TAGS = setOf("identity", "core", "soul", "public", "shared", "discord-public")
+        private val PRIVATE_MEMORY_TAGS = setOf("private", "owner-only", "secret", "inner-sanctum")
         private const val MAX_MEMORY_PROMPT_BODY_CHARS = 600
 
         internal fun isCoreIdentityMemory(memory: MemoryEntity): Boolean {
