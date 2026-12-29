@@ -18,6 +18,7 @@ data class DiscordBridgeConfig(
     val allowedFamilyBotIds: Set<String>,
     val allowedChannelId: String,
     val selfBotId: String = "",
+    val familyChannelId: String = "",
 ) {
     companion object {
         fun parseIdList(csv: String): Set<String> = csv
@@ -32,6 +33,7 @@ data class DiscordBridgeConfig(
                 allowedFamilyBotIds = parseIdList(settings.discordFamilyBotIds),
                 allowedChannelId = settings.discordChannelId.trim(),
                 selfBotId = selfBotId.trim(),
+                familyChannelId = settings.discordFamilyChannelId.trim(),
             )
     }
 }
@@ -137,9 +139,8 @@ sealed class DiscordGateDecision {
  * Pure Kotlin safety policy for the in-APK Discord Bot Bridge (Mama observer mode):
  * 1. Allowlist: Accepts Owner, configured Family Bots, and human guests in the configured private channel.
  *    Always ignores own bot ID, webhooks, and unknown bots.
- * 2. Scope: Owner DMs respond directly. In the configured guild channel, Mama observes silently
- *    and responds only when structurally @mentioned or replied-to by a human or allowlisted family bot.
- * 3. Circuit breaker: Caps consecutive bot-to-bot replies at 1 per human turn; resets on any human post.
+ * 2. Owner DMs and family channel owner/family messages can proceed without a tag.
+ * 3. Six family replies per owner turn. Other channels retain the one-reply breaker.
  * 4. Reply sanitizer: Strips reasoning blocks, splits > 1,900 chars, and suppresses empty output.
  */
 class DiscordBridgePolicy(
@@ -147,6 +148,7 @@ class DiscordBridgePolicy(
 ) {
     private val lock = Any()
     private var config: DiscordBridgeConfig = initialConfig
+    private var familyReplies = 0
     private var consecutiveBotReplies: Int = 0
 
     fun updateSelfBotId(botId: String) = synchronized(lock) {
@@ -164,6 +166,7 @@ class DiscordBridgePolicy(
     fun currentConsecutiveBotReplies(): Int = synchronized(lock) { consecutiveBotReplies }
 
     fun resetCircuitBreaker() = synchronized(lock) {
+        familyReplies = 0
         consecutiveBotReplies = 0
     }
 
@@ -209,6 +212,15 @@ class DiscordBridgePolicy(
             return DiscordGateDecision.Allow(isOwner = true, isFamilyBot = false)
         }
 
+        val familyRoom = !message.isDm && channelId == config.familyChannelId
+        if (familyRoom && isOwner) {
+            familyReplies = 0
+            return DiscordGateDecision.Allow(isOwner = true)
+        }
+        if (familyRoom && isFamilyBot) {
+            if (familyReplies >= 6) return DiscordGateDecision.Ignore("Waiting for owner in family channel.")
+            return DiscordGateDecision.Allow(isOwner = false, isFamilyBot = true)
+        }
         val isTagged = config.selfBotId.isNotEmpty() && (
             config.selfBotId in message.mentionedUserIds ||
                 message.repliedToAuthorId == config.selfBotId
@@ -260,12 +272,15 @@ class DiscordBridgePolicy(
      * Records a completed outbound bot reply.
      * Bot-to-bot replies increment the circuit breaker counter; human-triggered replies keep it reset at 0.
      */
-    fun recordBotReplySent(triggeredByOwner: Boolean = false, triggeredByHuman: Boolean = triggeredByOwner) = synchronized(lock) {
-        if (triggeredByOwner || triggeredByHuman) {
+    fun recordBotReplySent(triggeredByOwner: Boolean = false, triggeredByHuman: Boolean = triggeredByOwner, channelId: String = "") = synchronized(lock) {
+        if (channelId.isNotBlank() && channelId == config.familyChannelId) {
+            if (!triggeredByHuman && !triggeredByOwner) familyReplies++
+        } else if (triggeredByOwner || triggeredByHuman) {
             consecutiveBotReplies = 0
         } else {
             consecutiveBotReplies++
         }
+        Unit
     }
 
     companion object {

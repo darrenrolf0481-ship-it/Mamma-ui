@@ -1178,11 +1178,16 @@ class CompanionRepository(
             recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
             return Result.failure(IllegalArgumentException("Discord Owner User ID must be a numeric snowflake (15–22 digits)."))
         }
+        if (updated.discordFamilyChannelId.isNotBlank() &&
+            !EndpointValidator.isValidDiscordSnowflake(updated.discordFamilyChannelId.trim())
+        ) {
+            return Result.failure(IllegalArgumentException("Family channel ID must contain 15–22 digits."))
+        }
         if (updated.discordChannelId.isNotBlank() &&
-            !EndpointValidator.isValidDiscordSnowflake(updated.discordChannelId)
+            updated.discordChannelId.split(",").any { !EndpointValidator.isValidDiscordSnowflake(it.trim()) }
         ) {
             recordDiagnostic(DiagnosticAction.URL_REJECTED, ok = false)
-            return Result.failure(IllegalArgumentException("Discord Allowed Channel ID must be a numeric snowflake (15–22 digits)."))
+            return Result.failure(IllegalArgumentException("Enter comma-separated Discord channel IDs (15–22 digits each)."))
         }
         if (updated.discordFamilyBotIds.isNotBlank()) {
             val invalidIds = updated.discordFamilyBotIds

@@ -302,7 +302,7 @@ class DiscordBridgeService : Service() {
 
                 val chunks = DiscordBridgePolicy.sanitizeAndChunk(rawReply)
                 if (chunks.isEmpty()) {
-                    // Empty after stripping reasoning blocks — post nothing
+                    repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
                     return@withLock
                 }
 
@@ -335,6 +335,7 @@ class DiscordBridgeService : Service() {
                         )
                     }
                     activePolicy.recordBotReplySent(
+                        channelId = incoming.channelId,
                         triggeredByOwner = decision.isOwner,
                         triggeredByHuman = !decision.isFamilyBot,
                     )

@@ -100,6 +100,7 @@ data class AppSettings(
     val discordOwnerUserId: String = "",
     val discordFamilyBotIds: String = "",
     val discordChannelId: String = "",
+    val discordFamilyChannelId: String = "",
     val alwaysOnBackgroundEnabled: Boolean = false,
     val pushNotificationsEnabled: Boolean = false,
     val reduceMotion: Boolean = false,
@@ -349,6 +350,7 @@ class EncryptedSettingsManager(
             putString(KEY_DISCORD_OWNER_USER_ID, updated.discordOwnerUserId.trim())
             putString(KEY_DISCORD_FAMILY_BOT_IDS, updated.discordFamilyBotIds.trim())
             putString(KEY_DISCORD_CHANNEL_ID, updated.discordChannelId.trim())
+            putString(KEY_DISCORD_FAMILY_CHANNEL_ID, updated.discordFamilyChannelId.trim())
             putBoolean(KEY_ALWAYS_ON_BACKGROUND, updated.alwaysOnBackgroundEnabled)
             putBoolean(KEY_PUSH_NOTIFICATIONS, updated.pushNotificationsEnabled)
             putString(KEY_AVATAR_FORM, clampedAvatar.form.wireName)
@@ -470,6 +472,7 @@ class EncryptedSettingsManager(
         discordOwnerUserId = backend.getString(KEY_DISCORD_OWNER_USER_ID, ""),
         discordFamilyBotIds = backend.getString(KEY_DISCORD_FAMILY_BOT_IDS, ""),
         discordChannelId = backend.getString(KEY_DISCORD_CHANNEL_ID, ""),
+        discordFamilyChannelId = backend.getString(KEY_DISCORD_FAMILY_CHANNEL_ID, ""),
         alwaysOnBackgroundEnabled = backend.getBoolean(KEY_ALWAYS_ON_BACKGROUND, false),
         pushNotificationsEnabled = backend.getBoolean(KEY_PUSH_NOTIFICATIONS, false),
         reduceMotion = backend.getBoolean(KEY_REDUCE_MOTION, false),
@@ -551,6 +554,7 @@ class EncryptedSettingsManager(
         private const val KEY_DISCORD_OWNER_USER_ID = "discord_owner_user_id"
         private const val KEY_DISCORD_FAMILY_BOT_IDS = "discord_family_bot_ids"
         private const val KEY_DISCORD_CHANNEL_ID = "discord_channel_id"
+        private const val KEY_DISCORD_FAMILY_CHANNEL_ID = "discord_family_channel_id"
         private const val KEY_ALWAYS_ON_BACKGROUND = "always_on_background_enabled"
         private const val KEY_PUSH_NOTIFICATIONS = "push_notifications_enabled"
         private const val KEY_AVATAR_FORM = "avatar_form"

@@ -21,6 +21,27 @@ class DiscordBridgePolicyTest {
     private val otherChannelId = "600000000000000006"
     private val guildId = "700000000000000007"
 
+    @Test
+    fun familyTurnsRequireAllowedRoomAndResetOnlyOnOwnerInRoom() {
+        val config = DiscordBridgeConfig(ownerId, setOf(familyBotId), "$allowedChannelId, $otherChannelId", selfBotId, allowedChannelId)
+        val policy = DiscordBridgePolicy(config)
+        val bot = DiscordIncomingMessage(allowedChannelId, guildId, familyBotId, "hello", isBot = true)
+        val owner = DiscordIncomingMessage(allowedChannelId, guildId, ownerId, "hello")
+        assertTrue(policy.evaluateIncoming(owner) is DiscordGateDecision.Allow)
+        assertTrue(policy.evaluateIncoming(owner.copy(authorId = unknownUserId)) is DiscordGateDecision.ObserveOnly)
+        assertTrue(policy.evaluateIncoming(bot.copy(channelId = otherChannelId)) is DiscordGateDecision.ObserveOnly)
+        repeat(6) {
+            assertTrue(policy.evaluateIncoming(bot) is DiscordGateDecision.Allow)
+            policy.recordBotReplySent(channelId = allowedChannelId)
+        }
+        policy.evaluateIncoming(owner.copy(channelId = otherChannelId))
+        assertTrue(policy.evaluateIncoming(bot) is DiscordGateDecision.Ignore)
+        policy.evaluateIncoming(owner)
+        assertTrue(policy.evaluateIncoming(bot) is DiscordGateDecision.Allow)
+        policy.refreshAccess(config.copy(allowedChannelId = otherChannelId))
+        assertTrue(policy.evaluateIncoming(bot) is DiscordGateDecision.Ignore)
+    }
+
     private fun createPolicy(): DiscordBridgePolicy = DiscordBridgePolicy(
         initialConfig = DiscordBridgeConfig(
             ownerUserId = ownerId,
