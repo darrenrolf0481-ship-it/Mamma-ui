@@ -51,10 +51,7 @@ class GitHubReadClient {
 
     private inner class Snapshot(val repo: String, val pat: String) {
         fun get(route: String, params: Map<String, String> = emptyMap(), raw: Boolean = false): String {
-            val url = "https://api.github.com/".toHttpUrl().newBuilder()
-                .addPathSegments("repos/$repo/$route")
-                .apply { params.forEach { (key, value) -> addQueryParameter(key, value) } }
-                .build()
+            val url = repoUrl(repo, route, params)
             require(EndpointValidator.validateGitHubApiUrl(url.toString()) is UrlValidationResult.Valid)
             val request = Request.Builder().url(url).get()
                 .header("Accept", if (raw) "application/vnd.github.raw+json" else "application/vnd.github+json")
@@ -284,6 +281,15 @@ class GitHubReadClient {
     }
 
     companion object {
+        internal fun repoUrl(repo: String, route: String, params: Map<String, String> = emptyMap()): okhttp3.HttpUrl {
+            val cleanRoute = route.trim().trim('/')
+            val path = if (cleanRoute.isEmpty()) "repos/$repo" else "repos/$repo/$cleanRoute"
+            return "https://api.github.com/".toHttpUrl().newBuilder()
+                .addPathSegments(path)
+                .apply { params.forEach { (key, value) -> addQueryParameter(key, value) } }
+                .build()
+        }
+
         internal fun extractPin(repo: String, report: String): String? {
             val header = report.substringBefore('\n')
             if (!header.startsWith("repo=${repo.trim('/')} ref=", ignoreCase = true)) return null

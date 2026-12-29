@@ -45,6 +45,23 @@ class GitHubVerificationTest {
         assertTrue(runCatching { GitHubReadClient.page(rows, 126, false) }.isFailure)
     }
 
+    @Test fun repoUrlNormalizesEmptyAndSlashedRoutes() {
+        val repo = "darrenrolf0481-ship-it/7-ui"
+        for (route in listOf("", "   ", "/", "///")) {
+            assertEquals("https://api.github.com/repos/$repo", GitHubReadClient.repoUrl(repo, route).toString())
+        }
+        for (route in listOf("commits", "/commits", "commits/", " /commits/ ")) {
+            assertEquals(
+                "https://api.github.com/repos/$repo/commits?per_page=1",
+                GitHubReadClient.repoUrl(repo, route, mapOf("per_page" to "1")).toString(),
+            )
+        }
+        assertEquals(
+            "https://api.github.com/repos/$repo/git/trees/abc",
+            GitHubReadClient.repoUrl(repo, "/git/trees/abc/").toString(),
+        )
+    }
+
     @Test fun invalidReadsFailBeforeNetwork() = runBlocking {
         val client = GitHubReadClient()
         for ((op, path, ref) in listOf(
