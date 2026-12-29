@@ -27,6 +27,16 @@ import java.util.Base64
  * Separated from [ToolCallingOrchestrator] so tool-loop policy can be thoroughly unit-tested on JVM.
  */
 interface ToolExecutionEnvironment {
+    fun canInspectRuntime(): Boolean = false
+    fun installedVersion(): String = "Installed version unavailable."
+    suspend fun githubInspect(
+        operation: String, repo: String, path: String, ref: String?, pat: String,
+        query: String, base: String, offset: Int,
+    ): Result<String> = when (operation) {
+        "github_list_files" -> githubListFiles(repo, path, ref, pat)
+        "github_get_file" -> githubGetFile(repo, path, ref, pat)
+        else -> Result.failure(IllegalStateException("Verification not available."))
+    }
     suspend fun recordDiagnostic(action: DiagnosticAction, ok: Boolean)
 
     // Always-available local Room tools
@@ -265,32 +275,40 @@ class ToolCallingOrchestrator(
             )
         }
 
-        if (settings.githubEnabled) {
-            val defaultHint = if (settings.githubDefaultRepo.isNotBlank()) {
-                " Optional; defaults to '${settings.githubDefaultRepo}'."
-            } else {
-                " Required in 'owner/repo' format."
-            }
+        if (env.canInspectRuntime()) {
             definitions += functionTool(
-                name = TOOL_GITHUB_LIST_FILES,
-                description = "List files and folders in a GitHub repository (read-only).",
-                properties = mapOf(
-                    "repo" to prop("string", "Repository in 'owner/repo' format.$defaultHint"),
-                    "path" to prop("string", "Optional relative directory path inside the repository."),
-                    "ref" to prop("string", "Optional branch, tag, or commit SHA."),
-                ),
+                name = "verify_runtime",
+                description = "Owner only. Report this running app's package, installed version and tool names offered for this turn. Does not establish a source commit or test remote access.",
+                properties = emptyMap(),
                 required = emptyList(),
             )
-            definitions += functionTool(
-                name = TOOL_GITHUB_GET_FILE,
-                description = "Read a UTF-8 text file from a GitHub repository (read-only).",
-                properties = mapOf(
-                    "repo" to prop("string", "Repository in 'owner/repo' format.$defaultHint"),
-                    "path" to prop("string", "Relative file path inside the repository."),
-                    "ref" to prop("string", "Optional branch, tag, or commit SHA."),
-                ),
-                required = listOf("path"),
-            )
+        }
+        if (settings.githubEnabled) {
+            val hint = if (settings.githubDefaultRepo.isBlank()) "Specify owner/repo." else
+                "Defaults to '${settings.githubDefaultRepo}'."
+            for ((operation, purpose) in verificationReads) {
+                val fields = mutableMapOf(
+                    "repo" to prop("string", "GitHub owner/repo. $hint"),
+                    "ref" to prop("string", "Branch, tag or SHA. Defaults to HEAD. Reuse returned commit for every later page."),
+                    "offset" to prop("integer", "Start at 0. Follow nextOffset with unchanged filters."),
+                    "path" to prop("string", "Exact relative path. For tree/list use directory. Comparison uses a path prefix."),
+                )
+                if (operation in setOf("github_tree", "github_search_code", TOOL_GITHUB_LIST_FILES)) {
+                    fields["query"] = prop("string", "Literal case-insensitive text. Tree/list filter paths. Code search scans file contents.")
+                }
+                if (operation == "github_compare") fields["base"] = prop("string", "Base branch, tag or SHA. Pin base SHA on continuation.")
+                definitions += functionTool(
+                    name = operation,
+                    description = "$purpose Read-only. Cite repo, commit and path. Partial, skipped or failed reads cannot prove absence.",
+                    properties = fields,
+                    required = when (operation) {
+                        TOOL_GITHUB_GET_FILE -> listOf("path")
+                        "github_search_code" -> listOf("query")
+                        "github_compare" -> listOf("base")
+                        else -> emptyList()
+                    },
+                )
+            }
         }
 
         if (supermemoryReady) {
@@ -671,6 +689,7 @@ class ToolCallingOrchestrator(
                 // Network calls inside still hop to Dispatchers.IO via their own withContext.
                 val output = withContext(Dispatchers.Default) {
                     executeToolCall(
+                        offeredNames = availableTools.map { it.function.name },
                         call = call,
                         settings = settings,
                         mcpWireToRemoteName = mcpWireToRemoteName,
@@ -702,6 +721,7 @@ class ToolCallingOrchestrator(
         call: OpenAiToolCall,
         settings: AppSettings,
         mcpWireToRemoteName: Map<String, String>,
+        offeredNames: List<String>? = null,
     ): String {
         val name = call.function.name.trim()
         val args = parseArguments(call.function.arguments)
@@ -900,54 +920,23 @@ class ToolCallingOrchestrator(
                 res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "Web search failed."}" })
             }
 
-            TOOL_GITHUB_LIST_FILES -> {
-                if (!settings.githubEnabled) {
-                    env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = false)
-                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                    return disabledToolError(name)
-                }
-                val repo = args.stringArg("repo")?.trim().orEmpty().ifEmpty { settings.githubDefaultRepo.trim() }
-                val path = args.stringArg("path").orEmpty()
-                val ref = args.stringArg("ref")?.trim()?.takeIf { it.isNotEmpty() }
-                if (repo.isEmpty()) {
-                    env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = false)
-                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                    return "Error: Specify 'repo' in owner/repo format or set a default repo in Settings."
-                }
-                val res = env.githubListFiles(
-                    ownerRepo = repo,
-                    path = path,
-                    ref = ref,
-                    pat = settings.githubPat,
-                )
-                env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = res.isSuccess)
-                env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
-                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "GitHub list failed."}" })
+            "verify_runtime" -> {
+                if (!env.canInspectRuntime()) return disabledToolError(name)
+                val names = offeredNames ?: buildAvailableTools(settings).first.map { it.function.name }
+                env.installedVersion() + "\nTools offered (availability only): " + names.distinct().sorted().joinToString()
             }
-
-            TOOL_GITHUB_GET_FILE -> {
-                if (!settings.githubEnabled) {
-                    env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = false)
-                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                    return disabledToolError(name)
-                }
+            in verificationReads -> {
+                if (!settings.githubEnabled) return disabledToolError(name)
                 val repo = args.stringArg("repo")?.trim().orEmpty().ifEmpty { settings.githubDefaultRepo.trim() }
-                val path = args.stringArg("path").orEmpty()
-                val ref = args.stringArg("ref")?.trim()?.takeIf { it.isNotEmpty() }
-                if (repo.isEmpty()) {
-                    env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = false)
-                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
-                    return "Error: Specify 'repo' in owner/repo format or set a default repo in Settings."
-                }
-                val res = env.githubGetFile(
-                    ownerRepo = repo,
-                    path = path,
-                    ref = ref,
-                    pat = settings.githubPat,
+                if (repo.isEmpty()) return "UNVERIFIED: specify owner/repo or configure the default repository."
+                val res = env.githubInspect(
+                    name, repo, args.stringArg("path").orEmpty(), args.stringArg("ref"),
+                    settings.githubPat, args.stringArg("query").orEmpty(), args.stringArg("base").orEmpty(),
+                    args.intArg("offset", defaultValue = 0),
                 )
                 env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = res.isSuccess)
                 env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = res.isSuccess)
-                res.fold(onSuccess = { it }, onFailure = { "Error: ${it.message ?: "GitHub file read failed."}" })
+                res.getOrElse { "Error: ${it.message ?: "UNVERIFIED GitHub read."}" }
             }
 
             TOOL_SUPERMEMORY_SEARCH -> {
@@ -1766,6 +1755,14 @@ class ToolCallingOrchestrator(
         const val TOOL_WEB_SEARCH = "web_search"
         const val TOOL_GITHUB_LIST_FILES = "github_list_files"
         const val TOOL_GITHUB_GET_FILE = "github_get_file"
+        private val verificationReads = mapOf(
+            TOOL_GITHUB_LIST_FILES to "List immediate directory entries.",
+            TOOL_GITHUB_GET_FILE to "Read one UTF-8 file in 12000-character pages. Use offset for continuation.",
+            "github_tree" to "Recursively discover paths across a pinned repository. Use this first to find filenames.",
+            "github_search_code" to "Search literal text across a snapshot, 12 files per page. Narrow path when possible. Files above 512 KiB require github_get_file.",
+            "github_history" to "List commit history, optionally scoped to one path, 20 commits per page.",
+            "github_compare" to "Compare base...ref. Return changed files and line counts. Read both revisions for source.",
+        )
         const val TOOL_SUPERMEMORY_SEARCH = "supermemory_search"
         const val TOOL_SUPERMEMORY_ADD = "supermemory_add"
         const val TOOL_NOTEBOOK_LIST = "notebook_list"
