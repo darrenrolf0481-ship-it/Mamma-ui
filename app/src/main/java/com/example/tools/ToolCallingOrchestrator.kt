@@ -432,24 +432,41 @@ class ToolCallingOrchestrator(
         // 5. On-demand RAM-only GrokBot Office lane (ONLY exposed while keyed in)
         if (env.isGrokBotOfficeConnected()) {
             definitions += functionTool(
+                name = "office_review_notes",
+                description = "Office only. Keep private working text in review_scratch. Put one clean collaboration summary on the shared Sister Notepad when requested. Use headings Question, repo@branch@sha, Verified, Unknown and Next. Never copy raw results to personal memory or into shared notes. No repo writes.",
+                properties = mapOf(
+                    "action" to prop("string", "review_scratch, notepad_list, notepad_read or notepad_post"),
+                    "repo" to prop("string", "Exact owner/repo for scratch"),
+                    "operation" to prop("string", "Scratch only: save, list or read"),
+                    "note_id" to prop("string", "Full ID for read"),
+                    "reply_to" to prop("string", "Optional shared note ID for reply"),
+                    "offset" to prop("integer", "List offset"),
+                    "title" to prop("string", "Shared summary title"),
+                    "body" to prop("string", "Private scratch up to 14000 chars, shared notes up to 12000. Never include secrets."),
+                ),
+                required = listOf("action"),
+            )
+            definitions += functionTool(
                 name = TOOL_GROKBOT_OFFICE,
                 description = "Work inside your isolated on-demand GrokBot Office lane ([mama-office], draft-only, max 8 turns) " +
                     "and read/post plain-text notes on the shared Sister Notepad (Mama <-> Seven). " +
-                    "Use action='notepad_list'/'notepad_read'/'notepad_post' for Sister Notepad notes; " +
+                    "Use review_scratch for disposable per-repository notes, never personal memory. Shared notes persist across flushes. Use Question, Revision, Verified, Unknown and Next headings. No raw dumps in shared notes. Use action='notepad_list'/'notepad_read'/'notepad_post' for Sister Notepad notes; " +
                     "action='ask' to run a prompt with GrokBot's AI; " +
                     "action='skills'/'activate_skills'/'status'/'threads'/'messages'/'github'/'flush' for Office work.",
                 properties = mapOf(
-                    "action" to prop("string", "One of: status, skills, activate_skills, ask, threads, messages, github, flush, notepad_list, notepad_read, notepad_post."),
+                    "action" to prop("string", "One of: status, skills, activate_skills, ask, threads, messages, github, flush, review_scratch, notepad_list, notepad_read, notepad_post."),
                     "prompt" to prop("string", "Prompt to send to GrokBot Office when action='ask'."),
                     "thread_id" to prop("string", "Optional Office thread ID (defaults to 'new' for ask; required for messages)."),
                     "skill_ids" to prop("string", "Comma-separated Mama Office skill IDs for action='activate_skills' (empty clears)."),
                     "persona" to prop("string", "Optional GrokBot persona override for action='ask'."),
-                    "note_id" to prop("string", "Note ID when action='notepad_read'."),
+                    "reply_to" to prop("string", "Optional full shared note ID when replying via notepad_post."),
+                    "offset" to mapOf("type" to "integer", "description" to "Notebook list offset, initially zero."),
+                    "note_id" to prop("string", "Full ID for notepad_read or scratch read."),
                     "title" to prop("string", "Short plain-text title when action='notepad_post'."),
-                    "body" to prop("string", "Plain-text note body when action='notepad_post' (max 2000 chars)."),
+                    "body" to prop("string", "Shared summary up to 12000 characters including reply header, or private review_scratch text up to 14000.."),
                     "recipient" to prop("string", "Optional recipient for action='notepad_post' ('Seven', 'Darren', or 'Both')."),
-                    "operation" to prop("string", "GitHub operation when action='github' (VIEWER, REPOS, SEARCH, DIRECTORY, FILE, OVERVIEW, ISSUES, ISSUE, COMMITS)."),
-                    "repo" to prop("string", "Optional owner/repo when action='github'."),
+                    "operation" to prop("string", "For review_scratch use save, list or read. GitHub operation when action='github' (VIEWER, REPOS, SEARCH, DIRECTORY, FILE, OVERVIEW, ISSUES, ISSUE, COMMITS)."),
+                    "repo" to prop("string", "Exact owner/repo for review_scratch or github."),
                     "path" to prop("string", "Optional path when action='github'."),
                     "query" to prop("string", "Optional query when action='github'."),
                     "number" to prop("integer", "Optional issue number when action='github'."),
@@ -599,6 +616,7 @@ class ToolCallingOrchestrator(
         val requestText = initialMessages.lastOrNull { it.role == "user" }?.content.orEmpty()
         val audit = RepoContinuation(requestText)
         val readTools = availableTools.filter { it.function.name in verificationReads }
+        val reviewTools = availableTools.filter { it.function.name in verificationReads || it.function.name == "office_review_notes" }
         var restricted = false
         var officeReview = false
         var forceSummary = false
@@ -609,7 +627,8 @@ class ToolCallingOrchestrator(
                 round >= MAX_TOOL_ROUNDS + (if (restricted) RepoContinuation.EXTRA_ROUNDS else 0)
             val toolsForRound = when {
                 isFinalForcedRound -> emptyList()
-                restricted || officeReview -> readTools
+                restricted -> readTools
+                officeReview -> reviewTools
                 else -> availableTools
             }
             // Keep all results, but remove the active-tools notice when tools are exhausted.
@@ -617,7 +636,8 @@ class ToolCallingOrchestrator(
             // is sent natively on round 0 without being re-uploaded on every tool turn.
             val baseMessages = when {
                 isFinalForcedRound -> activeInitialMessages
-                restricted || officeReview -> appendActiveToolsSummary(activeInitialMessages, readTools)
+                restricted -> appendActiveToolsSummary(activeInitialMessages, readTools)
+                officeReview -> appendActiveToolsSummary(activeInitialMessages, reviewTools)
                 else -> activeMessagesWithTools
             }
             val roundBase = if (round > 0) stripAudioAttachments(baseMessages) else baseMessages
@@ -738,7 +758,7 @@ class ToolCallingOrchestrator(
                 val args = if (read) parseArguments(call.function.arguments) else emptyMap()
                 val repo = args.stringArg("repo")?.trim().orEmpty().ifEmpty { settings.githubDefaultRepo.trim() }
                 val key = if (read) operation + ":" + args.toSortedMap().toString() else ""
-                val allowed = (!officeReview || read) && (!restricted || (read && readTools.any { it.function.name == operation } &&
+                val allowed = (!officeReview || read || operation == "office_review_notes") && (!restricted || (read && readTools.any { it.function.name == operation } &&
                     audit.permits(repo, key)))
                 // Tool bodies do Room scans and argument parsing — keep that CPU work off Main.
                 // Network calls inside still hop to Dispatchers.IO via their own withContext.
@@ -1195,6 +1215,15 @@ class ToolCallingOrchestrator(
                 result
             }
 
+            "office_review_notes" -> {
+                val action = args.stringArg("action").orEmpty()
+                if (!env.isGrokBotOfficeConnected() || action !in setOf("review_scratch", "notepad_list", "notepad_read", "notepad_post")) {
+                    return disabledToolError(name)
+                }
+                val result = env.callGrokBotOffice(action, args)
+                env.recordDiagnostic(DiagnosticAction.GROKBOT_OFFICE, ok = result.isSuccess)
+                result.getOrElse { "Office notes unavailable: ${it.message}" }
+            }
             TOOL_GROKBOT_OFFICE -> {
                 if (!env.isGrokBotOfficeConnected()) {
                     env.recordDiagnostic(DiagnosticAction.GROKBOT_OFFICE, ok = false)
