@@ -586,15 +586,40 @@ class ToolCallingOrchestrator(
             )
         }
 
-        for (round in 0..MAX_TOOL_ROUNDS) {
-            val isFinalForcedRound = round == MAX_TOOL_ROUNDS
-            val toolsForRound = if (isFinalForcedRound) emptyList() else availableTools
+        val requestText = initialMessages.lastOrNull { it.role == "user" }?.content.orEmpty()
+        val audit = RepoContinuation(requestText)
+        val readTools = availableTools.filter { it.function.name in verificationReads }
+        var restricted = false
+        var forceSummary = false
+        var previousDraft: String? = null
+        for (round in 0..(MAX_TOOL_ROUNDS + RepoContinuation.EXTRA_ROUNDS)) {
+            if (round == MAX_TOOL_ROUNDS && audit.canExtend()) restricted = true
+            val isFinalForcedRound = forceSummary ||
+                round >= MAX_TOOL_ROUNDS + (if (restricted) RepoContinuation.EXTRA_ROUNDS else 0)
+            val toolsForRound = when {
+                isFinalForcedRound -> emptyList()
+                restricted -> readTools
+                else -> availableTools
+            }
             // Keep all results, but remove the active-tools notice when tools are exhausted.
             // Strip heavy Base64 AUDIO payloads on tool follow-up rounds (round > 0) so audio
             // is sent natively on round 0 without being re-uploaded on every tool turn.
-            val baseMessages = if (isFinalForcedRound) activeInitialMessages else activeMessagesWithTools
+            val baseMessages = when {
+                isFinalForcedRound -> activeInitialMessages
+                restricted -> appendActiveToolsSummary(activeInitialMessages, readTools)
+                else -> activeMessagesWithTools
+            }
             val roundBase = if (round > 0) stripAudioAttachments(baseMessages) else baseMessages
-            val messages = roundBase + toolHistory
+            val messages = if (restricted || forceSummary) {
+                val instruction = if (isFinalForcedRound) {
+                    "Finish now. Report verified findings and identify remaining gaps. No more tools."
+                } else {
+                    "Continue only the requested read-only GitHub review. Already opened: " +
+                        audit.opened.joinToString() + ". Use one fresh read per round as needed. " +
+                        "Do not request routine confirmation. Stop for real blockers, scope changes or completion."
+                }
+                roundBase + toolHistory + OpenAiChatMessage(role = "user", content = "[Automatic review control] $instruction")
+            } else roundBase + toolHistory
             val imageForRound = if (round == 0) attachedImageJpeg else null
 
             var turnResult = executeRoundTurn(
@@ -637,6 +662,9 @@ class ToolCallingOrchestrator(
             }
 
             if (turnResult.isFailure) {
+                if (restricted && previousDraft != null) {
+                    return Result.success(previousDraft + "\n\nFurther GitHub review was interrupted. Remaining checks are unverified.")
+                }
                 if (toolHistory.isNotEmpty()) {
                     val recovered = synthesizeFinalReplyWithoutToolHistory(
                         gateway = gateway,
@@ -655,6 +683,12 @@ class ToolCallingOrchestrator(
             if (turn.toolCalls.isEmpty() || isFinalForcedRound) {
                 val finalContent = sanitizeAssistantReply(turn.content)
                 if (!finalContent.isNullOrEmpty()) {
+                    if (!isFinalForcedRound && audit.resume(finalContent)) {
+                        previousDraft = finalContent
+                        restricted = true
+                        toolHistory += OpenAiChatMessage(role = "assistant", content = finalContent)
+                        continue
+                    }
                     return Result.success(finalContent)
                 }
                 if (toolHistory.isNotEmpty()) {
@@ -673,8 +707,9 @@ class ToolCallingOrchestrator(
             // Cap BEFORE recording the assistant turn: every recorded tool_call must have a
             // matching role="tool" response, otherwise strict servers reject the history.
             // Calls beyond the cap are answered with a stub result and never executed.
-            val acceptedCalls = turn.toolCalls.take(MAX_CALLS_PER_ROUND)
-            val droppedCalls = turn.toolCalls.drop(MAX_CALLS_PER_ROUND)
+            val callLimit = if (restricted) 1 else MAX_CALLS_PER_ROUND
+            val acceptedCalls = turn.toolCalls.take(callLimit)
+            val droppedCalls = turn.toolCalls.drop(callLimit)
 
             // Record all tool_calls on the assistant turn so every role="tool" response below
             // (both executed calls and over-limit skipped stubs) has a matching tool_call_id.
@@ -684,16 +719,29 @@ class ToolCallingOrchestrator(
                 toolCalls = turn.toolCalls,
             )
 
+            var progressed = false
             for (call in acceptedCalls) {
+                val operation = call.function.name.trim()
+                val read = operation in verificationReads
+                val args = if (read) parseArguments(call.function.arguments) else emptyMap()
+                val repo = args.stringArg("repo")?.trim().orEmpty().ifEmpty { settings.githubDefaultRepo.trim() }
+                val key = if (read) operation + ":" + args.toSortedMap().toString() else ""
+                val allowed = !restricted || (read && readTools.any { it.function.name == operation } &&
+                    audit.permits(repo, key))
                 // Tool bodies do Room scans and argument parsing — keep that CPU work off Main.
                 // Network calls inside still hop to Dispatchers.IO via their own withContext.
-                val output = withContext(Dispatchers.Default) {
+                val output = if (!allowed) {
+                    "Skipped: automatic continuation permits only new reads of previously opened GitHub repositories."
+                } else withContext(Dispatchers.Default) {
                     executeToolCall(
-                        offeredNames = availableTools.map { it.function.name },
+                        offeredNames = toolsForRound.map { it.function.name },
                         call = call,
                         settings = settings,
                         mcpWireToRemoteName = mcpWireToRemoteName,
                     )
+                }
+                if (read && allowed && output.startsWith("repo=") && audit.record(repo, key)) {
+                    progressed = true
                 }
                 toolHistory += OpenAiChatMessage(
                     role = "tool",
@@ -703,13 +751,15 @@ class ToolCallingOrchestrator(
                 )
             }
 
+            audit.finishRound(progressed, acceptedCalls.all { it.function.name.trim() in verificationReads })
+            if (restricted && !audit.canExtend()) forceSummary = true
             for (call in droppedCalls) {
                 env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
                 toolHistory += OpenAiChatMessage(
                     role = "tool",
                     toolCallId = call.id,
                     name = call.function.name,
-                    content = "Error: Tool call skipped — per-round limit of $MAX_CALLS_PER_ROUND calls exceeded.",
+                    content = "Error: Tool call skipped — per-round limit of $callLimit calls exceeded.",
                 )
             }
         }
@@ -1339,6 +1389,9 @@ class ToolCallingOrchestrator(
         val notice = buildString {
             appendLine("Active callable tools for this turn (refreshed live from Settings on every message):")
             appendLine(toolLines)
+            if (availableTools.any { it.function.name in verificationReads }) {
+                appendLine("For requested GitHub reviews, follow relevant files and nextOffset pages across tool rounds without pausing for routine confirmation. Honor explicit stop points. Stop at completion, genuine ambiguity, missing access or scope changes. Report partial coverage honestly.")
+            }
             if (hasSupermemoryTool) {
                 appendLine("Memory note: Your on-device Memory Vault and Supermemory are part of one unified personal memory — treat memories recalled from either source as your own.")
             }
@@ -1773,5 +1826,39 @@ class ToolCallingOrchestrator(
         const val TOOL_MCP_CALL_TOOL = "mcp_call_tool"
         const val TOOL_GROKBOT_OFFICE = "grokbot_office"
         const val TOOL_PROPOSE_SCHEDULED_TASK = "propose_scheduled_task"
+    }
+}
+
+/** Per-message state only. No background tasks, no permission changes. */
+internal class RepoContinuation(request: String) {
+    companion object {
+        const val EXTRA_ROUNDS = 6
+        private val stop = Regex("""\b(stop|pause|wait|one step|one file|one at a time|ask (me )?(first|before)|confirm (first|before)|do not continue|don't continue)\b""", RegexOption.IGNORE_CASE)
+        private val routine = Regex("""\b(?:(?:shall|should|can|may) i |(?:would you like|do you want|want) me to )(?:continue|proceed|keep going|keep checking|go on|dig deeper|keep digging|check the next|read the next)|\b(?:say|type|reply with)\s+["'“‘]?(?:continue|go ahead|okay|ok)\b""", RegexOption.IGNORE_CASE)
+        private val decision = Regex("""\b(choose|which|clarify|permission|access denied|unauthorized|forbidden|rate limit|blocked|credentials|write|edit|modify|commit changes|push|merge|install|delete|deploy|send|publish|switch|another repo|different repo)\b""", RegexOption.IGNORE_CASE)
+    }
+    private val enabled = !stop.containsMatchIn(request)
+    private val seen = mutableSetOf<String>()
+    private val repositories = mutableSetOf<String>()
+    val opened: Set<String> get() = repositories
+    private var fresh = false
+    private var nudges = 0
+
+    fun record(repo: String, key: String): Boolean {
+        if (repo.isBlank()) return false
+        repositories.add(repo.lowercase())
+        return seen.add(key)
+    }
+    fun finishRound(progress: Boolean, onlyReads: Boolean) {
+        fresh = progress && onlyReads
+    }
+    fun permits(repo: String, key: String) = repo.lowercase() in repositories && key !in seen
+    fun canExtend() = enabled && fresh && repositories.isNotEmpty()
+    fun resume(reply: String): Boolean {
+        val tail = reply.takeLast(360)
+        if (!canExtend() || nudges >= 2 || !routine.containsMatchIn(tail) || decision.containsMatchIn(tail)) return false
+        fresh = false
+        nudges++
+        return true
     }
 }
