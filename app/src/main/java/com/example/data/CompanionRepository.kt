@@ -1622,6 +1622,28 @@ class CompanionRepository(
                 model = settings.perplexityModel,
             )
 
+        override fun canInspectRuntime(): Boolean = isOwnerPrivate && appContext != null
+
+        override fun installedVersion(): String {
+            val context = appContext ?: return "Installed version unavailable."
+            if (!isOwnerPrivate) return "Unavailable."
+            return runCatching {
+                @Suppress("DEPRECATION")
+                val info = context.packageManager.getPackageInfo(context.packageName, 0)
+                "Installed package=${context.packageName} version=${info.versionName} code=${info.longVersionCode}. Source commit unknown."
+            }.getOrDefault("Installed version unavailable.")
+        }
+
+        override suspend fun githubInspect(
+            operation: String, repo: String, path: String, ref: String?, pat: String,
+            query: String, base: String, offset: Int,
+        ): Result<String> {
+            if (!isOwnerPrivate || !settingsManager.current().githubEnabled) {
+                return Result.failure(SecurityException("GitHub reads unavailable for this audience or setting."))
+            }
+            return githubReadClient.inspect(operation, repo, path, ref, pat, query, base, offset)
+        }
+
         override suspend fun githubListFiles(
             ownerRepo: String,
             path: String,
