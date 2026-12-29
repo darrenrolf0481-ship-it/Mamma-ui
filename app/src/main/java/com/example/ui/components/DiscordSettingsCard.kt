@@ -76,6 +76,7 @@ fun DiscordSettingsCard(
     var ownerUserId by drafts.field("discordOwnerUserId", settings.discordOwnerUserId)
     var familyBotIds by drafts.field("discordFamilyBotIds", settings.discordFamilyBotIds)
     var channelId by drafts.field("discordChannelId", settings.discordChannelId)
+    var familyChannel by drafts.field("discordFamilyChannelId", settings.discordFamilyChannelId)
     var showToken by rememberSaveable { mutableStateOf(false) }
 
 
@@ -91,6 +92,7 @@ fun DiscordSettingsCard(
                     discordOwnerUserId = ownerUserId.trim(),
                     discordFamilyBotIds = familyBotIds.trim(),
                     discordChannelId = channelId.trim(),
+                    discordFamilyChannelId = familyChannel.trim(),
                 )
             )
         } else {
@@ -106,7 +108,6 @@ fun DiscordSettingsCard(
         } else {
             channelId.split(",")
                 .map { it.trim() }
-                .filter { it.isNotEmpty() }
                 .all { EndpointValidator.isValidDiscordSnowflake(it) }
         }
     }
@@ -127,9 +128,11 @@ fun DiscordSettingsCard(
         discordOwnerUserId = ownerUserId.trim(),
         discordFamilyBotIds = familyBotIds.trim(),
         discordChannelId = channelId.trim(),
+        discordFamilyChannelId = familyChannel.trim(),
     )
 
-    val canSave = ownerValid && channelValid && familyBotsValid
+    val familyValid = familyChannel.isBlank() || EndpointValidator.isValidDiscordSnowflake(familyChannel.trim())
+    val canSave = familyValid && ownerValid && channelValid && familyBotsValid
     val canStart = discordEnabled &&
         canSave &&
         botToken.isNotBlank() &&
@@ -285,7 +288,7 @@ fun DiscordSettingsCard(
                 supportingText = {
                     Text(
                         text = if (ownerValid) {
-                            "Allowed in DMs and Allowed Channel; resets 6-turn bot circuit breaker."
+                            "Owner messages in the family channel reset its six-reply limit."
                         } else {
                             "Must be a numeric Discord snowflake (15–22 digits)."
                         },
@@ -307,7 +310,7 @@ fun DiscordSettingsCard(
                 supportingText = {
                     Text(
                         text = if (familyBotsValid) {
-                            "Capped at 6 consecutive bot replies until Owner posts."
+                            "Six bot replies in the family channel, one elsewhere."
                         } else {
                             "Use comma-separated numeric snowflakes (15–22 digits)."
                         },
@@ -322,14 +325,14 @@ fun DiscordSettingsCard(
             OutlinedTextField(
                 value = channelId,
                 onValueChange = { channelId = it },
-                label = { Text(stringResource(R.string.discord_channel_id_label)) },
-                placeholder = { Text("Numeric Guild Channel ID (optional for DMs only)") },
+                label = { Text("Allowed Channel IDs") },
+                placeholder = { Text("Comma-separated channel IDs") },
                 singleLine = true,
                 isError = !channelValid,
                 supportingText = {
                     Text(
                         text = if (channelValid) {
-                            "Only this guild channel (plus Owner DMs) receives replies."
+                            "Separate channel IDs with commas. Leave blank for owner DMs only."
                         } else {
                             "Must be a numeric Discord snowflake (15–22 digits)."
                         },
@@ -339,6 +342,16 @@ fun DiscordSettingsCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("discord_channel_id_input"),
+            )
+
+            OutlinedTextField(
+                value = familyChannel,
+                onValueChange = { familyChannel = it },
+                label = { Text("Family Channel ID (optional)") },
+                supportingText = { Text("Use one ID from the allowed list for untagged owner and family bot conversations. Removing it from the list disables this mode.") },
+                singleLine = true,
+                isError = !familyValid,
+                modifier = Modifier.fillMaxWidth(),
             )
 
             Row(
