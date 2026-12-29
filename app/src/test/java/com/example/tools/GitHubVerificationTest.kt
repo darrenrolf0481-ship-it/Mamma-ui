@@ -5,6 +5,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GitHubVerificationTest {
+    @Test fun pinOnlyExactRepoAndHeader() {
+        val id = "a".repeat(40)
+        val line = "repo=owner/7-ui ref=main commit=$id path= operation=github_bootstrap"
+        assertEquals(id, GitHubReadClient.extractPin("owner/7-ui", line))
+        assertNull(GitHubReadClient.extractPin("owner/Mamma-ui", line))
+        assertNull(GitHubReadClient.extractPin("owner/7-ui", "error\n$line"))
+    }
+
+    @Test fun lineBoundsAreInclusive() {
+        assertEquals(1 to 100, GitHubReadClient.lineRange("1:100"))
+        assertEquals(501 to 501, GitHubReadClient.lineRange("501:501"))
+        for (bad in listOf("0:1", "30:10", "1:101", "bad:2"))
+            assertTrue(runCatching { GitHubReadClient.lineRange(bad) }.isFailure)
+    }
+
     @Test fun entireFileBeyondOldCapWithUnicodeBoundary() {
         val original = "x".repeat(11999) + "🐦" + "\nline".repeat(21000) + "final marker"
         val joined = StringBuilder()
