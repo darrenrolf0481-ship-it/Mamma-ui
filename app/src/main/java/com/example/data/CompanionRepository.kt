@@ -794,6 +794,63 @@ class CompanionRepository(
         }
     }
 
+    /** Settings-only Supermemory readiness (owner context is enforced by callers). */
+    private fun supermemorySyncReady(): Boolean {
+        val s = settingsManager.current()
+        val tag = s.supermemoryContainerTag
+            .trim()
+            .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
+        return s.supermemoryEnabled &&
+            s.supermemoryApiKey.isNotBlank() &&
+            EndpointValidator.validateSupermemoryTag(tag) is UrlValidationResult.Valid &&
+            !ToolCallingOrchestrator.isOtherCompanionTag(tag)
+    }
+
+    private fun supermemoryEffectiveTag(): String = settingsManager.current()
+        .supermemoryContainerTag
+        .trim()
+        .ifEmpty { AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG }
+
+    /** Re-mirrors an already-linked memory to its existing cloud document (append/diff). */
+    private suspend fun mirrorLinkedMemoryToSupermemory(memory: MemoryEntity) {
+        val linkedId = memory.supermemoryId ?: return
+        if (!supermemorySyncReady()) return
+        val content = formatMemoryForSupermemory(
+            title = memory.title,
+            body = memory.body,
+            tags = memory.tags,
+        )
+        if (content.isBlank()) return
+        val s = settingsManager.current()
+        val res = runCatching {
+            supermemoryClient.addDocumentWithId(
+                content = content,
+                apiKey = s.supermemoryApiKey,
+                containerTag = supermemoryEffectiveTag(),
+                documentId = linkedId,
+            )
+        }.getOrElse { Result.failure(it) }
+        recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = res.isSuccess)
+        res.onSuccess { cloudId ->
+            runCatching { database.memoryDao().setSupermemoryId(memory.id, cloudId) }
+        }
+    }
+
+    /** Deletes linked cloud documents; fail-soft, never blocks the local operation. */
+    private suspend fun deleteCloudDocuments(cloudIds: List<String>) {
+        val ids = cloudIds.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty() || !supermemorySyncReady()) return
+        val s = settingsManager.current()
+        val res = runCatching {
+            supermemoryClient.deleteDocuments(
+                documentIds = ids,
+                apiKey = s.supermemoryApiKey,
+                containerTag = supermemoryEffectiveTag(),
+            )
+        }.getOrElse { Result.failure(it) }
+        recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = res.isSuccess)
+    }
+
     suspend fun saveMemory(
         existingId: String?,
         title: String,
@@ -801,7 +858,7 @@ class CompanionRepository(
         tags: String,
         pinned: Boolean,
         existingCreatedAt: Long?,
-    ) {
+    ): String {
         val now = System.currentTimeMillis()
         val normalizedTags = tags
             .split(",")
@@ -823,12 +880,17 @@ class CompanionRepository(
             isQuarantined = existing?.isQuarantined ?: false,
             quarantinedAt = existing?.quarantinedAt,
             quarantineReason = existing?.quarantineReason,
+            supermemoryId = existing?.supermemoryId,
         )
         database.memoryDao().upsert(entity)
         recordDiagnostic(
             action = if (existingId == null) DiagnosticAction.MEMORY_CREATE else DiagnosticAction.MEMORY_UPDATE,
             ok = true,
         )
+        if (existingId != null && entity.supermemoryId != null) {
+            mirrorLinkedMemoryToSupermemory(entity)
+        }
+        return entity.id
     }
 
     suspend fun toggleMemoryPin(memory: MemoryEntity) {
@@ -843,6 +905,8 @@ class CompanionRepository(
     }
 
     suspend fun deleteMemory(id: String) {
+        val existing = database.memoryDao().findById(id)
+        existing?.supermemoryId?.let { deleteCloudDocuments(listOf(it)) }
         database.memoryDao().deleteById(id)
         runCatching { database.fibonacciMemoryStateDao().deleteByMemoryId(id) }
         recordDiagnostic(DiagnosticAction.MEMORY_DELETE, ok = true)
@@ -892,15 +956,59 @@ class CompanionRepository(
         }
     }
 
-    suspend fun saveJournalEntry(original: JournalEntryEntity?, date: String, title: String, body: String) =
-        database.withTransaction {
+    suspend fun saveJournalEntry(original: JournalEntryEntity?, date: String, title: String, body: String) {
+        val sync = database.withTransaction {
             val dao = database.journalDao()
             val target = java.time.LocalDate.parse(date.trim()).toString()
-            validateJournalChange(original, original?.let { dao.find(it.date) }, target, dao.find(target))
-            dao.upsert(JournalEntryEntity(target, title.trim(), body.trim(), System.currentTimeMillis()))
+            val priorEntity = original?.let { dao.find(it.date) }
+            validateJournalChange(original, priorEntity, target, dao.find(target))
+            val linkedCloudId = priorEntity?.supermemoryId
+            val dateChanged = priorEntity != null && priorEntity.date != target
+            dao.upsert(
+                JournalEntryEntity(
+                    target,
+                    title.trim(),
+                    body.trim(),
+                    System.currentTimeMillis(),
+                    supermemoryId = if (dateChanged) null else linkedCloudId,
+                )
+            )
             if (original != null && original.date != target) dao.deleteByDate(original.date)
             recordDiagnostic(DiagnosticAction.JOURNAL_SAVE, ok = true)
+            Triple(target, linkedCloudId, dateChanged)
         }
+        val (target, linkedCloudId, dateChanged) = sync
+        if (dateChanged && linkedCloudId != null) {
+            deleteCloudDocuments(listOf(linkedCloudId))
+        } else if (linkedCloudId != null) {
+            mirrorLinkedJournalToSupermemory(target, title, body, linkedCloudId)
+        }
+    }
+
+    /** Re-mirrors an already-linked journal entry to its existing cloud document (append/diff). */
+    private suspend fun mirrorLinkedJournalToSupermemory(
+        date: String,
+        title: String,
+        body: String,
+        linkedCloudId: String,
+    ) {
+        if (!supermemorySyncReady()) return
+        val mirrorContent = "[Journal $date] ${title.trim()}: ${body.trim()}".trim()
+        if (mirrorContent.isBlank()) return
+        val s = settingsManager.current()
+        val res = runCatching {
+            supermemoryClient.addDocumentWithId(
+                content = mirrorContent,
+                apiKey = s.supermemoryApiKey,
+                containerTag = supermemoryEffectiveTag(),
+                documentId = linkedCloudId,
+            )
+        }.getOrElse { Result.failure(it) }
+        recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = res.isSuccess)
+        res.onSuccess { cloudId ->
+            runCatching { database.journalDao().setSupermemoryId(date, cloudId) }
+        }
+    }
 
     suspend fun saveOrAppendAssistantJournalEntry(date: String, title: String, body: String): Result<String> =
         try {
@@ -933,7 +1041,10 @@ class CompanionRepository(
         }
 
     suspend fun deleteJournalEntry(date: String) {
-        database.journalDao().deleteByDate(date)
+        val target = runCatching { java.time.LocalDate.parse(date.trim()).toString() }.getOrDefault(date.trim())
+        val existing = database.journalDao().find(target)
+        existing?.supermemoryId?.let { deleteCloudDocuments(listOf(it)) }
+        database.journalDao().deleteByDate(target)
         recordDiagnostic(DiagnosticAction.JOURNAL_DELETE, ok = true)
     }
 
@@ -1569,6 +1680,7 @@ class CompanionRepository(
                         isQuarantined = local.isQuarantined,
                         quarantinedAt = local.quarantinedAt,
                         quarantineReason = local.quarantineReason,
+                        supermemoryId = local.supermemoryId,
                     )
                 } ?: m
             })
@@ -1579,6 +1691,7 @@ class CompanionRepository(
                         isQuarantined = local.isQuarantined,
                         quarantinedAt = local.quarantinedAt,
                         quarantineReason = local.quarantineReason,
+                        supermemoryId = local.supermemoryId,
                     )
                 } ?: j
             })
@@ -1921,7 +2034,7 @@ class CompanionRepository(
                 safeTags = rawTags
                 safePinned = pinned
             }
-            saveMemory(
+            val savedMemoryId = saveMemory(
                 existingId = null,
                 title = safeTitle,
                 body = safeBody,
@@ -1945,12 +2058,18 @@ class CompanionRepository(
                     tags = safeTags,
                 )
                 if (mirrorContent.isNotBlank()) {
-                    val mirrorResult = supermemoryClient.addMemory(
+                    val mirrorResult = supermemoryClient.addDocumentWithId(
                         content = mirrorContent,
                         apiKey = currentSettings.supermemoryApiKey,
                         containerTag = effectiveTag,
+                        documentId = SupermemoryClient.memoryDocumentId(savedMemoryId),
                     )
                     recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = mirrorResult.isSuccess)
+                    mirrorResult.onSuccess { cloudId ->
+                        runCatching {
+                            database.memoryDao().setSupermemoryId(savedMemoryId, cloudId)
+                        }
+                    }
                     return if (mirrorResult.isSuccess) "Local memory saved. Cloud accepted, indexing unverified."
                     else "Local memory saved. Cloud write failed."
                 }
@@ -2093,12 +2212,19 @@ class CompanionRepository(
                             !ToolCallingOrchestrator.isOtherCompanionTag(effectiveTag)
                         if (supermemoryReady) {
                             val mirrorContent = "[Journal $date] $safeTitle: $safeBody".trim()
-                            val mirrorResult = supermemoryClient.addMemory(
+                            val targetDate = java.time.LocalDate.parse(date.trim()).toString()
+                            val mirrorResult = supermemoryClient.addDocumentWithId(
                                 content = mirrorContent,
                                 apiKey = currentSettings.supermemoryApiKey,
                                 containerTag = effectiveTag,
+                                documentId = SupermemoryClient.journalDocumentId(targetDate),
                             )
                             recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = mirrorResult.isSuccess)
+                            mirrorResult.onSuccess { cloudId ->
+                                runCatching {
+                                    database.journalDao().setSupermemoryId(targetDate, cloudId)
+                                }
+                            }
                             cloudStatus = if (mirrorResult.isSuccess) "Cloud accepted, indexing unverified." else "Cloud write failed."
                         }
                     }

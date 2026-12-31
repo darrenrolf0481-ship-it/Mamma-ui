@@ -30,9 +30,8 @@ internal data class SupermemorySearchRequest(
 )
 
 @JsonClass(generateAdapter = true)
-internal data class SupermemoryAddRequest(
-    val content: String,
-    val metadata: Map<String, String> = emptyMap(),
+internal data class SupermemoryDeleteRequest(
+    val ids: List<String>,
 )
 
 data class SupermemoryHit(
@@ -72,7 +71,6 @@ class SupermemoryClient(
 
     private val moshi = Moshi.Builder().build()
     private val searchRequestAdapter = moshi.adapter(SupermemorySearchRequest::class.java)
-    private val addRequestAdapter = moshi.adapter(SupermemoryAddRequest::class.java)
     private val mapAdapter = moshi.adapter<Map<String, Any?>>(
         Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
     )
@@ -179,11 +177,107 @@ class SupermemoryClient(
         }
     }
 
+    private val deleteRequestAdapter = moshi.adapter(SupermemoryDeleteRequest::class.java)
+
     suspend fun addMemory(
         content: String,
         apiKey: String,
         containerTag: String = AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG,
     ): Result<String> = withContext(Dispatchers.IO) {
+        postDocument(content, apiKey, containerTag, documentId = null).fold(
+            onSuccess = { docId ->
+                val summary = if (!docId.isNullOrBlank()) {
+                    "Saved to your long-term memories (id: $docId)."
+                } else {
+                    "Saved to your long-term memories."
+                }
+                Result.success(summary)
+            },
+            onFailure = { Result.failure(it) },
+        )
+    }
+
+    /**
+     * Adds a document under a caller-defined ID. Reusing an existing ID appends/diffs
+     * content into that document (Supermemory v5 semantics), which gives us update
+     * propagation. Returns the cloud document ID on success.
+     */
+    suspend fun addDocumentWithId(
+        content: String,
+        apiKey: String,
+        containerTag: String,
+        documentId: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        postDocument(content, apiKey, containerTag, documentId = documentId).map { docId ->
+            docId?.takeIf { it.isNotBlank() } ?: documentId
+        }
+    }
+
+    /**
+     * Permanently deletes documents by Supermemory or caller-defined ID
+     * (`DELETE /ns/{namespace}/document`, body `{"ids":[...]}`). HTTP 200 can still
+     * contain per-ID failures, so the returned message reports `count`/`errors`.
+     */
+    suspend fun deleteDocuments(
+        documentIds: List<String>,
+        apiKey: String,
+        containerTag: String = AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val ids = documentIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Supermemory delete requires at least one ID."))
+        }
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Supermemory API key is not configured."))
+        }
+        val normalizedTag = resolveTag(containerTag).getOrElse { return@withContext Result.failure(it) }
+        val url = buildDocumentUrl(baseUrl = baseUrl, namespace = normalizedTag)
+        val validation = EndpointValidator.validateSupermemoryApiUrl(url)
+        if (validation !is UrlValidationResult.Valid) {
+            return@withContext Result.failure(
+                IllegalArgumentException((validation as UrlValidationResult.Invalid).reason)
+            )
+        }
+
+        val payload = deleteRequestAdapter.toJson(SupermemoryDeleteRequest(ids = ids.take(MAX_DELETE_IDS)))
+        val request = Request.Builder()
+            .url(validation.normalizedUrl)
+            .addHeader("Authorization", "Bearer $trimmedKey")
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Accept", "application/json")
+            .delete(payload.toRequestBody(jsonMediaType))
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                val rawBody = response.body?.readStringBounded(MAX_API_RESPONSE_BYTES, "Supermemory").orEmpty()
+                if (!response.isSuccessful) {
+                    val safeDetail = extractErrorDetail(rawBody)
+                        ?.let { DiagnosticRedactor.redactSecrets(it).take(140) }
+                        ?: "HTTP ${response.code}"
+                    return@withContext Result.failure(IOException("Supermemory error: $safeDetail"))
+                }
+                Result.success(parseDeleteSummary(rawBody, ids.size))
+            }
+        } catch (_: IOException) {
+            Result.failure(IOException("Supermemory delete failed. Check network connection."))
+        } catch (_: Exception) {
+            Result.failure(IOException("Unexpected error during Supermemory delete."))
+        }
+    }
+
+    /**
+     * Shared POST /document implementation. Returns the extracted document ID
+     * (or null when the response omits one). The optional caller-defined
+     * [documentId] is included in the payload only when non-blank.
+     */
+    private suspend fun postDocument(
+        content: String,
+        apiKey: String,
+        containerTag: String,
+        documentId: String?,
+    ): Result<String?> = withContext(Dispatchers.IO) {
         val trimmedContent = content.trim()
         if (trimmedContent.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Supermemory content cannot be empty."))
@@ -201,12 +295,12 @@ class SupermemoryClient(
             )
         }
 
-        val payload = addRequestAdapter.toJson(
-            SupermemoryAddRequest(
-                content = trimmedContent.take(MAX_CONTENT_CHARS),
-                metadata = mapOf("source" to "mama-apk"),
-            )
+        val payloadMap = mutableMapOf<String, Any?>(
+            "content" to trimmedContent.take(MAX_CONTENT_CHARS),
+            "metadata" to mapOf("source" to "mama-apk"),
         )
+        documentId?.trim()?.takeIf { it.isNotEmpty() }?.let { payloadMap["id"] = it.take(MAX_DOCUMENT_ID_CHARS) }
+        val payload = mapAdapter.toJson(payloadMap)
 
         val request = Request.Builder()
             .url(validation.normalizedUrl)
@@ -225,13 +319,7 @@ class SupermemoryClient(
                         ?: "HTTP ${response.code}"
                     return@withContext Result.failure(IOException("Supermemory error: $safeDetail"))
                 }
-                val docId = extractDocumentId(rawBody)
-                val summary = if (!docId.isNullOrBlank()) {
-                    "Saved to your long-term memories (id: $docId)."
-                } else {
-                    "Saved to your long-term memories."
-                }
-                Result.success(summary)
+                Result.success(extractDocumentId(rawBody))
             }
         } catch (_: IOException) {
             Result.failure(IOException("Supermemory save failed. Check network connection."))
@@ -260,6 +348,22 @@ class SupermemoryClient(
         }
     }
 
+    private fun parseDeleteSummary(rawBody: String, requestedCount: Int): String {
+        if (rawBody.isBlank()) return "Cloud delete acknowledged ($requestedCount requested)."
+        return try {
+            val root = mapAdapter.fromJson(rawBody) ?: return "Cloud delete acknowledged ($requestedCount requested)."
+            val count = (root["count"] as? Number)?.toInt()
+            val errors = (root["errors"] as? List<*>)?.size ?: 0
+            when {
+                count != null && errors == 0 -> "Cloud delete removed $count document(s)."
+                count != null -> "Cloud delete removed $count document(s); $errors id(s) reported errors."
+                else -> "Cloud delete acknowledged ($requestedCount requested)."
+            }
+        } catch (_: Exception) {
+            "Cloud delete acknowledged ($requestedCount requested)."
+        }
+    }
+
     private fun extractDocumentId(rawBody: String): String? {
         if (rawBody.isBlank()) return null
         return try {
@@ -277,6 +381,14 @@ class SupermemoryClient(
         private const val MAX_QUERY_CHARS = 1000
         private const val MAX_CONTENT_CHARS = 7500
         private const val MAX_RESULT_CHARS = 8000
+        private const val MAX_DELETE_IDS = 100
+        private const val MAX_DOCUMENT_ID_CHARS = 255
+
+        /** Caller-defined cloud document ID for a mirrored local memory. */
+        fun memoryDocumentId(memoryId: String): String = "mama-mem-$memoryId"
+
+        /** Caller-defined cloud document ID for a mirrored journal entry. */
+        fun journalDocumentId(date: String): String = "mama-journal-$date"
 
         private val sharedMoshi = Moshi.Builder().build()
         private val sharedMapAdapter = sharedMoshi.adapter<Map<String, Any?>>(

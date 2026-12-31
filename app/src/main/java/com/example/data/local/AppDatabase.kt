@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MemoryReviewHistoryEntity::class,
         FibonacciMemoryStateEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -222,6 +222,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7_SUPERMEMORY_LINK = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `memories` ADD COLUMN `supermemory_id` TEXT")
+                db.execSQL("ALTER TABLE `journal_entries` ADD COLUMN `supermemory_id` TEXT")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -229,7 +236,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "mama_companion.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4_SECURITY, MIGRATION_4_5_REVIEW_HISTORY, MIGRATION_5_6_FIBONACCI_STATE)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4_SECURITY, MIGRATION_4_5_REVIEW_HISTORY, MIGRATION_5_6_FIBONACCI_STATE, MIGRATION_6_7_SUPERMEMORY_LINK)
                     // Downgrade only: reopening an older build against a newer schema would otherwise
                     // crash on open. Upgrades intentionally get NO destructive fallback — bumping
                     // `version` requires an explicit Migration so local-first data is never wiped.

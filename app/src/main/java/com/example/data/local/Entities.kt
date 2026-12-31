@@ -30,6 +30,9 @@ data class MemoryEntity(
     val quarantinedAt: Long? = null,
     @ColumnInfo(name = "quarantine_reason")
     val quarantineReason: String? = null,
+    /** Cloud document ID when this memory was mirrored to Supermemory; null = never mirrored. */
+    @ColumnInfo(name = "supermemory_id")
+    val supermemoryId: String? = null,
 ) {
     fun tagList(): List<String> = tags
         .split(",")
@@ -51,6 +54,9 @@ data class JournalEntryEntity(
     val quarantinedAt: Long? = null,
     @ColumnInfo(name = "quarantine_reason")
     val quarantineReason: String? = null,
+    /** Cloud document ID when this entry was mirrored to Supermemory; null = never mirrored. */
+    @ColumnInfo(name = "supermemory_id")
+    val supermemoryId: String? = null,
 )
 
 /**

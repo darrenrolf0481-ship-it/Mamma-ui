@@ -25,6 +25,8 @@ data class BackupMemoryItem(
     val isQuarantined: Boolean = false,
     val quarantinedAt: Long? = null,
     val quarantineReason: String? = null,
+    // Schema v2: linked Supermemory cloud document ID (nullable; absent in older bundles).
+    val supermemoryId: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -37,6 +39,7 @@ data class BackupJournalItem(
     val isQuarantined: Boolean = false,
     val quarantinedAt: Long? = null,
     val quarantineReason: String? = null,
+    val supermemoryId: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -143,6 +146,7 @@ object BackupSerializer {
                 isQuarantined = entity.isQuarantined,
                 quarantinedAt = entity.quarantinedAt,
                 quarantineReason = entity.quarantineReason,
+                supermemoryId = entity.supermemoryId,
             )
         }
         val journalItems = journalEntries.map { entity ->
@@ -155,6 +159,7 @@ object BackupSerializer {
                 isQuarantined = entity.isQuarantined,
                 quarantinedAt = entity.quarantinedAt,
                 quarantineReason = entity.quarantineReason,
+                supermemoryId = entity.supermemoryId,
             )
         }
         val documentItems = documents.map { payload ->
@@ -308,6 +313,7 @@ object BackupSerializer {
                     isQuarantined = item.isQuarantined,
                     quarantinedAt = item.quarantinedAt,
                     quarantineReason = item.quarantineReason,
+                    supermemoryId = item.supermemoryId,
                 )
             }
             val journalEntities = bundle.journalEntries
@@ -323,6 +329,7 @@ object BackupSerializer {
                         isQuarantined = item.isQuarantined,
                         quarantinedAt = item.quarantinedAt,
                         quarantineReason = item.quarantineReason,
+                        supermemoryId = item.supermemoryId,
                     )
                 }
             val documentPayloads = bundle.documents.mapNotNull { item ->

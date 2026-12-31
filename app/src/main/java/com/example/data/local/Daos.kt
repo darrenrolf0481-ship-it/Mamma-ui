@@ -127,6 +127,9 @@ interface MemoryDao {
 
     @Query("UPDATE memories SET is_quarantined = :isQuarantined WHERE id = :id")
     suspend fun restoreQuarantine(id: String, isQuarantined: Boolean): Int
+
+    @Query("UPDATE memories SET supermemory_id = :cloudId WHERE id = :id")
+    suspend fun setSupermemoryId(id: String, cloudId: String)
 }
 
 @Dao
@@ -183,6 +186,9 @@ interface JournalDao {
             "quarantine_reason = :reason WHERE date = :date"
     )
     suspend fun quarantineByDate(date: String, quarantinedAt: Long, reason: String)
+
+    @Query("UPDATE journal_entries SET supermemory_id = :cloudId WHERE date = :date")
+    suspend fun setSupermemoryId(date: String, cloudId: String)
 }
 
 @Dao

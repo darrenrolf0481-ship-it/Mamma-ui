@@ -692,6 +692,7 @@ class DiscordBridgeService : Service() {
                     isQuarantined = existing?.isQuarantined ?: false,
                     quarantinedAt = existing?.quarantinedAt,
                     quarantineReason = existing?.quarantineReason,
+                    supermemoryId = existing?.supermemoryId,
                 )
             )
         }
