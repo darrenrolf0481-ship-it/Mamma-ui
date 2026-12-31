@@ -169,7 +169,7 @@ class ToolCallingOrchestrator(
                 required = listOf("id"),
             )
             val memorySaveDesc = if (supermemoryReady) {
-                "Save a new durable memory or fact into your unified personal memory (stored in both your on-device Memory Vault and Supermemory)."
+                "Save a new durable memory or fact into your unified personal memory (saved locally with a separate Supermemory upload attempt)."
             } else {
                 "Save a new durable memory or fact into your on-device Memory Vault."
             }
@@ -1461,7 +1461,7 @@ class ToolCallingOrchestrator(
                 appendLine("For requested GitHub reviews, follow relevant files and nextOffset pages across tool rounds without pausing for routine confirmation. Honor explicit stop points. Stop at completion, genuine ambiguity, missing access or scope changes. Report partial coverage honestly.")
             }
             if (hasSupermemoryTool) {
-                appendLine("Memory note: Your on-device Memory Vault and Supermemory are part of one unified personal memory — treat memories recalled from either source as your own.")
+                appendLine("Memory note: Your on-device Memory Vault and Supermemory are part of one unified personal memory — report local and cloud save status separately. Never claim retrieval on a failed lookup.")
             }
             if (hasJournalWriteTool) {
                 appendLine("Journal note: When writing a daily journal entry or reflection for the Journal tab, call journal_write (it creates today's entry or appends a new section if today already has one). Calling memory_save alone only saves to Memory Vault unless tagged with 'journal'.")

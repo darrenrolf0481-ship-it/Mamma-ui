@@ -814,7 +814,11 @@ fun SettingsStatusScreen(
             )
         }
 
-        // Always-On Background Presence & Local Push Notifications Card (OFF by default)
+        item(key = "memory_diagnostics") {
+                androidx.compose.foundation.layout.Column { com.example.discord.MemoryControls() }
+            }
+
+            // Always-On Background Presence & Local Push Notifications Card (OFF by default)
         item(key = "background_presence_card") {
             BackgroundPresenceCard(
                 settings = settings,

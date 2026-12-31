@@ -276,7 +276,14 @@ class DiscordBridgeService : Service() {
                 val attributedPrompt = "$speakerTag $promptText"
                 val priorHistory = snapshotChannelHistory(incoming.channelId)
 
-                val replyResult = repository.generateReplyForDiscordBridge(
+                val notes = ScopedNotes.open(applicationContext, incoming.channelId.trim(), incoming.authorId.trim(),
+                    incoming.authorDisplayName, decision.isOwner, decision.isFamilyBot && incoming.isBot,
+                    incoming.isDm, incoming.isWebhook, !incoming.parentChannelId.isNullOrBlank(),
+                    false, activeSettings.includeMemoryContext)
+                val replyResult = if (decision.isOwner && incoming.isDm && !incoming.isWebhook &&
+                    incoming.content.trim() == "!memory-check") Result.success(checkOwnerCloud(applicationContext))
+                else repository.generateReplyForDiscordBridge(
+                    notes = notes,
                     incomingText = attributedPrompt,
                     attachments = mediaAttachments,
                     historyMessages = priorHistory,
