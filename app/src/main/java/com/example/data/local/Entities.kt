@@ -98,6 +98,42 @@ data class DiagnosticLogEntity(
     val ok: Boolean,
 )
 
+/**
+ * Private local audit trail for Phase 2 Memory Review Center decisions and bulk-batch undo.
+ * Stores metadata and classification transitions ONLY — never titles, bodies, tags, or secrets.
+ */
+@Entity(
+    tableName = "memory_review_history",
+    indices = [
+        Index(value = ["batch_id"]),
+        Index(value = ["record_id"]),
+        Index(value = ["timestamp_ms"]),
+    ],
+)
+data class MemoryReviewHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(name = "timestamp_ms")
+    val timestampMs: Long,
+    @ColumnInfo(name = "batch_id")
+    val batchId: String? = null,
+    @ColumnInfo(name = "record_id")
+    val recordId: String,
+    @ColumnInfo(name = "version_at_decision")
+    val versionAtDecision: Long,
+    val action: String,
+    @ColumnInfo(name = "previous_provenance")
+    val previousProvenance: String,
+    @ColumnInfo(name = "new_provenance")
+    val newProvenance: String,
+    @ColumnInfo(name = "previous_quarantined")
+    val previousQuarantined: Boolean,
+    @ColumnInfo(name = "new_quarantined")
+    val newQuarantined: Boolean,
+    val actor: String = "owner_local",
+    @ColumnInfo(name = "undone_by_batch_id")
+    val undoneByBatchId: String? = null,
+)
+
 @Entity(tableName = "notebooks")
 data class NotebookEntity(
     @PrimaryKey val id: String,

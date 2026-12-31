@@ -78,8 +78,13 @@ import com.example.data.DocumentStorageManager
 import com.example.data.backup.SafTransferSummary
 import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
+import com.example.data.local.BulkReviewPreview
 import com.example.data.local.MemoryAuditState
+import com.example.data.local.MemoryReviewAction
+import com.example.data.local.MemoryReviewHistoryEntity
+import com.example.data.local.SecurityContextPolicy
 import com.example.ui.components.MemoryHealthPanel
+import com.example.ui.components.MemoryReviewPanel
 import com.example.data.local.MemoryEntity
 import com.example.data.local.NotebookEntity
 import com.example.data.local.NotebookNoteEntity
@@ -152,6 +157,14 @@ fun MemoryVaultScreen(
     onSaveRemoteAnswerToMemory: (String, String) -> Unit = { _, _ -> },
     memoryAuditState: MemoryAuditState = MemoryAuditState.Idle,
     onRefreshMemoryAudit: () -> Unit = {},
+    reviewHistory: List<MemoryReviewHistoryEntity> = emptyList(),
+    legacyAllowlist: Set<String> = emptySet(),
+    reviewStatusMessage: String? = null,
+    onApplySingleReview: (MemoryEntity, MemoryReviewAction) -> Unit = { _, _ -> },
+    onApplyBulkReview: (BulkReviewPreview) -> Unit = {},
+    onUndoReviewBatch: (String) -> Unit = {},
+    onUndoReviewEntry: (MemoryReviewHistoryEntity) -> Unit = {},
+    onDismissReviewStatus: () -> Unit = {},
 ) {
     var vaultMode by rememberSaveable { mutableStateOf("MEMORIES") } // "MEMORIES", "GALAXY", "GALAXY_3D", "DOCUMENTS", or "NOTEBOOKS"
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -425,9 +438,37 @@ fun MemoryVaultScreen(
                     },
                     modifier = Modifier.testTag("vault_mode_health_chip"),
                 )
+                FilterChip(
+                    selected = vaultMode == "REVIEW",
+                    onClick = { vaultMode = "REVIEW" },
+                    label = { Text("Review") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Shield,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("vault_mode_review_chip"),
+                )
             }
 
-            if (vaultMode == "HEALTH") {
+            if (vaultMode == "REVIEW") {
+                MemoryReviewPanel(
+                    memories = memories,
+                    history = reviewHistory,
+                    legacyAllowlist = legacyAllowlist,
+                    statusMessage = reviewStatusMessage,
+                    onApplySingle = onApplySingleReview,
+                    onApplyBulk = onApplyBulkReview,
+                    onUndoBatch = onUndoReviewBatch,
+                    onUndoEntry = onUndoReviewEntry,
+                    onDismissStatus = onDismissReviewStatus,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+            } else if (vaultMode == "HEALTH") {
                 MemoryHealthPanel(
                     state = memoryAuditState,
                     onRefresh = onRefreshMemoryAudit,
