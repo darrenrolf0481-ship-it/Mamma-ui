@@ -129,40 +129,59 @@ class ScopedNotes private constructor(
     }
 }
 
-internal fun conversationRooms(ctx: Context): ConversationRooms? {
+/**
+ * Authoritative reader for Discord conversation rooms.
+ * Reads exclusively from [EncryptedSettingsManager], migrating once from legacy
+ * `discord_conversation_rooms` SharedPreferences if the encrypted fields are all blank
+ * so no previously saved IDs are lost.
+ */
+internal fun conversationRooms(
+    ctx: Context,
+    settings: com.example.security.AppSettings? = null,
+): ConversationRooms? {
+    val active = settings ?: runCatching {
+        com.example.security.EncryptedSettingsManager.create(ctx).current()
+    }.getOrNull()
+    if (active != null &&
+        (active.discordGeneralChannelId.isNotBlank() ||
+            active.discordPartnerBotId.isNotBlank() ||
+            active.discordTaraChannelId.isNotBlank() ||
+            active.discordExcludedChannelId.isNotBlank())
+    ) {
+        return ConversationRooms(
+            general = active.discordGeneralChannelId.trim(),
+            partner = active.discordPartnerBotId.trim(),
+            tara = active.discordTaraChannelId.trim(),
+            excluded = active.discordExcludedChannelId.trim(),
+        )
+    }
     val p = ctx.getSharedPreferences("discord_conversation_rooms", Context.MODE_PRIVATE)
     if (!p.contains("general")) return null
-    return ConversationRooms(p.getString("general", "").orEmpty(), p.getString("partner", "").orEmpty(),
-        p.getString("tara", "").orEmpty(), p.getString("excluded", "").orEmpty())
-}
-
-@Composable
-private fun ConversationSettings(ctx: Context) {
-    val old = remember { conversationRooms(ctx) }
-    var general by remember { mutableStateOf(old?.general.orEmpty()) }
-    var partner by remember { mutableStateOf(old?.partner.orEmpty()) }
-    var tara by remember { mutableStateOf(old?.tara.orEmpty()) }
-    var excluded by remember { mutableStateOf(old?.excluded.orEmpty()) }
-    var status by remember { mutableStateOf("") }
-    Text("Discord conversation • General")
-    Text("Darren starts a round. Mama leads unless Seven is addressed. Up to six replies each. This does not turn on cloud memory.")
-    OutlinedTextField(general, { general = it.trim() }, label = { Text("General channel ID") })
-    OutlinedTextField(partner, { partner = it.trim() }, label = { Text("Seven bot user ID") })
-    Text("Mama replies to human mentions or direct replies in Tara’s room. All other server rooms, including Jason’s, are excluded.")
-    OutlinedTextField(tara, { tara = it.trim() }, label = { Text("Tara channel ID") })
-    OutlinedTextField(excluded, { excluded = it.trim() }, label = { Text("Jason channel ID • exclude") })
-    Button(onClick = {
-        val rooms = ConversationRooms(general, partner, tara, excluded)
-        if (!rooms.valid(true)) {
-            status = "Check the IDs. Use distinct rooms and keep Jason separate."
-        } else {
-            ctx.getSharedPreferences("discord_conversation_rooms", Context.MODE_PRIVATE).edit()
-                .putString("general", general).putString("partner", partner)
-                .putString("tara", tara).putString("excluded", excluded).apply()
-            status = "Saved. Restart both Discord bridges before starting a round."
+    val legacy = ConversationRooms(
+        general = p.getString("general", "").orEmpty().trim(),
+        partner = p.getString("partner", "").orEmpty().trim(),
+        tara = p.getString("tara", "").orEmpty().trim(),
+        excluded = p.getString("excluded", "").orEmpty().trim(),
+    )
+    if (active != null && legacy.general.isNotBlank()) {
+        runCatching {
+            com.example.security.EncryptedSettingsManager.create(ctx).update {
+                if (it.discordGeneralChannelId.isBlank() &&
+                    it.discordPartnerBotId.isBlank() &&
+                    it.discordTaraChannelId.isBlank() &&
+                    it.discordExcludedChannelId.isBlank()
+                ) {
+                    it.copy(
+                        discordGeneralChannelId = legacy.general,
+                        discordPartnerBotId = legacy.partner,
+                        discordTaraChannelId = legacy.tara,
+                        discordExcludedChannelId = legacy.excluded,
+                    )
+                } else it
+            }
         }
-    }) { Text("Save Discord conversation settings") }
-    Text(status)
+    }
+    return legacy
 }
 
 @Composable
@@ -175,6 +194,8 @@ fun MemoryControls() {
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val onSurface = androidx.compose.material3.MaterialTheme.colorScheme.onSurface
+    val onSurfaceVariant = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
     fun runTest(write: Boolean, team: Boolean) {
         busy = true
         status = "Checking saved configuration…"
@@ -185,16 +206,36 @@ fun MemoryControls() {
             finally { busy = false }
         }
     }
-    ConversationSettings(ctx)
-    Text("Supermemory diagnostics • darren-sage")
-    Text("Save credentials first. A write test leaves one synthetic note in the selected namespace.")
+    Text(
+        "Discord conversation rooms (General, partner bot, Tara, Jason excluded) are configured inside the Discord Bot Bridge card below.",
+        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+        color = onSurfaceVariant,
+    )
+    Text(
+        "Supermemory diagnostics • darren-sage",
+        style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
+        color = onSurface,
+    )
+    Text(
+        "Save credentials first. A write test leaves one synthetic note in the selected namespace.",
+        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+        color = onSurfaceVariant,
+    )
     Button(enabled = !busy, onClick = { runTest(false, false) }) { Text("Check connection / recheck last write") }
     Button(enabled = !busy, onClick = { runTest(true, false) }) { Text("Write and verify personal test note") }
-    Text("Private team only • Use a Discord channel accessible only to Darren and both bots. Leave both IDs blank to disable. The app checks senders, not channel membership.")
+    Text(
+        "Private team only • Use a Discord channel accessible only to Darren and both bots. Leave both IDs blank to disable. The app checks senders, not channel membership.",
+        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+        color = onSurfaceVariant,
+    )
     OutlinedTextField(channel, { channel = it.trim() }, label = { Text("Team channel ID") })
     OutlinedTextField(peer, { peer = it.trim() }, label = { Text("Other companion bot ID") })
-    
-    Text("Scoped history retains the latest 200 selected notes per scope on this device. Clearing the rules stops access without deleting notes.")
+
+    Text(
+        "Scoped history retains the latest 200 selected notes per scope on this device. Clearing the rules stops access without deleting notes.",
+        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+        color = onSurfaceVariant,
+    )
     Button(onClick = {
         val pair = (channel.isBlank() && peer.isBlank()) ||
             (TranscriptPolicy.id(channel) && TranscriptPolicy.id(peer))
@@ -210,5 +251,11 @@ fun MemoryControls() {
     }) { Text("Save transcript rules") }
     Button(enabled = !busy, onClick = { runTest(true, true) }) { Text("Write and verify team test note") }
     Button(enabled = !busy, onClick = { runTest(false, true) }) { Text("Recheck team connection") }
-    Text(status)
+    if (status.isNotBlank()) {
+        Text(
+            status,
+            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+            color = onSurface,
+        )
+    }
 }

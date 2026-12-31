@@ -5,7 +5,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -33,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +53,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.aistudio.mamacompanion.kxtrmv.R
+import com.example.discord.ConversationRooms
+import com.example.discord.DiscordBridgeStateHolder
 import com.example.discord.DiscordConnectionState
 import com.example.security.AppSettings
 import com.example.security.DiagnosticRedactor
@@ -77,7 +84,13 @@ fun DiscordSettingsCard(
     var familyBotIds by drafts.field("discordFamilyBotIds", settings.discordFamilyBotIds)
     var channelId by drafts.field("discordChannelId", settings.discordChannelId)
     var familyChannel by drafts.field("discordFamilyChannelId", settings.discordFamilyChannelId)
+    var generalChannel by drafts.field("discordGeneralChannelId", settings.discordGeneralChannelId)
+    var partnerBotId by drafts.field("discordPartnerBotId", settings.discordPartnerBotId)
+    var taraChannel by drafts.field("discordTaraChannelId", settings.discordTaraChannelId)
+    var excludedChannel by drafts.field("discordExcludedChannelId", settings.discordExcludedChannelId)
     var showToken by rememberSaveable { mutableStateOf(false) }
+    var diagnosticsExpanded by rememberSaveable { mutableStateOf(false) }
+    val diagnosticEvents by DiscordBridgeStateHolder.diagnostics.collectAsState()
 
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -93,6 +106,10 @@ fun DiscordSettingsCard(
                     discordFamilyBotIds = familyBotIds.trim(),
                     discordChannelId = channelId.trim(),
                     discordFamilyChannelId = familyChannel.trim(),
+                    discordGeneralChannelId = generalChannel.trim(),
+                    discordPartnerBotId = partnerBotId.trim(),
+                    discordTaraChannelId = taraChannel.trim(),
+                    discordExcludedChannelId = excludedChannel.trim(),
                 )
             )
         } else {
@@ -129,10 +146,23 @@ fun DiscordSettingsCard(
         discordFamilyBotIds = familyBotIds.trim(),
         discordChannelId = channelId.trim(),
         discordFamilyChannelId = familyChannel.trim(),
+        discordGeneralChannelId = generalChannel.trim(),
+        discordPartnerBotId = partnerBotId.trim(),
+        discordTaraChannelId = taraChannel.trim(),
+        discordExcludedChannelId = excludedChannel.trim(),
     )
 
+    val allRoomsBlank = generalChannel.isBlank() && partnerBotId.isBlank() &&
+        taraChannel.isBlank() && excludedChannel.isBlank()
+    val roomsValid = allRoomsBlank ||
+        ConversationRooms(
+            general = generalChannel.trim(),
+            partner = partnerBotId.trim(),
+            tara = taraChannel.trim(),
+            excluded = excludedChannel.trim(),
+        ).valid(mama = true)
     val familyValid = familyChannel.isBlank() || EndpointValidator.isValidDiscordSnowflake(familyChannel.trim())
-    val canSave = familyValid && ownerValid && channelValid && familyBotsValid
+    val canSave = roomsValid && familyValid && ownerValid && channelValid && familyBotsValid
     val canStart = discordEnabled &&
         canSave &&
         botToken.isNotBlank() &&
@@ -354,6 +384,68 @@ fun DiscordSettingsCard(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Text(
+                text = "Conversation Rooms (6-Turn General & Scoping)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Single authoritative encrypted config. Leave all 4 blank to keep legacy routing. Up to 6 replies each per owner message in General. Jason's room is always excluded.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!allRoomsBlank && familyBotIds.isBlank()) {
+                Text(
+                    text = "Warning: Family Bot IDs is blank. Add Seven's bot ID above for legacy fallback compatibility.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
+            OutlinedTextField(
+                value = generalChannel,
+                onValueChange = { generalChannel = it.trim() },
+                label = { Text("General channel ID") },
+                singleLine = true,
+                isError = !roomsValid,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = partnerBotId,
+                onValueChange = { partnerBotId = it.trim() },
+                label = { Text("Seven bot user ID") },
+                singleLine = true,
+                isError = !roomsValid,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = taraChannel,
+                onValueChange = { taraChannel = it.trim() },
+                label = { Text("Tara channel ID (mention/reply only)") },
+                singleLine = true,
+                isError = !roomsValid,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = excludedChannel,
+                onValueChange = { excludedChannel = it.trim() },
+                label = { Text("Jason channel ID (always excluded)") },
+                singleLine = true,
+                isError = !roomsValid,
+                supportingText = {
+                    Text(
+                        text = if (roomsValid) {
+                            "All 4 IDs must be distinct 16–20 digit snowflakes. Restart bridge after saving."
+                        } else {
+                            "Invalid or duplicate room/bot IDs. Keep Jason's channel distinct."
+                        },
+                        color = if (roomsValid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -405,6 +497,57 @@ fun DiscordSettingsCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.discord_start_bridge_button))
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { diagnosticsExpanded = !diagnosticsExpanded }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Live Bridge Diagnostics (${diagnosticEvents.size}, metadata only)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Icon(
+                    imageVector = if (diagnosticsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            AnimatedVisibility(visible = diagnosticsExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (diagnosticEvents.isEmpty()) {
+                        Text(
+                            text = "No Discord bridge events recorded yet in this session.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = { DiscordBridgeStateHolder.clearDiagnostics() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Clear Diagnostics")
+                        }
+                        diagnosticEvents.take(40).forEach { ev ->
+                            Text(
+                                text = "${ev.formattedTimeUtc()} [${ev.stage}] ${ev.outcome} ch=${ev.channelTag} sp=${ev.speakerTag}" +
+                                    if (ev.detail.isNotBlank()) " (${ev.detail})" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
