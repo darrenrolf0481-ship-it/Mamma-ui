@@ -1,5 +1,7 @@
 # ADHD — Local-First Android Assistant
 
+**Google AI Studio** — [Run the scoped Discord memory verification checklist](GOOGLE_AI_STUDIO_INSTRUCTIONS.md) before installing this development build. Report blocked tests separately from passed checks.
+
 A native Kotlin + Jetpack Compose personal-use assistant app styled with the **Deep Midnight Glass** palette and **Signal Wave** animated Canvas backdrop ported from `mama-ui-visuals` (midnight-navy gradients, cyan/violet glows, 36-strand cyan-to-violet wave ribbon, starlight motes, glowing status pill, and cyan-to-mint stability accent bars). All chat history, memories, and daily journal entries stay locally on-device in Room/SQLite with full Storage Access Framework (SAF) JSON backup/restore (plus Obsidian-ready Markdown mirrors under `Obsidian/Journals/` and `Obsidian/Memories/` and a 10 MB streaming import cap), Android Keystore-encrypted settings with an automatic Meta `muse-ember` model fallback chain, a high-detail AI-controlled human/geometric chat avatar with a collapsible 148 dp Live Portrait Stage and dynamic facial/body expression reactions, explicit switch-gated in-app phone sensors, and an OpenAI-compatible tool-calling loop with optional switch-gated Perplexity web search, read-only GitHub repository access, HTTP JSON-RPC MCP client support, and optional Supermemory integration.
 
 ## Data handling and recovery
