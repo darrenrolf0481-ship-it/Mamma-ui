@@ -35,7 +35,7 @@ with subprocess.Popen(cli + ["mcp"], stdin=subprocess.PIPE, stdout=subprocess.PI
 
     assert "tools" in rpc("initialize", protocolVersion="2025-11-25")["capabilities"]
     tools = {t["name"] for t in rpc("tools/list")["tools"]}
-    assert tools == {"status", "messages", "memories", "journals", "send_chat", "stop_chat", "revoke_chat_token"}, tools
+    assert tools == {"status", "messages", "memories", "journals", "memory_audit", "send_chat", "stop_chat", "revoke_chat_token"}, tools
     yank = json.loads(rpc("tools/call", name="revoke_chat_token", arguments={"reason": "test_yank"})["content"][0]["text"])
     assert yank["revoked"] is True and Path(yank["incidentLog"]).is_file(), yank
     log_txt = Path(yank["incidentLog"]).read_text(encoding="utf-8")
