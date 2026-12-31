@@ -197,7 +197,7 @@ class DiscordBridgeService : Service() {
         client.connect(currentSettings.discordBotToken)
     }
 
-    private fun handleIncomingMessage(incoming: DiscordIncomingMessage, activePolicy: DiscordBridgePolicy) {
+    private fun handleIncomingMessage(event: DiscordIncomingMessage, activePolicy: DiscordBridgePolicy) {
         serviceScope.launch {
             messageMutex.withLock {
                 val activeSettings = settingsManager.current()
@@ -206,7 +206,21 @@ class DiscordBridgeService : Service() {
                 if (activePolicy !== policy || activeSettings.discordBotToken != sessionToken) return@withLock
                 val config = DiscordBridgeConfig.fromSettings(activeSettings)
                 activePolicy.refreshAccess(config)
-                val decision = activePolicy.evaluateIncoming(incoming)
+                val rooms = conversationRooms(applicationContext)
+                val turn = activePolicy.generalTurns.route(
+                    rooms, activePolicy.readyId(), config.ownerUserId, event.channelId,
+                    event.authorId, event.isBot, event.isDm, event.isWebhook,
+                    !event.parentChannelId.isNullOrBlank(), event.mentionedUserIds,
+                    event.repliedToAuthorId, event.messageId, event.content, event.attachments.isNotEmpty()
+                )
+                val incoming = event.copy(content = turn.text)
+                val decision = when (turn.action) {
+                    RoomAction.DEFAULT -> activePolicy.evaluateIncoming(incoming)
+                    RoomAction.IGNORE -> return@withLock
+                    RoomAction.OWNER -> DiscordGateDecision.Allow(true)
+                    RoomAction.GUEST -> DiscordGateDecision.Allow(false)
+                    RoomAction.PARTNER -> DiscordGateDecision.Allow(false, true)
+                }
                 if (decision is DiscordGateDecision.ObserveOnly) {
                     val observeTag = DiscordBridgePolicy.formatSpeakerTag(
                         isOwner = decision.isOwner,
@@ -266,7 +280,7 @@ class DiscordBridgeService : Service() {
                     isDm = incoming.isDm,
                     parentChannelId = incoming.parentChannelId?.trim()?.takeIf { it.isNotEmpty() },
                 )
-                if (!incoming.isDm && promptText.isNotBlank()) {
+                if (rooms == null && !incoming.isDm && promptText.isNotBlank()) {
                     persistObservedMessage(
                         incoming = incoming,
                         roleTag = speakerTag,
@@ -276,7 +290,7 @@ class DiscordBridgeService : Service() {
                 val attributedPrompt = "$speakerTag $promptText"
                 val priorHistory = snapshotChannelHistory(incoming.channelId)
 
-                val notes = ScopedNotes.open(applicationContext, incoming.channelId.trim(), incoming.authorId.trim(),
+                val notes = if (rooms != null && incoming.channelId == rooms.tara) null else ScopedNotes.open(applicationContext, incoming.channelId.trim(), incoming.authorId.trim(),
                     incoming.authorDisplayName, decision.isOwner, decision.isFamilyBot && incoming.isBot,
                     incoming.isDm, incoming.isWebhook, !incoming.parentChannelId.isNullOrBlank(),
                     false, activeSettings.includeMemoryContext)
@@ -307,7 +321,8 @@ class DiscordBridgeService : Service() {
                     }
                 }
 
-                val chunks = DiscordBridgePolicy.sanitizeAndChunk(rawReply)
+                val chunks = GeneralTurns.outgoing(DiscordBridgePolicy.sanitizeAndChunk(rawReply),
+                    !incoming.isDm && incoming.channelId == rooms?.general)
                 if (chunks.isEmpty()) {
                     repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
                     return@withLock
@@ -316,7 +331,7 @@ class DiscordBridgeService : Service() {
                 var allSent = true
                 for (chunk in chunks) {
                     val latest = settingsManager.current()
-                    if (policy !== activePolicy || !latest.discordEnabled ||
+                    if (conversationRooms(applicationContext) != rooms || policy !== activePolicy || !latest.discordEnabled ||
                         latest.discordBotToken != activeSettings.discordBotToken ||
                         DiscordBridgeConfig.fromSettings(latest) != config) return@withLock
                     val postResult = client.postMessage(
