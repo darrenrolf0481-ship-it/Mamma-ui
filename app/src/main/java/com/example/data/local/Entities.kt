@@ -211,3 +211,18 @@ data class AuditMetaEntity(
     @ColumnInfo(name = "archive_warning_flag") val archiveWarningFlag: Boolean = false,
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long = 0L,
 )
+
+/**
+ * Persisted Fibonacci spaced-repetition state for Pass 1 ranking (FibonacciMemoryScheduler).
+ * One row per memory; metadata only — never duplicates memory content.
+ */
+@Entity(tableName = "fibonacci_memory_state")
+data class FibonacciMemoryStateEntity(
+    @PrimaryKey val memoryId: String,
+    val stage: Int,
+    val label: String,
+    val lastReviewedMs: Long,
+    val nextDueMs: Long,
+    val reviewCount: Int,
+    val updatedAtMs: Long,
+)

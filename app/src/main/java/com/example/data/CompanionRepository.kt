@@ -21,7 +21,11 @@ import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.DocumentContextSummary
 import com.example.data.local.DocumentEntity
+import com.example.data.local.FibonacciMemoryScheduler
+import com.example.data.local.FibonacciMemoryState
+import com.example.data.local.FibonacciMemoryStateEntity
 import com.example.data.local.JournalEntryEntity
+import com.example.data.local.ReviewTrigger
 import com.example.data.local.BulkReviewPreview
 import com.example.data.local.BulkReviewResult
 import com.example.data.local.MemoryAuditRunner
@@ -509,6 +513,61 @@ class CompanionRepository(
         return true
     }
 
+    @Volatile private var manifestArchiveSeq: Long = 0L
+
+    /**
+     * Archives retrieval-manifest rows outside the retained recent window, mirroring
+     * [archiveAndTrimDiagnosticLogs]: gzipped JSONL under `filesDir/audit/`, counters in
+     * `audit_meta`, delete only after the archive is durably on disk. Manifest rows hold
+     * hashes/IDs/counts only — never raw memory content.
+     */
+    internal suspend fun archiveAndTrimRetrievalManifests(
+        archiveWriter: com.example.data.local.AuditArchiveWriter = com.example.data.local.AtomicGzipArchiveWriter,
+        archiveDirOverride: java.io.File? = null,
+        keepCount: Int = RETRIEVAL_MANIFEST_KEEP_ROWS,
+    ): Boolean {
+        val older = database.retrievalManifestDao().getOlderThanLatest(keepCount)
+            .take(RETRIEVAL_MANIFEST_ARCHIVE_BATCH)
+        if (older.isEmpty()) return true
+        val dir = archiveDirOverride ?: appContext?.filesDir?.let { java.io.File(it, "audit") }
+        val nowMs = System.currentTimeMillis()
+        val currentMeta = database.auditMetaDao().get() ?: com.example.data.local.AuditMetaEntity(id = 1, updatedAtMs = nowMs)
+        if (dir == null) {
+            database.auditMetaDao().upsert(
+                currentMeta.copy(
+                    retrievalManifestArchiveFailures = currentMeta.retrievalManifestArchiveFailures + 1L,
+                    archiveWarningFlag = true,
+                    updatedAtMs = nowMs,
+                )
+            )
+            return false
+        }
+        val lines = older.map { row ->
+            """{"id":${row.id},"turn_id":${com.example.data.local.SecurityContextPolicy.jsonEscape(row.turnId)},"timestamp_ms":${row.timestampMs},"surfaces_queried":${com.example.data.local.SecurityContextPolicy.jsonEscape(row.surfacesQueried)},"toggle_state_json":${com.example.data.local.SecurityContextPolicy.jsonEscape(row.toggleStateJson)},"included_items_json":${com.example.data.local.SecurityContextPolicy.jsonEscape(row.includedItemsJson)},"excluded_items_json":${com.example.data.local.SecurityContextPolicy.jsonEscape(row.excludedItemsJson)},"overflow_items_json":${com.example.data.local.SecurityContextPolicy.jsonEscape(row.overflowItemsJson)},"total_prompt_chars":${row.totalPromptChars},"prompt_char_budget":${row.promptCharBudget},"budget_exceeded":${row.budgetExceeded}}"""
+        }
+        val fileName = "retrieval_manifests_${nowMs}_${++manifestArchiveSeq}.jsonl.gz"
+        val ok = archiveWriter.writeCompressedJsonl(dir, fileName, lines)
+        if (!ok) {
+            database.auditMetaDao().upsert(
+                currentMeta.copy(
+                    retrievalManifestArchiveFailures = currentMeta.retrievalManifestArchiveFailures + 1L,
+                    archiveWarningFlag = true,
+                    updatedAtMs = nowMs,
+                )
+            )
+            return false
+        }
+        database.retrievalManifestDao().deleteByIds(older.map { it.id })
+        database.auditMetaDao().upsert(
+            currentMeta.copy(
+                retrievalManifestArchivedCount = currentMeta.retrievalManifestArchivedCount + older.size.toLong(),
+                retrievalManifestUnarchivedEvictions = currentMeta.retrievalManifestUnarchivedEvictions,
+                updatedAtMs = nowMs,
+            )
+        )
+        return true
+    }
+
     suspend fun sendUserMessage(
         userText: String,
         attachedCameraJpeg: ByteArray? = null,
@@ -773,15 +832,64 @@ class CompanionRepository(
     }
 
     suspend fun toggleMemoryPin(memory: MemoryEntity) {
+        val nowPinned = !memory.pinned
         database.memoryDao().upsert(
-            memory.copy(pinned = !memory.pinned, updatedAt = System.currentTimeMillis())
+            memory.copy(pinned = nowPinned, updatedAt = System.currentTimeMillis())
         )
+        if (nowPinned && settingsManager.current().fibonacciMemoryRankingEnabled) {
+            recordFibReview(memory.copy(pinned = true), ReviewTrigger.EXPLICIT_PIN)
+        }
         recordDiagnostic(DiagnosticAction.MEMORY_UPDATE, ok = true)
     }
 
     suspend fun deleteMemory(id: String) {
         database.memoryDao().deleteById(id)
+        runCatching { database.fibonacciMemoryStateDao().deleteByMemoryId(id) }
         recordDiagnostic(DiagnosticAction.MEMORY_DELETE, ok = true)
+    }
+
+    // --- Fibonacci Pass-1 scheduler wiring (flag-gated, metadata only) ---
+
+    private fun FibonacciMemoryStateEntity.toFibState(): FibonacciMemoryState = FibonacciMemoryState(
+        memoryId = memoryId,
+        stage = stage,
+        label = label,
+        lastReviewedMs = lastReviewedMs,
+        nextDueMs = nextDueMs,
+        reviewCount = reviewCount,
+        updatedAtMs = updatedAtMs,
+    )
+
+    private fun FibonacciMemoryState.toEntity(): FibonacciMemoryStateEntity = FibonacciMemoryStateEntity(
+        memoryId = memoryId,
+        stage = stage,
+        label = label,
+        lastReviewedMs = lastReviewedMs,
+        nextDueMs = nextDueMs,
+        reviewCount = reviewCount,
+        updatedAtMs = updatedAtMs,
+    )
+
+    private suspend fun loadFibStates(): Map<String, FibonacciMemoryState> =
+        database.fibonacciMemoryStateDao().getAllOnce()
+            .associate { it.memoryId to it.toFibState() }
+
+    /**
+     * Advances a memory's Fibonacci stage on explicit review triggers only.
+     * BULK_AUTO_INJECT is ignored inside the scheduler; callers must still pass
+     * the correct trigger. Failures never break the caller.
+     */
+    private suspend fun recordFibReview(memory: MemoryEntity, trigger: ReviewTrigger) {
+        runCatching {
+            val nowMs = System.currentTimeMillis()
+            val dao = database.fibonacciMemoryStateDao()
+            val state = dao.findByMemoryId(memory.id)?.toFibState()
+                ?: FibonacciMemoryScheduler.initialState(memory.id, nowMs)
+            val isPinnedCore = memory.pinned && memory.provenance == com.example.data.local.Provenance.VERIFIED.name
+            dao.upsert(
+                FibonacciMemoryScheduler.recordReview(state, trigger, nowMs, isPinnedCore).toEntity()
+            )
+        }
     }
 
     suspend fun saveJournalEntry(original: JournalEntryEntity?, date: String, title: String, body: String) =
@@ -1447,11 +1555,46 @@ class CompanionRepository(
             val docs = database.documentDao().getAllOnce()
             val plan = preview.bundle.planRestore(memories, journals, docs)
             check(plan == preview.plan) { "Local data changed. Review the backup again." }
-            database.memoryDao().upsertAll(plan.memories)
-            database.journalDao().upsertAll(plan.journals)
+            // Schema v2: bundle rows may carry provenance/quarantine state, which is
+            // restored for new rows (device migration). On collision the LIVE row's
+            // review state wins — a backup must never silently relabel or un-quarantine
+            // a memory the owner has since reviewed.
+            val localMemById = memories.associateBy { it.id }
+            val localJrnByDate = journals.associateBy { it.date }
+            val localDocById = docs.associateBy { it.id }
+            database.memoryDao().upsertAll(plan.memories.map { m ->
+                localMemById[m.id]?.let { local ->
+                    m.copy(
+                        provenance = local.provenance,
+                        isQuarantined = local.isQuarantined,
+                        quarantinedAt = local.quarantinedAt,
+                        quarantineReason = local.quarantineReason,
+                    )
+                } ?: m
+            })
+            database.journalDao().upsertAll(plan.journals.map { j ->
+                localJrnByDate[j.date]?.let { local ->
+                    j.copy(
+                        provenance = local.provenance,
+                        isQuarantined = local.isQuarantined,
+                        quarantinedAt = local.quarantinedAt,
+                        quarantineReason = local.quarantineReason,
+                    )
+                } ?: j
+            })
             val restorableDocuments = plan.documents.filter { it.entity.id in writableDocumentIds }
             if (restorableDocuments.isNotEmpty()) {
-                database.documentDao().upsertAll(restorableDocuments.map { it.entity })
+                database.documentDao().upsertAll(restorableDocuments.map { payload ->
+                    val entity = payload.entity
+                    localDocById[entity.id]?.let { local ->
+                        payload.copy(entity = entity.copy(
+                            provenance = local.provenance,
+                            isQuarantined = local.isQuarantined,
+                            quarantinedAt = local.quarantinedAt,
+                            quarantineReason = local.quarantineReason,
+                        ))
+                    } ?: payload
+                }.map { it.entity })
             }
             recordDiagnostic(DiagnosticAction.SAF_IMPORT, ok = failedDocuments == 0)
             SafTransferSummary(
@@ -1665,7 +1808,13 @@ class CompanionRepository(
             if (!isOwnerPrivate || !settingsManager.current().includeMemoryContext) return "Memory unavailable."
             val row = database.memoryDao().findById(id) ?: return "Memory unavailable."
             val visible = TranscriptRecall.view(row, isOwnerPrivate) ?: return "Memory unavailable."
-            return TranscriptRecall.page(visible, offset)
+            val page = TranscriptRecall.page(visible, offset)
+            if (!page.startsWith("Memory unavailable.") &&
+                settingsManager.current().fibonacciMemoryRankingEnabled
+            ) {
+                recordFibReview(visible, ReviewTrigger.EXPLICIT_MEMORY_READ)
+            }
+            return page
         }
 
         override suspend fun memorySearch(query: String, limit: Int): String {
@@ -2228,6 +2377,9 @@ class CompanionRepository(
             }.joinToString("\n")
         }
 
+        // Notebook isolation (verified): notebook tables are never read by
+        // buildLocalContextPrompt — content reaches the model only via this explicit
+        // owner-initiated tool call, never via automatic context injection.
         override suspend fun notebookRead(idOrTitle: String): String {
             val needle = idOrTitle.trim().lowercase()
             val match = database.notebookDao().getAllNotebooksOnce().firstOrNull {
@@ -2365,20 +2517,47 @@ class CompanionRepository(
         val recentLogs = TranscriptRecall.prioritize(eligibleMemories.filterNot { it.pinned }, userPrompt)
             .take((maxMemories - pinned.size).coerceAtLeast(0))
         val remainingSlots = (maxMemories - pinned.size - recentLogs.size).coerceAtLeast(0)
+        val fibEnabled = currentSettings.fibonacciMemoryRankingEnabled
         val matched = if (remainingSlots > 0) {
-            eligibleMemories
+            val candidates = eligibleMemories
                 .filter { !it.pinned && it !in recentLogs && TranscriptRecall.matchesScope(it, userPrompt) }
-                .map { memory ->
-                    val haystack = "${memory.title} ${memory.body} ${memory.tags}".lowercase()
-                    val score = tokens.count { token -> haystack.contains(token) }
-                    memory to score
-                }
-                .filter { it.second > 0 }
-                .sortedByDescending { it.second }
-                .map { it.first }
-                .take(remainingSlots)
+            if (fibEnabled) {
+                // Pass-1: keyword score + Fibonacci stage/due weight. Eligibility was
+                // already enforced above; rankForQuery re-checks it as defense in depth.
+                val states = loadFibStates()
+                val nowMs = System.currentTimeMillis()
+                FibonacciMemoryScheduler.rankForQuery(
+                    query = userPrompt,
+                    memories = candidates,
+                    states = states,
+                    nowMs = nowMs,
+                    useFibonacci = true,
+                )
+                    .filter { it.eligible && it.combinedScore > 0.0 }
+                    .sortedByDescending { it.combinedScore }
+                    .map { it.memory }
+                    .take(remainingSlots)
+            } else {
+                candidates
+                    .map { memory ->
+                        val haystack = "${memory.title} ${memory.body} ${memory.tags}".lowercase()
+                        val score = tokens.count { token -> haystack.contains(token) }
+                        memory to score
+                    }
+                    .filter { it.second > 0 }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
+                    .take(remainingSlots)
+            }
         } else {
             emptyList()
+        }
+        if (fibEnabled) {
+            // Manifest inclusion is an explicit review trigger: advances Fibonacci stage
+            // for every memory actually injected into this turn's prompt.
+            for (memory in pinned + recentLogs + matched) {
+                recordFibReview(memory, ReviewTrigger.MANIFEST_INCLUSION)
+            }
         }
 
         val eligibleDocuments = uploadedDocuments.filter { doc ->
@@ -2480,6 +2659,7 @@ class CompanionRepository(
                     budgetExceeded = promptText.length > com.example.data.local.SecurityContextPolicy.PROMPT_CHAR_BUDGET_CHARS,
                 )
             )
+            archiveAndTrimRetrievalManifests()
         }
         return promptText
     }
@@ -2554,6 +2734,8 @@ class CompanionRepository(
         private val PUBLIC_IDENTITY_TAGS = setOf("identity", "core", "soul", "public", "shared", "discord-public")
         private val PRIVATE_MEMORY_TAGS = setOf("private", "owner-only", "secret", "inner-sanctum")
         private const val MAX_MEMORY_PROMPT_BODY_CHARS = 600
+        internal const val RETRIEVAL_MANIFEST_KEEP_ROWS = 2_000
+        private const val RETRIEVAL_MANIFEST_ARCHIVE_BATCH = 5_000
 
         internal fun isCoreIdentityMemory(memory: MemoryEntity): Boolean {
             if (memory.id == "mama-core-persona-sage") return true

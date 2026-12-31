@@ -20,8 +20,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RetrievalManifestEntity::class,
         AuditMetaEntity::class,
         MemoryReviewHistoryEntity::class,
+        FibonacciMemoryStateEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -34,6 +35,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun retrievalManifestDao(): RetrievalManifestDao
     abstract fun auditMetaDao(): AuditMetaDao
     abstract fun memoryReviewHistoryDao(): MemoryReviewHistoryDao
+    abstract fun fibonacciMemoryStateDao(): FibonacciMemoryStateDao
 
     companion object {
         @Volatile
@@ -201,6 +203,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6_FIBONACCI_STATE = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `fibonacci_memory_state` (
+                        `memoryId` TEXT NOT NULL,
+                        `stage` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `lastReviewedMs` INTEGER NOT NULL,
+                        `nextDueMs` INTEGER NOT NULL,
+                        `reviewCount` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`memoryId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -208,7 +229,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "mama_companion.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4_SECURITY, MIGRATION_4_5_REVIEW_HISTORY)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4_SECURITY, MIGRATION_4_5_REVIEW_HISTORY, MIGRATION_5_6_FIBONACCI_STATE)
                     // Downgrade only: reopening an older build against a newer schema would otherwise
                     // crash on open. Upgrades intentionally get NO destructive fallback — bumping
                     // `version` requires an explicit Migration so local-first data is never wiped.

@@ -1,10 +1,13 @@
 package com.example.agent
 
+import com.example.data.TranscriptRecall
 import com.example.data.local.ChatMessageEntity
+import com.example.data.local.EligibilityDecision
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryAuditRunner
 import com.example.data.local.MemoryAuditState
 import com.example.data.local.MemoryEntity
+import com.example.data.local.SecurityContextPolicy
 import com.example.ui.CompanionViewModel
 
 internal interface MamaGatewayBackend {
@@ -118,12 +121,19 @@ internal class AgentWorkspace(
         ) { _ ->
             val q = optString("query", "").trim().lowercase()
             val limit = optInt("limit", 20)
-            val rows = backend.memories().filter {
-                q.isEmpty() || it.title.lowercase().contains(q) || it.body.lowercase().contains(q) || it.tags.lowercase().contains(q)
-            }.take(limit)
+            // Owner-private gateway context: apply the TranscriptRecall view (observer
+            // rows surface as labeled TRANSCRIPT) then the same eligibility gate used
+            // by prompt injection. Quarantined/blocked rows never leave the vault.
+            val rows = backend.memories()
+                .mapNotNull { TranscriptRecall.view(it, ownerPrivate = true) }
+                .filter { TranscriptRecall.readable(it) }
+                .filter {
+                    q.isEmpty() || it.title.lowercase().contains(q) || it.body.lowercase().contains(q) || it.tags.lowercase().contains(q)
+                }.take(limit)
             json(
                 "memories" to rows.map { m ->
-                    json("id" to m.id, "title" to m.title, "body" to m.body, "tags" to m.tags, "pinned" to m.pinned)
+                    val body = if (TranscriptRecall.isTranscript(m)) "${TranscriptRecall.LABEL} ${m.body}" else m.body
+                    json("id" to m.id, "title" to m.title, "body" to body, "tags" to m.tags, "pinned" to m.pinned, "provenance" to m.provenance)
                 }
             )
         }
@@ -136,9 +146,16 @@ internal class AgentWorkspace(
         ) { _ ->
             val limit = optInt("limit", 10)
             json(
-                "journals" to backend.journals().take(limit).map { j ->
-                    json("date" to j.date, "title" to j.title, "body" to j.body, "updatedAt" to j.updatedAt)
-                }
+                "journals" to backend.journals()
+                    .filter {
+                        SecurityContextPolicy.evaluateEligibility(it.date, it.provenance, it.isQuarantined) !is EligibilityDecision.Exclude
+                    }
+                    .take(limit).map { j ->
+                        val body = if (j.provenance == com.example.data.local.Provenance.TRANSCRIPT.name) {
+                            "${TranscriptRecall.LABEL} ${j.body}"
+                        } else j.body
+                        json("date" to j.date, "title" to j.title, "body" to body, "updatedAt" to j.updatedAt, "provenance" to j.provenance)
+                    }
             )
         }
 

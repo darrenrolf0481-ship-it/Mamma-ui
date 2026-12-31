@@ -331,3 +331,18 @@ interface NotebookDao {
     @Query("DELETE FROM notebook_notes WHERE notebookId = :notebookId")
     suspend fun deleteNotesByNotebookId(notebookId: String)
 }
+
+@Dao
+interface FibonacciMemoryStateDao {
+    @Query("SELECT * FROM fibonacci_memory_state")
+    suspend fun getAllOnce(): List<FibonacciMemoryStateEntity>
+
+    @Query("SELECT * FROM fibonacci_memory_state WHERE memoryId = :memoryId LIMIT 1")
+    suspend fun findByMemoryId(memoryId: String): FibonacciMemoryStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(state: FibonacciMemoryStateEntity)
+
+    @Query("DELETE FROM fibonacci_memory_state WHERE memoryId = :memoryId")
+    suspend fun deleteByMemoryId(memoryId: String)
+}

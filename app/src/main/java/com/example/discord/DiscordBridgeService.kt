@@ -63,6 +63,7 @@ class DiscordBridgeService : Service() {
     )
     private val historyAdapter = historyMoshi.adapter<Map<String, List<Map<String, String>>>>(historyMapType)
     private var historyLoaded = false
+    private var historyLoadFailed = false
     // Serializes connect/disconnect transitions. The settings collector and onStartCommand
     // both drive the lifecycle; without this they can overlap and swap client/policy/token
     // mid-teardown. A monotonically increasing generation lets superseded requests no-op.
@@ -543,12 +544,16 @@ class DiscordBridgeService : Service() {
 
     private fun ensureHistoryLoadedLocked() {
         if (historyLoaded) return
-        historyLoaded = true
         val file = historyFile()
-        if (!file.exists()) return
+        if (!file.exists()) {
+            historyLoaded = true
+            historyLoadFailed = false
+            return
+        }
         runCatching {
             val raw = file.readText(Charsets.UTF_8)
-            val decoded = historyAdapter.fromJson(raw) ?: return
+            val decoded = historyAdapter.fromJson(raw)
+                ?: throw IllegalStateException("empty_or_null_history_json")
             for ((channelId, entries) in decoded) {
                 if (channelId.isBlank()) continue
                 val deque = ArrayDeque<PersistedHistoryEntry>()
@@ -564,10 +569,36 @@ class DiscordBridgeService : Service() {
                 val oldestKey = channelHistory.keys.firstOrNull() ?: break
                 channelHistory.remove(oldestKey)
             }
+            historyLoaded = true
+            historyLoadFailed = false
+        }.onFailure { err ->
+            historyLoaded = true
+            historyLoadFailed = true
+            // Back up unreadable/corrupt file instead of allowing the next write to clobber it.
+            val backupSaved = runCatching {
+                val backup = File(filesDir, "$HISTORY_FILE_NAME.bak")
+                if (!backup.exists()) {
+                    file.copyTo(backup, overwrite = false)
+                }
+                true
+            }.getOrDefault(false)
+            DiscordBridgeStateHolder.record(
+                stage = "HISTORY_LOAD",
+                outcome = "failed",
+                detail = "err=${err.javaClass.simpleName} backupSaved=$backupSaved"
+            )
         }
     }
 
     private fun persistHistoryLocked() {
+        if (historyLoadFailed) {
+            DiscordBridgeStateHolder.record(
+                stage = "HISTORY_PERSIST",
+                outcome = "skipped_load_failed",
+                detail = "preserved_unreadable_file"
+            )
+            return
+        }
         runCatching {
             val payload = LinkedHashMap<String, List<Map<String, String>>>()
             for ((channelId, deque) in channelHistory) {
@@ -582,6 +613,12 @@ class DiscordBridgeService : Service() {
                 temp.copyTo(target, overwrite = true)
                 temp.delete()
             }
+        }.onFailure { err ->
+            DiscordBridgeStateHolder.record(
+                stage = "HISTORY_PERSIST",
+                outcome = "failed",
+                detail = "err=${err.javaClass.simpleName}"
+            )
         }
     }
 

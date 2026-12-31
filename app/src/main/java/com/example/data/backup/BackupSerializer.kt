@@ -4,6 +4,7 @@ import com.example.data.DocumentStorageManager
 import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
 import com.example.data.local.MemoryEntity
+import com.example.data.local.Provenance
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import java.time.Instant
@@ -19,6 +20,11 @@ data class BackupMemoryItem(
     val pinned: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long,
+    // Schema v2: provenance/quarantine state. Absent in v1 bundles.
+    val provenance: String? = null,
+    val isQuarantined: Boolean = false,
+    val quarantinedAt: Long? = null,
+    val quarantineReason: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -27,6 +33,10 @@ data class BackupJournalItem(
     val title: String,
     val body: String,
     val updatedAt: Long,
+    val provenance: String? = null,
+    val isQuarantined: Boolean = false,
+    val quarantinedAt: Long? = null,
+    val quarantineReason: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -43,6 +53,10 @@ data class BackupDocumentItem(
     val contentBase64: String? = null,
     val createdAt: Long,
     val updatedAt: Long,
+    val provenance: String? = null,
+    val isQuarantined: Boolean = false,
+    val quarantinedAt: Long? = null,
+    val quarantineReason: String? = null,
 )
 
 data class BackupDocumentPayload(
@@ -80,7 +94,7 @@ data class CompanionBackupBundle(
     val documents: List<BackupDocumentItem> = emptyList(),
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
 
@@ -125,6 +139,10 @@ object BackupSerializer {
                 pinned = entity.pinned,
                 createdAt = entity.createdAt,
                 updatedAt = entity.updatedAt,
+                provenance = entity.provenance,
+                isQuarantined = entity.isQuarantined,
+                quarantinedAt = entity.quarantinedAt,
+                quarantineReason = entity.quarantineReason,
             )
         }
         val journalItems = journalEntries.map { entity ->
@@ -133,6 +151,10 @@ object BackupSerializer {
                 title = entity.title,
                 body = entity.body,
                 updatedAt = entity.updatedAt,
+                provenance = entity.provenance,
+                isQuarantined = entity.isQuarantined,
+                quarantinedAt = entity.quarantinedAt,
+                quarantineReason = entity.quarantineReason,
             )
         }
         val documentItems = documents.map { payload ->
@@ -150,6 +172,10 @@ object BackupSerializer {
                 contentBase64 = payload.bytes?.let { Base64.getEncoder().encodeToString(it) },
                 createdAt = entity.createdAt,
                 updatedAt = entity.updatedAt,
+                provenance = entity.provenance,
+                isQuarantined = entity.isQuarantined,
+                quarantinedAt = entity.quarantinedAt,
+                quarantineReason = entity.quarantineReason,
             )
         }
         val bundle = CompanionBackupBundle(
@@ -277,6 +303,11 @@ object BackupSerializer {
                     pinned = item.pinned,
                     createdAt = if (item.createdAt > 0) item.createdAt else item.updatedAt,
                     updatedAt = item.updatedAt,
+                    provenance = item.provenance?.let { Provenance.parseOrLegacy(it).name }
+                        ?: Provenance.PRESENTED_UNVERIFIED.name,
+                    isQuarantined = item.isQuarantined,
+                    quarantinedAt = item.quarantinedAt,
+                    quarantineReason = item.quarantineReason,
                 )
             }
             val journalEntities = bundle.journalEntries
@@ -287,6 +318,11 @@ object BackupSerializer {
                         title = item.title,
                         body = item.body,
                         updatedAt = if (item.updatedAt > 0) item.updatedAt else now,
+                        provenance = item.provenance?.let { Provenance.parseOrLegacy(it).name }
+                            ?: Provenance.PRESENTED_UNVERIFIED.name,
+                        isQuarantined = item.isQuarantined,
+                        quarantinedAt = item.quarantinedAt,
+                        quarantineReason = item.quarantineReason,
                     )
                 }
             val documentPayloads = bundle.documents.mapNotNull { item ->
@@ -319,6 +355,11 @@ object BackupSerializer {
                         storageFileName = safeStorageName,
                         createdAt = if (item.createdAt > 0) item.createdAt else item.updatedAt,
                         updatedAt = item.updatedAt,
+                        provenance = item.provenance?.let { Provenance.parseOrLegacy(it).name }
+                            ?: Provenance.PRESENTED_UNVERIFIED.name,
+                        isQuarantined = item.isQuarantined,
+                        quarantinedAt = item.quarantinedAt,
+                        quarantineReason = item.quarantineReason,
                     ),
                     bytes = decodedBytes,
                 )
