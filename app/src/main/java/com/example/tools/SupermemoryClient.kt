@@ -51,8 +51,9 @@ data class SupermemoryHit(
  */
 class SupermemoryClient(
     private val baseUrl: String = AppSettings.SUPERMEMORY_API_BASE_URL,
+    private val clientOverride: OkHttpClient? = null,
 ) {
-    private val client = OkHttpClient.Builder()
+    private val client = clientOverride ?: OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -214,15 +215,43 @@ class SupermemoryClient(
     }
 
     /**
+     * Structured outcome for Supermemory batch delete, distinguishing confirmed deletions
+     * from per-ID partial failures so callers never record partial failures as full success.
+     */
+    data class SupermemoryDeleteOutcome(
+        val requestedIds: List<String>,
+        val confirmedIds: Set<String>,
+        val failedIds: Map<String, String>,
+        val summary: String,
+    ) {
+        val hasFailures: Boolean get() = failedIds.isNotEmpty()
+    }
+
+    /**
      * Permanently deletes documents by Supermemory or caller-defined ID
-     * (`DELETE /ns/{namespace}/document`, body `{"ids":[...]}`). HTTP 200 can still
-     * contain per-ID failures, so the returned message reports `count`/`errors`.
+     * (`DELETE /ns/{namespace}/document`, body `{"ids":[...]}`). Partial per-ID failures
+     * inside HTTP 200 are surfaced as [Result.failure] so callers never treat them as success.
      */
     suspend fun deleteDocuments(
         documentIds: List<String>,
         apiKey: String,
         containerTag: String = AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG,
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = deleteDocumentsDetailed(documentIds, apiKey, containerTag).fold(
+        onSuccess = { outcome ->
+            if (outcome.hasFailures) {
+                Result.failure(IOException(outcome.summary))
+            } else {
+                Result.success(outcome.summary)
+            }
+        },
+        onFailure = { Result.failure(it) },
+    )
+
+    suspend fun deleteDocumentsDetailed(
+        documentIds: List<String>,
+        apiKey: String,
+        containerTag: String = AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG,
+    ): Result<SupermemoryDeleteOutcome> = withContext(Dispatchers.IO) {
         val ids = documentIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (ids.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Supermemory delete requires at least one ID."))
@@ -258,7 +287,7 @@ class SupermemoryClient(
                         ?: "HTTP ${response.code}"
                     return@withContext Result.failure(IOException("Supermemory error: $safeDetail"))
                 }
-                Result.success(parseDeleteSummary(rawBody, ids.size))
+                Result.success(parseDeleteOutcome(rawBody, ids))
             }
         } catch (_: IOException) {
             Result.failure(IOException("Supermemory delete failed. Check network connection."))
@@ -348,19 +377,62 @@ class SupermemoryClient(
         }
     }
 
-    private fun parseDeleteSummary(rawBody: String, requestedCount: Int): String {
-        if (rawBody.isBlank()) return "Cloud delete acknowledged ($requestedCount requested)."
+    private fun parseDeleteOutcome(rawBody: String, requestedIds: List<String>): SupermemoryDeleteOutcome {
+        if (rawBody.isBlank()) {
+            return SupermemoryDeleteOutcome(
+                requestedIds = requestedIds,
+                confirmedIds = requestedIds.toSet(),
+                failedIds = emptyMap(),
+                summary = "Cloud delete acknowledged (${requestedIds.size} requested).",
+            )
+        }
         return try {
-            val root = mapAdapter.fromJson(rawBody) ?: return "Cloud delete acknowledged ($requestedCount requested)."
+            val root = mapAdapter.fromJson(rawBody)
+                ?: return SupermemoryDeleteOutcome(
+                    requestedIds = requestedIds,
+                    confirmedIds = requestedIds.toSet(),
+                    failedIds = emptyMap(),
+                    summary = "Cloud delete acknowledged (${requestedIds.size} requested).",
+                )
             val count = (root["count"] as? Number)?.toInt()
-            val errors = (root["errors"] as? List<*>)?.size ?: 0
-            when {
-                count != null && errors == 0 -> "Cloud delete removed $count document(s)."
-                count != null -> "Cloud delete removed $count document(s); $errors id(s) reported errors."
-                else -> "Cloud delete acknowledged ($requestedCount requested)."
+            val rawErrors = root["errors"] as? List<*> ?: emptyList<Any?>()
+            val failed = linkedMapOf<String, String>()
+            rawErrors.forEachIndexed { idx, err ->
+                when (err) {
+                    is Map<*, *> -> {
+                        val errId = (err["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: requestedIds.getOrNull(idx)
+                            ?: "unknown_$idx"
+                        val reason = ((err["error"] as? String) ?: (err["message"] as? String) ?: "delete_failed")
+                            .let { DiagnosticRedactor.redactSecrets(it).take(120) }
+                        failed[errId] = reason
+                    }
+                    else -> {
+                        val errId = requestedIds.getOrNull(idx) ?: "unknown_$idx"
+                        failed[errId] = DiagnosticRedactor.redactSecrets(err?.toString().orEmpty()).ifBlank { "delete_failed" }.take(120)
+                    }
+                }
             }
+            val confirmed = requestedIds.filter { it !in failed }.toSet()
+            val summary = when {
+                count != null && failed.isEmpty() -> "Cloud delete removed $count document(s)."
+                count != null -> "Cloud delete removed $count document(s); ${failed.size} id(s) reported errors."
+                failed.isNotEmpty() -> "Cloud delete partial failure: ${failed.size} id(s) reported errors."
+                else -> "Cloud delete acknowledged (${requestedIds.size} requested)."
+            }
+            SupermemoryDeleteOutcome(
+                requestedIds = requestedIds,
+                confirmedIds = confirmed,
+                failedIds = failed,
+                summary = summary,
+            )
         } catch (_: Exception) {
-            "Cloud delete acknowledged ($requestedCount requested)."
+            SupermemoryDeleteOutcome(
+                requestedIds = requestedIds,
+                confirmedIds = requestedIds.toSet(),
+                failedIds = emptyMap(),
+                summary = "Cloud delete acknowledged (${requestedIds.size} requested).",
+            )
         }
     }
 

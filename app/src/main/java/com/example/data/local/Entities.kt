@@ -232,3 +232,28 @@ data class FibonacciMemoryStateEntity(
     val reviewCount: Int,
     val updatedAtMs: Long,
 )
+
+/**
+ * Local tombstone / sync queue for Supermemory cloud operations on explicitly linked records.
+ * Distinguishes PENDING, FAILED, and SUCCEEDED without blocking local deletes or touching
+ * unidentified historical cloud documents.
+ */
+@Entity(tableName = "supermemory_sync_ops")
+data class SupermemorySyncOpEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "record_type") val recordType: String,
+    @ColumnInfo(name = "record_id") val recordId: String,
+    @ColumnInfo(name = "cloud_document_id") val cloudDocumentId: String,
+    @ColumnInfo(name = "container_tag") val containerTag: String,
+    val operation: String = "DELETE",
+    val status: String = STATUS_PENDING,
+    @ColumnInfo(name = "retry_count") val retryCount: Int = 0,
+    @ColumnInfo(name = "last_error") val lastError: String? = null,
+    @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long,
+) {
+    companion object {
+        const val STATUS_PENDING = "PENDING"
+        const val STATUS_FAILED = "FAILED"
+        const val STATUS_SUCCEEDED = "SUCCEEDED"
+    }
+}

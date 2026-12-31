@@ -352,3 +352,18 @@ interface FibonacciMemoryStateDao {
     @Query("DELETE FROM fibonacci_memory_state WHERE memoryId = :memoryId")
     suspend fun deleteByMemoryId(memoryId: String)
 }
+
+@Dao
+interface SupermemorySyncOpDao {
+    @Query("SELECT * FROM supermemory_sync_ops WHERE status IN ('PENDING', 'FAILED') ORDER BY updated_at_ms ASC LIMIT :limit")
+    suspend fun getPendingOrFailed(limit: Int = 20): List<SupermemorySyncOpEntity>
+
+    @Query("SELECT * FROM supermemory_sync_ops ORDER BY updated_at_ms DESC")
+    suspend fun getAllOnce(): List<SupermemorySyncOpEntity>
+
+    @Query("SELECT COUNT(*) FROM supermemory_sync_ops WHERE status = :status")
+    suspend fun countByStatus(status: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(op: SupermemorySyncOpEntity)
+}

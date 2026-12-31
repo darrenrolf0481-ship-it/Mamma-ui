@@ -693,7 +693,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addDocumentSourceToNotebook(notebookId: String, document: DocumentEntity) {
         viewModelScope.launch {
-            repository.addDocumentSourceToNotebook(notebookId, document)
+            val added = repository.addDocumentSourceToNotebook(notebookId, document)
+            if (added == null) {
+                showNotice("Source Blocked", "${document.fileName} is excluded by provenance or quarantine policy.")
+                return@launch
+            }
             triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
             showNotice("Source Added", "${document.fileName} added to notebook.")
         }
@@ -701,7 +705,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addMemorySourceToNotebook(notebookId: String, memory: MemoryEntity) {
         viewModelScope.launch {
-            repository.addMemorySourceToNotebook(notebookId, memory)
+            val added = repository.addMemorySourceToNotebook(notebookId, memory)
+            if (added == null) {
+                showNotice("Source Blocked", "${memory.title} is excluded by provenance or quarantine policy.")
+                return@launch
+            }
             triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
             showNotice("Source Added", "${memory.title} added to notebook.")
         }
@@ -709,7 +717,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addJournalSourceToNotebook(notebookId: String, journal: JournalEntryEntity) {
         viewModelScope.launch {
-            repository.addJournalSourceToNotebook(notebookId, journal)
+            val added = repository.addJournalSourceToNotebook(notebookId, journal)
+            if (added == null) {
+                showNotice("Source Blocked", "Journal ${journal.date} is excluded by provenance or quarantine policy.")
+                return@launch
+            }
             triggerTaskCompletionReaction(success = true, kind = TaskCompletionKind.MEMORY_SAVED)
             showNotice("Source Added", "Journal ${journal.date} added to notebook.")
         }
