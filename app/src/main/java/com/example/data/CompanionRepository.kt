@@ -1513,6 +1513,22 @@ class CompanionRepository(
         ) {
             return Result.failure(IllegalArgumentException("Family channel ID must contain 15–22 digits."))
         }
+        val anyConversationRoom = updated.discordGeneralChannelId.isNotBlank() ||
+            updated.discordPartnerBotId.isNotBlank() ||
+            updated.discordTaraChannelId.isNotBlank() ||
+            updated.discordExcludedChannelId.isNotBlank()
+        if (anyConversationRoom &&
+            !com.example.discord.ConversationRooms(
+                general = updated.discordGeneralChannelId.trim(),
+                partner = updated.discordPartnerBotId.trim(),
+                tara = updated.discordTaraChannelId.trim(),
+                excluded = updated.discordExcludedChannelId.trim(),
+            ).valid(mama = true)
+        ) {
+            return Result.failure(
+                IllegalArgumentException("Conversation rooms require 4 distinct 16–20 digit IDs with Jason's channel kept separate.")
+            )
+        }
         if (updated.discordChannelId.isNotBlank() &&
             updated.discordChannelId.split(",").any { !EndpointValidator.isValidDiscordSnowflake(it.trim()) }
         ) {

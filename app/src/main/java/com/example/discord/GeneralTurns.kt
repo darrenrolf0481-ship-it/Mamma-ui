@@ -10,7 +10,7 @@ data class ConversationRooms(val general: String, val partner: String, val tara:
 
 enum class RoomAction { OWNER, PARTNER, GUEST, IGNORE, DEFAULT }
 
-data class RoutedTurn(val action: RoomAction, val text: String)
+data class RoutedTurn(val action: RoomAction, val text: String, val reason: String = "")
 
 /** One independent budget per app. Reserve before inference so failures cannot spin. */
 class GeneralTurns(private val mama: Boolean) {
@@ -23,12 +23,15 @@ class GeneralTurns(private val mama: Boolean) {
     private var total = 0
 
     @Synchronized
+    fun turnsRemaining(): Int = remaining
+
+    @Synchronized
     fun route(rooms: ConversationRooms?, own: String, owner: String, channel: String,
               author: String, bot: Boolean, dm: Boolean, hook: Boolean, thread: Boolean,
               mentions: Set<String>, replyTo: String?, id: String, text: String,
               attached: Boolean): RoutedTurn {
-        fun result(action: RoomAction) = RoutedTurn(action, text)
-        val skip = result(RoomAction.IGNORE)
+        fun result(action: RoomAction, reason: String = "") = RoutedTurn(action, text, reason)
+        fun skip(reason: String) = result(RoomAction.IGNORE, reason)
         if (profile != rooms) {
             profile = rooms
             remaining = 0
@@ -36,23 +39,32 @@ class GeneralTurns(private val mama: Boolean) {
             total = 0
             parts.clear()
         }
-        if (rooms == null) return result(RoomAction.DEFAULT)
-        if (mama && channel == rooms.excluded) return skip
-        if (dm) return result(RoomAction.DEFAULT)
-        if (!mama && channel != rooms.general) return result(RoomAction.DEFAULT)
-        if (!rooms.valid(mama) || own.isBlank() || owner.isBlank() || own == rooms.partner ||
-            author.isBlank() || author == own || hook || thread || channel == rooms.excluded ||
-            (text.isBlank() && !attached)) return skip
+        if (rooms == null) return result(RoomAction.DEFAULT, "no_conversation_rooms")
+        if (mama && channel == rooms.excluded) return skip("excluded_jason_channel")
+        if (dm) return result(RoomAction.DEFAULT, "dm_default")
+        if (!mama && channel != rooms.general) return result(RoomAction.DEFAULT, "non_general_default")
+        if (!rooms.valid(mama)) return skip("invalid_room_config")
+        if (own.isBlank()) return skip("missing_self_id")
+        if (owner.isBlank()) return skip("missing_owner_id")
+        if (own == rooms.partner) return skip("self_equals_partner")
+        if (author.isBlank()) return skip("missing_author")
+        if (author == own) return skip("own_message")
+        if (hook) return skip("webhook_blocked")
+        if (thread) return skip("thread_blocked")
+        if (channel == rooms.excluded) return skip("excluded_jason_channel")
+        if (text.isBlank() && !attached) return skip("empty_message")
         val mine = own in mentions || replyTo == own
-        if (channel != rooms.general && channel != rooms.tara) return skip
+        if (channel != rooms.general && channel != rooms.tara) return skip("other_channel")
         if (id.isNotBlank()) {
-            if (!seen.add(id)) return skip
+            if (!seen.add(id)) return skip("duplicate_message")
             if (seen.size > 512) seen.remove(seen.first())
         }
         val fromOwner = author == owner && !bot
         if (mama && channel == rooms.tara) {
-            if (bot || !mine) return skip
-            return result(if (fromOwner) RoomAction.OWNER else RoomAction.GUEST)
+            if (bot) return skip("bot_in_tara")
+            if (!mine) return skip("tara_not_mentioned")
+            return if (fromOwner) result(RoomAction.OWNER, "tara_owner_direct")
+            else result(RoomAction.GUEST, "tara_guest_direct")
         }
         if (fromOwner) {
             total = 0
@@ -61,20 +73,22 @@ class GeneralTurns(private val mama: Boolean) {
             val lead = if (mine == theirs) mama else mine
             remaining = if (lead) 5 else 6
             opening = if (lead) "" else text.take(1600)
-            return if (lead) result(RoomAction.OWNER) else skip
+            return if (lead) result(RoomAction.OWNER, "general_owner_lead")
+            else skip("general_owner_partner_leads")
         }
-        if (!bot) return if (mama && mine) result(RoomAction.GUEST) else skip
-        if (author != rooms.partner || remaining <= 0) return skip
+        if (!bot) return if (mama && mine) result(RoomAction.GUEST, "general_guest_direct") else skip("general_human_not_mentioned")
+        if (author != rooms.partner) return skip("unknown_bot")
+        if (remaining <= 0) return skip("turn_limit_exhausted")
         var body = text
         val header = Regex("^\\[turn ([0-9]{1,2})/([0-9]{1,2})] ").find(text)
         if (header != null) {
             val index = header.groupValues[1].toInt()
             val count = header.groupValues[2].toInt()
             if (index == 1) { parts.clear(); next = 1; total = count }
-            if (count !in 2..32 || index != next || count != total || index > count) return skip
+            if (count !in 2..32 || index != next || count != total || index > count) return skip("bad_chunk_header")
             parts.append(text.drop(header.value.length)).append('\n')
             next++
-            if (index < count) return skip
+            if (index < count) return skip("awaiting_more_chunks")
             body = parts.toString().trimEnd()
         }
         parts.clear()
@@ -82,7 +96,7 @@ class GeneralTurns(private val mama: Boolean) {
         remaining--
         val context = if (opening.isBlank()) "" else "[Earlier owner message] $opening\n[Companion reply] "
         opening = ""
-        return RoutedTurn(RoomAction.PARTNER, context + body)
+        return RoutedTurn(RoomAction.PARTNER, context + body, "general_partner_turn")
     }
 
     companion object {
