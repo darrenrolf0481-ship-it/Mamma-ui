@@ -148,6 +148,8 @@ class DiscordBridgePolicy(
 ) {
     private val lock = Any()
     private var config: DiscordBridgeConfig = initialConfig
+    val generalTurns = GeneralTurns(mama = true)
+    fun readyId(): String = synchronized(lock) { config.selfBotId }
     private var familyReplies = 0
     private var consecutiveBotReplies: Int = 0
 
