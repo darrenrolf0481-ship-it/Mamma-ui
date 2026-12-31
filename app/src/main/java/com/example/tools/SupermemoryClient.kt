@@ -164,7 +164,13 @@ class SupermemoryClient(
                         ?: "HTTP ${response.code}"
                     return@withContext Result.failure(IOException("Supermemory error: $safeDetail"))
                 }
-                Result.success(parseSearchResults(rawBody))
+                val root = sharedMapAdapter.fromJson(rawBody)
+                val rows = ((root?.get("data") as? Map<*, *>) ?: root)?.get("results") as? List<*>
+                val hits = parseSearchResults(rawBody)
+                if (rows == null || (rows.isNotEmpty() && hits.isEmpty())) {
+                    return@withContext Result.failure(IllegalStateException("Unexpected Supermemory search response."))
+                }
+                Result.success(hits)
             }
         } catch (_: IOException) {
             Result.failure(IOException("Supermemory search failed. Check network connection."))
