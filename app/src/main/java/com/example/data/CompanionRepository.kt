@@ -22,6 +22,8 @@ import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.DocumentContextSummary
 import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
+import com.example.data.local.MemoryAuditRunner
+import com.example.data.local.MemoryAuditState
 import com.example.data.local.MemoryEntity
 import com.example.data.network.LlmAttachment
 import com.example.data.network.LlmClient
@@ -101,6 +103,17 @@ class CompanionRepository(
 
     suspend fun memoriesSnapshot(): List<MemoryEntity> =
         database.memoryDao().getAllOnce()
+
+    /**
+     * Phase 1 local, read-only, counts-only inventory of the `memories` table.
+     * Single consistent Room projection read; zero writes, zero network calls, zero IDs returned.
+     */
+    suspend fun runMemoryAudit(): MemoryAuditState = withContext(Dispatchers.IO) {
+        MemoryAuditRunner.run(
+            readRows = { database.memoryDao().getAuditProjection() },
+            legacyCoreAllowlist = com.example.data.local.SecurityContextPolicy.LEGACY_CORE_ALLOWLIST,
+        )
+    }
 
     suspend fun journalsSnapshot(): List<JournalEntryEntity> =
         database.journalDao().getAllOnce()

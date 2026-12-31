@@ -84,6 +84,8 @@ import com.example.ui.CompanionViewModel
 import com.example.ui.components.PdfExportDialog
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.JournalScreen
+import com.example.data.local.MemoryAuditState
+import com.example.ui.components.MemoryHealthPanel
 import com.example.ui.screens.MemoryVaultScreen
 import com.example.ui.screens.SettingsStatusScreen
 import com.example.security.EncryptedSettingsManager
@@ -238,6 +240,7 @@ fun MamaCompanionApp(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val memories by viewModel.memories.collectAsStateWithLifecycle()
+    val memoryAuditState by viewModel.memoryAuditState.collectAsStateWithLifecycle()
     val journalEntries by viewModel.journalEntries.collectAsStateWithLifecycle()
     val documents by viewModel.documents.collectAsStateWithLifecycle()
     val notebooks by viewModel.notebooks.collectAsStateWithLifecycle()
@@ -517,6 +520,8 @@ fun MamaCompanionApp(
                                         onAskRemoteNotebook = viewModel::askRemoteNotebookLm,
                                         onSaveRemoteAnswerToNote = viewModel::saveRemoteNotebookLmNote,
                                         onSaveRemoteAnswerToMemory = viewModel::saveRemoteAnswerToMemory,
+                                        memoryAuditState = memoryAuditState,
+                                        onRefreshMemoryAudit = viewModel::refreshMemoryAudit,
                                     )
                                     CompanionTab.JOURNAL -> JournalScreen(
                                         entries = journalEntries,

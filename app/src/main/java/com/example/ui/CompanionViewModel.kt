@@ -23,6 +23,7 @@ import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
+import com.example.data.local.MemoryAuditState
 import com.example.data.local.MemoryEntity
 import com.example.data.local.NotebookEntity
 import com.example.data.local.NotebookNoteEntity
@@ -361,6 +362,20 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     /** Submits a single-flight chat turn from the local agent gateway (never attaches sensors/camera). */
     suspend fun gatewayMessagesSnapshot(limit: Int = 50): List<ChatMessageEntity> =
         repository.recentChatMessagesSnapshot(limit)
+
+    private val _memoryAuditState = MutableStateFlow<MemoryAuditState>(MemoryAuditState.Idle)
+    val memoryAuditState: StateFlow<MemoryAuditState> = _memoryAuditState.asStateFlow()
+
+    fun refreshMemoryAudit() {
+        if (_memoryAuditState.value is MemoryAuditState.Loading) return
+        _memoryAuditState.value = MemoryAuditState.Loading
+        viewModelScope.launch {
+            _memoryAuditState.value = repository.runMemoryAudit()
+        }
+    }
+
+    suspend fun gatewayMemoryAudit(): MemoryAuditState =
+        repository.runMemoryAudit()
 
     suspend fun gatewayMemoriesSnapshot(): List<MemoryEntity> =
         repository.memoriesSnapshot()
