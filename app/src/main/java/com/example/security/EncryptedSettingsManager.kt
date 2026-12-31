@@ -106,6 +106,9 @@ data class AppSettings(
     val discordPartnerBotId: String = "",
     val discordTaraChannelId: String = "",
     val discordExcludedChannelId: String = "",
+    val transcriptPolicyCore: String = "",
+    val transcriptPolicyPartner: String = "",
+    val transcriptPolicyGuests: String = "",
     val alwaysOnBackgroundEnabled: Boolean = false,
     val pushNotificationsEnabled: Boolean = false,
     val reduceMotion: Boolean = false,
@@ -368,6 +371,9 @@ class EncryptedSettingsManager(
             putString(KEY_DISCORD_PARTNER_BOT_ID, updated.discordPartnerBotId.trim())
             putString(KEY_DISCORD_TARA_CHANNEL_ID, updated.discordTaraChannelId.trim())
             putString(KEY_DISCORD_EXCLUDED_CHANNEL_ID, updated.discordExcludedChannelId.trim())
+            putString(KEY_TRANSCRIPT_POLICY_CORE, updated.transcriptPolicyCore.trim())
+            putString(KEY_TRANSCRIPT_POLICY_PARTNER, updated.transcriptPolicyPartner.trim())
+            putString(KEY_TRANSCRIPT_POLICY_GUESTS, updated.transcriptPolicyGuests.trim())
             putBoolean(KEY_ALWAYS_ON_BACKGROUND, updated.alwaysOnBackgroundEnabled)
             putBoolean(KEY_PUSH_NOTIFICATIONS, updated.pushNotificationsEnabled)
             putString(KEY_AVATAR_FORM, clampedAvatar.form.wireName)
@@ -500,6 +506,9 @@ class EncryptedSettingsManager(
         discordPartnerBotId = backend.getString(KEY_DISCORD_PARTNER_BOT_ID, ""),
         discordTaraChannelId = backend.getString(KEY_DISCORD_TARA_CHANNEL_ID, ""),
         discordExcludedChannelId = backend.getString(KEY_DISCORD_EXCLUDED_CHANNEL_ID, ""),
+        transcriptPolicyCore = backend.getString(KEY_TRANSCRIPT_POLICY_CORE, ""),
+        transcriptPolicyPartner = backend.getString(KEY_TRANSCRIPT_POLICY_PARTNER, ""),
+        transcriptPolicyGuests = backend.getString(KEY_TRANSCRIPT_POLICY_GUESTS, ""),
         alwaysOnBackgroundEnabled = backend.getBoolean(KEY_ALWAYS_ON_BACKGROUND, false),
         pushNotificationsEnabled = backend.getBoolean(KEY_PUSH_NOTIFICATIONS, false),
         reduceMotion = backend.getBoolean(KEY_REDUCE_MOTION, false),
@@ -587,6 +596,9 @@ class EncryptedSettingsManager(
         private const val KEY_DISCORD_PARTNER_BOT_ID = "discord_partner_bot_id"
         private const val KEY_DISCORD_TARA_CHANNEL_ID = "discord_tara_channel_id"
         private const val KEY_DISCORD_EXCLUDED_CHANNEL_ID = "discord_excluded_channel_id"
+        private const val KEY_TRANSCRIPT_POLICY_CORE = "transcript_policy_core"
+        private const val KEY_TRANSCRIPT_POLICY_PARTNER = "transcript_policy_partner"
+        private const val KEY_TRANSCRIPT_POLICY_GUESTS = "transcript_policy_guests"
         private const val KEY_ALWAYS_ON_BACKGROUND = "always_on_background_enabled"
         private const val KEY_PUSH_NOTIFICATIONS = "push_notifications_enabled"
         private const val KEY_AVATAR_FORM = "avatar_form"

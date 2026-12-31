@@ -88,6 +88,9 @@ fun DiscordSettingsCard(
     var partnerBotId by drafts.field("discordPartnerBotId", settings.discordPartnerBotId)
     var taraChannel by drafts.field("discordTaraChannelId", settings.discordTaraChannelId)
     var excludedChannel by drafts.field("discordExcludedChannelId", settings.discordExcludedChannelId)
+    var transcriptCore by drafts.field("transcriptPolicyCore", settings.transcriptPolicyCore)
+    var transcriptPartner by drafts.field("transcriptPolicyPartner", settings.transcriptPolicyPartner)
+    var transcriptGuests by drafts.field("transcriptPolicyGuests", settings.transcriptPolicyGuests)
     var showToken by rememberSaveable { mutableStateOf(false) }
     var diagnosticsExpanded by rememberSaveable { mutableStateOf(false) }
     val diagnosticEvents by DiscordBridgeStateHolder.diagnostics.collectAsState()
@@ -110,6 +113,9 @@ fun DiscordSettingsCard(
                     discordPartnerBotId = partnerBotId.trim(),
                     discordTaraChannelId = taraChannel.trim(),
                     discordExcludedChannelId = excludedChannel.trim(),
+                    transcriptPolicyCore = transcriptCore.trim(),
+                    transcriptPolicyPartner = transcriptPartner.trim(),
+                    transcriptPolicyGuests = transcriptGuests.trim(),
                 )
             )
         } else {
@@ -150,7 +156,19 @@ fun DiscordSettingsCard(
         discordPartnerBotId = partnerBotId.trim(),
         discordTaraChannelId = taraChannel.trim(),
         discordExcludedChannelId = excludedChannel.trim(),
+        transcriptPolicyCore = transcriptCore.trim(),
+        transcriptPolicyPartner = transcriptPartner.trim(),
+        transcriptPolicyGuests = transcriptGuests.trim(),
     )
+
+    val transcriptPairValid = (transcriptCore.isBlank() && transcriptPartner.isBlank()) ||
+        (com.example.discord.TranscriptPolicy.id(transcriptCore.trim()) &&
+            com.example.discord.TranscriptPolicy.id(transcriptPartner.trim()))
+    val transcriptGuestsValid = transcriptGuests.lines().filter { it.isNotBlank() }.all { line ->
+        val parts = line.trim().split(':')
+        parts.size == 2 && parts.all { com.example.discord.TranscriptPolicy.id(it) } &&
+            parts.first() != transcriptCore.trim()
+    }
 
     val allRoomsBlank = generalChannel.isBlank() && partnerBotId.isBlank() &&
         taraChannel.isBlank() && excludedChannel.isBlank()
@@ -162,7 +180,7 @@ fun DiscordSettingsCard(
             excluded = excludedChannel.trim(),
         ).valid(mama = true)
     val familyValid = familyChannel.isBlank() || EndpointValidator.isValidDiscordSnowflake(familyChannel.trim())
-    val canSave = roomsValid && familyValid && ownerValid && channelValid && familyBotsValid
+    val canSave = transcriptPairValid && transcriptGuestsValid && roomsValid && familyValid && ownerValid && channelValid && familyBotsValid
     val canStart = discordEnabled &&
         canSave &&
         botToken.isNotBlank() &&
@@ -443,6 +461,52 @@ fun DiscordSettingsCard(
                         color = if (roomsValid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                     )
                 },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Text(
+                text = "Local Memory Retention Scope (Independent from Routing & Cloud Sync)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Memory retention is controlled by includeMemoryContext (${if (settings.includeMemoryContext) "ON" else "OFF"}). Cloud sync is controlled separately by Supermemory (${if (settings.supermemoryEnabled) "ON" else "OFF"}).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = transcriptCore,
+                onValueChange = { transcriptCore = it.trim() },
+                label = { Text("Private Team Channel ID (optional)") },
+                singleLine = true,
+                isError = !transcriptPairValid,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = transcriptPartner,
+                onValueChange = { transcriptPartner = it.trim() },
+                label = { Text("Partner Companion Bot ID for Team Scope (optional)") },
+                singleLine = true,
+                isError = !transcriptPairValid,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = transcriptGuests,
+                onValueChange = { transcriptGuests = it },
+                label = { Text("Individual Guest Scopes (channelID:userID per line)") },
+                supportingText = {
+                    Text(
+                        text = if (transcriptGuestsValid) {
+                            "Each guest (e.g. Tara) gets a separate local scope. Jason's excluded room stays isolated."
+                        } else {
+                            "Use one channelID:userID pair per line (16–20 digit snowflakes)."
+                        },
+                        color = if (transcriptGuestsValid) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    )
+                },
+                isError = !transcriptGuestsValid,
                 modifier = Modifier.fillMaxWidth(),
             )
 

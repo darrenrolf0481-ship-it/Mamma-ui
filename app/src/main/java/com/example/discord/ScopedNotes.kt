@@ -58,6 +58,40 @@ private fun errorLabel(t: Throwable?): String =
 
 suspend fun checkOwnerCloud(ctx: Context): String = probe(ctx, false)
 
+internal fun transcriptPolicySnapshot(ctx: Context): Triple<String, String, String> {
+    val active = runCatching {
+        com.example.security.EncryptedSettingsManager.create(ctx).current()
+    }.getOrNull()
+    if (active != null &&
+        (active.transcriptPolicyCore.isNotBlank() ||
+            active.transcriptPolicyPartner.isNotBlank() ||
+            active.transcriptPolicyGuests.isNotBlank())
+    ) {
+        return Triple(active.transcriptPolicyCore, active.transcriptPolicyPartner, active.transcriptPolicyGuests)
+    }
+    val p = prefs(ctx)
+    val core = p.getString("core", "").orEmpty().trim()
+    val partner = p.getString("partner", "").orEmpty().trim()
+    val guests = p.getString("guests", "").orEmpty().trim()
+    if (active != null && (core.isNotBlank() || partner.isNotBlank() || guests.isNotBlank())) {
+        runCatching {
+            com.example.security.EncryptedSettingsManager.create(ctx).update {
+                if (it.transcriptPolicyCore.isBlank() &&
+                    it.transcriptPolicyPartner.isBlank() &&
+                    it.transcriptPolicyGuests.isBlank()
+                ) {
+                    it.copy(
+                        transcriptPolicyCore = core,
+                        transcriptPolicyPartner = partner,
+                        transcriptPolicyGuests = guests,
+                    )
+                } else it
+            }
+        }
+    }
+    return Triple(core, partner, guests)
+}
+
 class ScopedNotes private constructor(
     private val ctx: Context, private val scope: String, private val label: String,
     private val eligible: () -> Boolean
@@ -68,10 +102,13 @@ class ScopedNotes private constructor(
                  owner: Boolean, peer: Boolean, dm: Boolean, webhook: Boolean,
                  thread: Boolean, privateChannel: Boolean, enabled: Boolean): ScopedNotes? {
             if (!enabled) return null
-            val p = prefs(ctx)
-            fun resolve() = TranscriptPolicy.scope(channel, author, owner, peer, dm, webhook,
-                thread, privateChannel, p.getString("core", "").orEmpty(),
-                p.getString("partner", "").orEmpty(), p.getString("guests", "").orEmpty())
+            fun resolve(): String? {
+                val (core, partner, guests) = transcriptPolicySnapshot(ctx)
+                return TranscriptPolicy.scope(
+                    channel, author, owner, peer, dm, webhook,
+                    thread, privateChannel, core, partner, guests
+                )
+            }
             val scope = resolve() ?: return null
             val safe = name.filter { it.isLetterOrDigit() || it == ' ' }.take(40)
             return ScopedNotes(ctx, scope, "[TRANSCRIPT channel:$channel speaker:$author ($safe)]") {
@@ -85,6 +122,13 @@ class ScopedNotes private constructor(
     private fun read(): JSONArray = try {
         JSONArray(String(file.readFully(), Charsets.UTF_8))
     } catch (_: java.io.FileNotFoundException) { JSONArray() }
+
+    fun storeStats(): Triple<Boolean, Int, String> = synchronized(lock) {
+        val exists = file.baseFile.exists()
+        if (!exists) return@synchronized Triple(false, 0, "missing_file")
+        runCatching { Triple(true, read().length(), "ok") }
+            .getOrElse { Triple(true, -1, "read_error") }
+    }
 
     suspend fun save(title: String, body: String): String = withContext(Dispatchers.IO) {
         val content = listOf(title, body).joinToString(" ").trim().take(1200)
@@ -187,10 +231,6 @@ internal fun conversationRooms(
 @Composable
 fun MemoryControls() {
     val ctx = LocalContext.current.applicationContext
-    val p = remember { prefs(ctx) }
-    var channel by remember { mutableStateOf(p.getString("core", "").orEmpty()) }
-    var peer by remember { mutableStateOf(p.getString("partner", "").orEmpty()) }
-    var guests by remember { mutableStateOf(p.getString("guests", "").orEmpty()) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -207,48 +247,17 @@ fun MemoryControls() {
         }
     }
     Text(
-        "Discord conversation rooms (General, partner bot, Tara, Jason excluded) are configured inside the Discord Bot Bridge card below.",
-        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-        color = onSurfaceVariant,
-    )
-    Text(
-        "Supermemory diagnostics • darren-sage",
+        "Supermemory diagnostics • darren-sage (Cloud Sync is configured separately from Discord routing)",
         style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
         color = onSurface,
     )
     Text(
-        "Save credentials first. A write test leaves one synthetic note in the selected namespace.",
+        "All Discord conversation rooms, participant IDs, and local transcript scoping rules are consolidated inside the Discord Bot Bridge card below. A write test leaves one synthetic note in the selected namespace.",
         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
         color = onSurfaceVariant,
     )
     Button(enabled = !busy, onClick = { runTest(false, false) }) { Text("Check connection / recheck last write") }
     Button(enabled = !busy, onClick = { runTest(true, false) }) { Text("Write and verify personal test note") }
-    Text(
-        "Private team only • Use a Discord channel accessible only to Darren and both bots. Leave both IDs blank to disable. The app checks senders, not channel membership.",
-        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-        color = onSurfaceVariant,
-    )
-    OutlinedTextField(channel, { channel = it.trim() }, label = { Text("Team channel ID") })
-    OutlinedTextField(peer, { peer = it.trim() }, label = { Text("Other companion bot ID") })
-
-    Text(
-        "Scoped history retains the latest 200 selected notes per scope on this device. Clearing the rules stops access without deleting notes.",
-        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-        color = onSurfaceVariant,
-    )
-    Button(onClick = {
-        val pair = (channel.isBlank() && peer.isBlank()) ||
-            (TranscriptPolicy.id(channel) && TranscriptPolicy.id(peer))
-        val valid = guests.lines().filter { it.isNotBlank() }.all {
-            val parts = it.trim().split(':')
-            parts.size == 2 && parts.all { id -> TranscriptPolicy.id(id) } && parts.first() != channel
-        }
-        if (!pair || !valid || false) status = "Invalid, incomplete or conflicting IDs."
-        else {
-            p.edit().putString("core", channel).putString("partner", peer).putString("guests", guests).apply()
-            status = "Rules saved. Existing Discord access rules still apply."
-        }
-    }) { Text("Save transcript rules") }
     Button(enabled = !busy, onClick = { runTest(true, true) }) { Text("Write and verify team test note") }
     Button(enabled = !busy, onClick = { runTest(false, true) }) { Text("Recheck team connection") }
     if (status.isNotBlank()) {

@@ -388,6 +388,25 @@ class DiscordBridgeService : Service() {
                     incoming.authorDisplayName, decision.isOwner, decision.isFamilyBot && incoming.isBot,
                     incoming.isDm, incoming.isWebhook, !incoming.parentChannelId.isNullOrBlank(),
                     false, activeSettings.includeMemoryContext)
+                if (notes != null) {
+                    val (exists, total, noteStatus) = notes.storeStats()
+                    DiscordBridgeStateHolder.record(
+                        stage = "MEMORY_RETRIEVAL",
+                        outcome = noteStatus,
+                        channelId = incoming.channelId,
+                        speakerId = incoming.authorId,
+                        isDm = incoming.isDm,
+                        detail = "exists=$exists total=$total",
+                    )
+                } else {
+                    DiscordBridgeStateHolder.record(
+                        stage = "MEMORY_RETRIEVAL",
+                        outcome = if (!activeSettings.includeMemoryContext) "memory_disabled" else "no_scope",
+                        channelId = incoming.channelId,
+                        speakerId = incoming.authorId,
+                        isDm = incoming.isDm,
+                    )
+                }
                 DiscordBridgeStateHolder.record(
                     stage = "INFERENCE",
                     outcome = "ATTEMPT",
