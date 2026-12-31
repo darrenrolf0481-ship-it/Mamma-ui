@@ -23,8 +23,12 @@ import com.example.data.local.ChatMessageEntity
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.DocumentEntity
 import com.example.data.local.JournalEntryEntity
+import com.example.data.local.BulkReviewPreview
 import com.example.data.local.MemoryAuditState
 import com.example.data.local.MemoryEntity
+import com.example.data.local.MemoryReviewAction
+import com.example.data.local.MemoryReviewHistoryEntity
+import com.example.data.local.SecurityContextPolicy
 import com.example.data.local.NotebookEntity
 import com.example.data.local.NotebookNoteEntity
 import com.example.data.local.NotebookSourceEntity
@@ -365,6 +369,58 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _memoryAuditState = MutableStateFlow<MemoryAuditState>(MemoryAuditState.Idle)
     val memoryAuditState: StateFlow<MemoryAuditState> = _memoryAuditState.asStateFlow()
+
+    val memoryReviewHistory: StateFlow<List<MemoryReviewHistoryEntity>> =
+        repository.memoryReviewHistory.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList(),
+        )
+
+    private val _reviewStatusMessage = MutableStateFlow<String?>(null)
+    val reviewStatusMessage: StateFlow<String?> = _reviewStatusMessage.asStateFlow()
+
+    fun dismissReviewStatus() {
+        _reviewStatusMessage.value = null
+    }
+
+    private fun persistLegacyAllowlist(ids: Set<String>) {
+        val csv = ids.sorted().joinToString(", ")
+        repository.setLegacyCoreAllowlist(csv)
+    }
+
+    fun applySingleMemoryReview(memory: MemoryEntity, action: MemoryReviewAction) {
+        viewModelScope.launch {
+            val result = repository.applySingleMemoryReview(memory, action, ::persistLegacyAllowlist)
+            _reviewStatusMessage.value = result.reason
+            refreshMemoryAudit()
+        }
+    }
+
+    fun applyBulkMemoryReview(preview: BulkReviewPreview) {
+        viewModelScope.launch {
+            val result = repository.applyBulkMemoryReview(preview, ::persistLegacyAllowlist)
+            _reviewStatusMessage.value =
+                "Applied ${result.appliedCount} • Skipped stale: ${result.skippedStaleCount} • Skipped quarantined: ${result.skippedQuarantinedCount} • Skipped UNKNOWN: ${result.skippedUnknownCount}."
+            refreshMemoryAudit()
+        }
+    }
+
+    fun undoReviewBatch(batchId: String) {
+        viewModelScope.launch {
+            val count = repository.undoReviewBatch(batchId, ::persistLegacyAllowlist)
+            _reviewStatusMessage.value = "Undid batch ($count records restored)."
+            refreshMemoryAudit()
+        }
+    }
+
+    fun undoSingleReviewEntry(entry: MemoryReviewHistoryEntity) {
+        viewModelScope.launch {
+            val ok = repository.undoSingleReviewEntry(entry, ::persistLegacyAllowlist)
+            _reviewStatusMessage.value = if (ok) "Decision undone." else "Entry could not be undone."
+            refreshMemoryAudit()
+        }
+    }
 
     fun refreshMemoryAudit() {
         if (_memoryAuditState.value is MemoryAuditState.Loading) return

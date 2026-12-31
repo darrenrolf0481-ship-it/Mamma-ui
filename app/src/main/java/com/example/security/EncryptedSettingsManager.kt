@@ -71,6 +71,7 @@ data class AppSettings(
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val includeMemoryContext: Boolean = true,
     val includeJournalContext: Boolean = true,
+    val legacyCoreAllowlistCsv: String = "",
     val maxContextMemories: Int = DEFAULT_MAX_CONTEXT_MEMORIES,
     val sensorStatusEnabled: Boolean = false,
     val sensorLocationEnabled: Boolean = false,
@@ -305,6 +306,14 @@ class EncryptedSettingsManager(
             )
             putBoolean(KEY_INCLUDE_MEMORY_CONTEXT, updated.includeMemoryContext)
             putBoolean(KEY_INCLUDE_JOURNAL_CONTEXT, updated.includeJournalContext)
+            val normalizedAllowlist = com.example.data.local.SecurityContextPolicy
+                .parseAllowlistCsv(updated.legacyCoreAllowlistCsv)
+                .sorted()
+                .joinToString(", ")
+            putString(KEY_LEGACY_CORE_ALLOWLIST, normalizedAllowlist)
+            com.example.data.local.SecurityContextPolicy.setLegacyCoreAllowlist(
+                com.example.data.local.SecurityContextPolicy.parseAllowlistCsv(normalizedAllowlist)
+            )
             putInt(KEY_MAX_CONTEXT_MEMORIES, clampedCount)
             val clampedAvatar = updated.avatar.clamped()
             putBoolean(KEY_SENSOR_STATUS_ENABLED, updated.sensorStatusEnabled)
@@ -425,6 +434,12 @@ class EncryptedSettingsManager(
             .ifBlank { AppSettings.DEFAULT_SYSTEM_PROMPT },
         includeMemoryContext = backend.getBoolean(KEY_INCLUDE_MEMORY_CONTEXT, true),
         includeJournalContext = backend.getBoolean(KEY_INCLUDE_JOURNAL_CONTEXT, true),
+        legacyCoreAllowlistCsv = backend.getString(KEY_LEGACY_CORE_ALLOWLIST, "")
+            .also { raw ->
+                com.example.data.local.SecurityContextPolicy.setLegacyCoreAllowlist(
+                    com.example.data.local.SecurityContextPolicy.parseAllowlistCsv(raw)
+                )
+            },
         maxContextMemories = backend.getInt(
             KEY_MAX_CONTEXT_MEMORIES,
             AppSettings.DEFAULT_MAX_CONTEXT_MEMORIES,
@@ -525,6 +540,7 @@ class EncryptedSettingsManager(
         private const val KEY_SEEDED_ADHD_PROMPT_PDF = "seeded_adhd_prompt_pdf"
         private const val KEY_INCLUDE_MEMORY_CONTEXT = "include_memory_context"
         private const val KEY_INCLUDE_JOURNAL_CONTEXT = "include_journal_context"
+        private const val KEY_LEGACY_CORE_ALLOWLIST = "ctx_legacy_core_allowlist"
         private const val KEY_MAX_CONTEXT_MEMORIES = "max_context_memories"
         private const val KEY_SENSOR_STATUS_ENABLED = "sensor_status_enabled"
         private const val KEY_SENSOR_LOCATION_ENABLED = "sensor_location_enabled"

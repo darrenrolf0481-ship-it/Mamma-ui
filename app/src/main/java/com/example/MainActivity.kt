@@ -241,6 +241,8 @@ fun MamaCompanionApp(
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val memories by viewModel.memories.collectAsStateWithLifecycle()
     val memoryAuditState by viewModel.memoryAuditState.collectAsStateWithLifecycle()
+    val memoryReviewHistory by viewModel.memoryReviewHistory.collectAsStateWithLifecycle()
+    val reviewStatusMessage by viewModel.reviewStatusMessage.collectAsStateWithLifecycle()
     val journalEntries by viewModel.journalEntries.collectAsStateWithLifecycle()
     val documents by viewModel.documents.collectAsStateWithLifecycle()
     val notebooks by viewModel.notebooks.collectAsStateWithLifecycle()
@@ -522,6 +524,14 @@ fun MamaCompanionApp(
                                         onSaveRemoteAnswerToMemory = viewModel::saveRemoteAnswerToMemory,
                                         memoryAuditState = memoryAuditState,
                                         onRefreshMemoryAudit = viewModel::refreshMemoryAudit,
+                                        reviewHistory = memoryReviewHistory,
+                                        legacyAllowlist = com.example.data.local.SecurityContextPolicy.parseAllowlistCsv(settings.legacyCoreAllowlistCsv),
+                                        reviewStatusMessage = reviewStatusMessage,
+                                        onApplySingleReview = viewModel::applySingleMemoryReview,
+                                        onApplyBulkReview = viewModel::applyBulkMemoryReview,
+                                        onUndoReviewBatch = viewModel::undoReviewBatch,
+                                        onUndoReviewEntry = viewModel::undoSingleReviewEntry,
+                                        onDismissReviewStatus = viewModel::dismissReviewStatus,
                                     )
                                     CompanionTab.JOURNAL -> JournalScreen(
                                         entries = journalEntries,

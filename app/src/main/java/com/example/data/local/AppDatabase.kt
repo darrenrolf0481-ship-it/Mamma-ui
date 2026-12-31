@@ -19,8 +19,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NotebookNoteEntity::class,
         RetrievalManifestEntity::class,
         AuditMetaEntity::class,
+        MemoryReviewHistoryEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -32,6 +33,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun notebookDao(): NotebookDao
     abstract fun retrievalManifestDao(): RetrievalManifestDao
     abstract fun auditMetaDao(): AuditMetaDao
+    abstract fun memoryReviewHistoryDao(): MemoryReviewHistoryDao
 
     companion object {
         @Volatile
@@ -173,6 +175,32 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5_REVIEW_HISTORY = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `memory_review_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `timestamp_ms` INTEGER NOT NULL,
+                        `batch_id` TEXT,
+                        `record_id` TEXT NOT NULL,
+                        `version_at_decision` INTEGER NOT NULL,
+                        `action` TEXT NOT NULL,
+                        `previous_provenance` TEXT NOT NULL,
+                        `new_provenance` TEXT NOT NULL,
+                        `previous_quarantined` INTEGER NOT NULL,
+                        `new_quarantined` INTEGER NOT NULL,
+                        `actor` TEXT NOT NULL,
+                        `undone_by_batch_id` TEXT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_review_history_batch_id` ON `memory_review_history` (`batch_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_review_history_record_id` ON `memory_review_history` (`record_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_review_history_timestamp_ms` ON `memory_review_history` (`timestamp_ms`)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -180,7 +208,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "mama_companion.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4_SECURITY)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4_SECURITY, MIGRATION_4_5_REVIEW_HISTORY)
                     // Downgrade only: reopening an older build against a newer schema would otherwise
                     // crash on open. Upgrades intentionally get NO destructive fallback — bumping
                     // `version` requires an explicit Migration so local-first data is never wiped.

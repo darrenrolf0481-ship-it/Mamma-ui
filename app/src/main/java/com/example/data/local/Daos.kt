@@ -102,6 +102,58 @@ interface MemoryDao {
             "quarantine_reason = :reason WHERE id = :id"
     )
     suspend fun quarantineById(id: String, quarantinedAt: Long, reason: String)
+
+    @Query(
+        "UPDATE memories SET provenance = :newProvenance " +
+            "WHERE id = :id AND updatedAt = :expectedUpdatedAt AND is_quarantined = 0"
+    )
+    suspend fun updateProvenanceIfVersionMatches(
+        id: String,
+        expectedUpdatedAt: Long,
+        newProvenance: String,
+    ): Int
+
+    @Query(
+        "UPDATE memories SET is_quarantined = 0, quarantined_at = NULL, quarantine_reason = NULL " +
+            "WHERE id = :id AND updatedAt = :expectedUpdatedAt"
+    )
+    suspend fun releaseQuarantineIfVersionMatches(
+        id: String,
+        expectedUpdatedAt: Long,
+    ): Int
+
+    @Query("UPDATE memories SET provenance = :provenance WHERE id = :id")
+    suspend fun restoreProvenance(id: String, provenance: String): Int
+
+    @Query("UPDATE memories SET is_quarantined = :isQuarantined WHERE id = :id")
+    suspend fun restoreQuarantine(id: String, isQuarantined: Boolean): Int
+}
+
+@Dao
+interface MemoryReviewHistoryDao {
+    @Query("SELECT * FROM memory_review_history ORDER BY timestamp_ms DESC, id DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 100): Flow<List<MemoryReviewHistoryEntity>>
+
+    @Query("SELECT * FROM memory_review_history WHERE batch_id = :batchId ORDER BY id ASC")
+    suspend fun getByBatchId(batchId: String): List<MemoryReviewHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: MemoryReviewHistoryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entries: List<MemoryReviewHistoryEntity>)
+
+    @Query(
+        "UPDATE memory_review_history SET undone_by_batch_id = :undoneByBatchId " +
+            "WHERE batch_id = :batchId AND undone_by_batch_id IS NULL"
+    )
+    suspend fun markBatchUndone(batchId: String, undoneByBatchId: String)
+
+    @Query(
+        "UPDATE memory_review_history SET undone_by_batch_id = :undoneByBatchId " +
+            "WHERE id = :entryId AND undone_by_batch_id IS NULL"
+    )
+    suspend fun markEntryUndone(entryId: Long, undoneByBatchId: String)
 }
 
 @Dao
