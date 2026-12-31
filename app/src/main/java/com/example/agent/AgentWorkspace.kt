@@ -2,6 +2,8 @@ package com.example.agent
 
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.JournalEntryEntity
+import com.example.data.local.MemoryAuditRunner
+import com.example.data.local.MemoryAuditState
 import com.example.data.local.MemoryEntity
 import com.example.ui.CompanionViewModel
 
@@ -9,6 +11,18 @@ internal interface MamaGatewayBackend {
     fun isSending(): Boolean
     suspend fun messages(limit: Int = 50): List<ChatMessageEntity>
     suspend fun memories(): List<MemoryEntity>
+    suspend fun memoryAudit(): MemoryAuditState = MemoryAuditRunner.run(
+        readRows = {
+            memories().map {
+                com.example.data.local.MemoryAuditProjection(
+                    id = it.id,
+                    provenance = it.provenance,
+                    isQuarantined = it.isQuarantined,
+                    pinned = it.pinned,
+                )
+            }
+        }
+    )
     suspend fun journals(): List<JournalEntryEntity>
     fun cancelActiveChat()
     suspend fun sendChat(prompt: String): Result<String>
@@ -18,6 +32,7 @@ internal class ViewModelMamaGatewayBackend(private val vm: CompanionViewModel) :
     override fun isSending(): Boolean = vm.isSendingChat.value
     override suspend fun messages(limit: Int): List<ChatMessageEntity> = vm.gatewayMessagesSnapshot(limit)
     override suspend fun memories(): List<MemoryEntity> = vm.gatewayMemoriesSnapshot()
+    override suspend fun memoryAudit(): MemoryAuditState = vm.gatewayMemoryAudit()
     override suspend fun journals(): List<JournalEntryEntity> = vm.gatewayJournalsSnapshot()
     override fun cancelActiveChat() = vm.cancelActiveChatTurn()
     override suspend fun sendChat(prompt: String): Result<String> = vm.sendGatewayChat(prompt)
@@ -33,6 +48,27 @@ internal class AgentWorkspace(
     private val tools = AgentTools()
 
     init {
+        tools.tool(
+            "memory_audit",
+            "Read-only aggregate inventory of Mama's local memories table (counts only; no IDs, titles, bodies, or raw unknown labels).",
+            requiredScope = TokenScope.READ_CHAT
+        ) { _ ->
+            when (val state = backend.memoryAudit()) {
+                is MemoryAuditState.Ready -> state.report.toAggregateJsonMap()
+                is MemoryAuditState.Unavailable -> throw AgentError(
+                    "audit_unavailable",
+                    "Audit unavailable: ${state.safeReason}",
+                    503
+                )
+                MemoryAuditState.Idle,
+                MemoryAuditState.Loading -> throw AgentError(
+                    "audit_unavailable",
+                    "Audit unavailable: not_ready",
+                    503
+                )
+            }
+        }
+
         tools.tool(
             "status",
             "Inspect Mama's gateway scope, TTL, turn guard, and counts (never exposes secrets).",

@@ -45,6 +45,19 @@ interface ChatMessageDao {
     suspend fun clearAll()
 }
 
+/**
+ * Minimal non-content projection for Phase 1 read-only memory inventory.
+ * Note: The Room column name is `is_quarantined` (correcting the handoff SQL typo `isQuarantined`).
+ * Never selects title, body, tags, quarantined_at, or quarantine_reason.
+ */
+data class MemoryAuditProjection(
+    val id: String,
+    val provenance: String?,
+    @ColumnInfo(name = "is_quarantined")
+    val isQuarantined: Boolean,
+    val pinned: Boolean,
+)
+
 @Dao
 interface MemoryDao {
     @Query("SELECT * FROM memories ORDER BY pinned DESC, updatedAt DESC")
@@ -52,6 +65,19 @@ interface MemoryDao {
 
     @Query("SELECT * FROM memories ORDER BY pinned DESC, updatedAt DESC")
     suspend fun getAllOnce(): List<MemoryEntity>
+
+    /**
+     * Single consistent read-only projection for Phase 1 memory inventory.
+     * Reference aggregate SQL uses `is_quarantined` (not `isQuarantined`):
+     *   SELECT CASE WHEN provenance IN ('VERIFIED','PRESENTED_UNVERIFIED','TRANSCRIPT','LORE','LEGACY_UNREVIEWED')
+     *               THEN provenance ELSE 'UNKNOWN' END AS category,
+     *          COUNT(*) AS total,
+     *          SUM(CASE WHEN is_quarantined = 1 THEN 1 ELSE 0 END) AS quarantined,
+     *          SUM(CASE WHEN pinned = 1 THEN 1 ELSE 0 END) AS pinned_count
+     *   FROM memories GROUP BY category;
+     */
+    @Query("SELECT id, provenance, is_quarantined, pinned FROM memories")
+    suspend fun getAuditProjection(): List<MemoryAuditProjection>
 
     @Query("SELECT COUNT(*) FROM memories")
     fun observeTotalCount(): Flow<Int>
