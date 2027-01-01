@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - review/restore-discord-and-memory-repairs
+      - fix/discord-conversation-loop
   workflow_dispatch:
 
 jobs:
@@ -30,6 +31,15 @@ jobs:
 
       - name: Run full debug unit test suite (incl. Robolectric & Room v7->v8 migration)
         run: ./gradlew :app:testDebugUnitTest --console=plain
+
+      - name: Generate ephemeral CI debug.keystore (if absent; never committed)
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Android Debug,O=Android,C=US" >/dev/null
+          fi
+
+      - name: Run lintDebug and assembleDebug
+        run: ./gradlew :app:lintDebug :app:assembleDebug --console=plain
 
       - name: Upload unit test results
         if: always()

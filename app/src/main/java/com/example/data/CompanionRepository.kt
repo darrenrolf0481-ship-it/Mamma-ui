@@ -715,6 +715,7 @@ class CompanionRepository(
         isOwnerPrivate: Boolean = false,
         conversationIdentity: com.example.discord.ConversationIdentity? = null,
         notes: com.example.discord.ScopedNotes? = null,
+        extraSystemPrompt: String? = null,
     ): Result<String> {
         val trimmed = incomingText.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return Result.success("")
@@ -771,8 +772,13 @@ class CompanionRepository(
             )
         }
         val scopedContext = notes?.recall("").orEmpty()
+        val systemContent = listOfNotNull(
+            relevantContext,
+            scopedContext.takeIf { it.isNotBlank() },
+            extraSystemPrompt?.takeIf { it.isNotBlank() },
+        ).joinToString("\n")
         val outgoingMessages = buildList {
-            add(OpenAiChatMessage(role = "system", content = relevantContext + "\n" + scopedContext))
+            add(OpenAiChatMessage(role = "system", content = systemContent))
             addAll(historyMessages)
             add(OpenAiChatMessage(role = "user", content = prompt, attachments = attachments))
         }

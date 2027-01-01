@@ -416,6 +416,7 @@ class DiscordBridgeService : Service() {
                     isDm = incoming.isDm,
                     detail = "role=${speakerRole.name.lowercase()} $remDetail",
                 )
+                val isGeneralRoom = !incoming.isDm && incoming.channelId == rooms?.general
                 val replyResult = if (decision.isOwner && incoming.isDm && !incoming.isWebhook &&
                     incoming.content.trim() == "!memory-check") Result.success(checkOwnerCloud(applicationContext))
                 else repository.generateReplyForDiscordBridge(
@@ -425,6 +426,7 @@ class DiscordBridgeService : Service() {
                     historyMessages = priorHistory,
                     isOwnerPrivate = decision.isOwner && incoming.isDm,
                     conversationIdentity = conversationIdentity,
+                    extraSystemPrompt = if (isGeneralRoom) GeneralTurns.NO_REPLY_MECHANISM_NOTE else null,
                 )
                 val rawReply = if (replyResult.isSuccess) {
                     DiscordBridgeStateHolder.record(
@@ -459,9 +461,8 @@ class DiscordBridgeService : Service() {
                     }
                 }
 
-                val chunks = GeneralTurns.outgoing(DiscordBridgePolicy.sanitizeAndChunk(rawReply),
-                    !incoming.isDm && incoming.channelId == rooms?.general)
-                if (chunks.isEmpty()) {
+                val sanitizedChunks = DiscordBridgePolicy.sanitizeAndChunk(rawReply)
+                if (sanitizedChunks.isEmpty()) {
                     DiscordBridgeStateHolder.record(
                         stage = "DELIVERY",
                         outcome = "EMPTY_REPLY",
@@ -472,6 +473,24 @@ class DiscordBridgeService : Service() {
                     repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
                     return@withLock
                 }
+                val replyOutcome = DiscordReplyOutcome.parse(sanitizedChunks.joinToString("\n"))
+                if (replyOutcome is DiscordReplyOutcome.NoReply) {
+                    val concluded = if (isGeneralRoom) {
+                        activePolicy.generalTurns.concludeExchange(turn.exchangeId)
+                    } else {
+                        false
+                    }
+                    DiscordBridgeStateHolder.record(
+                        stage = "DELIVERY",
+                        outcome = "NO_REPLY",
+                        channelId = incoming.channelId,
+                        speakerId = incoming.authorId,
+                        isDm = incoming.isDm,
+                        detail = "concluded=$concluded rem=${activePolicy.generalTurns.turnsRemaining()}",
+                    )
+                    return@withLock
+                }
+                val chunks = GeneralTurns.outgoing(sanitizedChunks, isGeneralRoom)
 
                 var allSent = true
                 for (chunk in chunks) {
