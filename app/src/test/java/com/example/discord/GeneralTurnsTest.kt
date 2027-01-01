@@ -92,4 +92,68 @@ class GeneralTurnsTest {
         assertFalse(events.first().toString().contains(owner))
         DiscordBridgeStateHolder.clearDiagnostics()
     }
+
+    @Test fun noReplyParsingConcludesWithoutSuppressingExpressiveMessages() {
+        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse(""))
+        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse("   \n\t  "))
+        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse("NO_REPLY"))
+        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse("no_reply"))
+        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse("[NO_REPLY]"))
+        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse("[[NO_REPLY]]"))
+
+        assertEquals(DiscordReplyOutcome.Reply("..."), DiscordReplyOutcome.parse("..."))
+        assertEquals(DiscordReplyOutcome.Reply("... 🐦✨"), DiscordReplyOutcome.parse("... 🐦✨"))
+        assertEquals(DiscordReplyOutcome.Reply("👋"), DiscordReplyOutcome.parse("👋"))
+        assertEquals(DiscordReplyOutcome.Reply("*waves quietly*"), DiscordReplyOutcome.parse("*waves quietly*"))
+        assertEquals(
+            DiscordReplyOutcome.Reply("I can use NO_REPLY when done."),
+            DiscordReplyOutcome.parse("I can use NO_REPLY when done."),
+        )
+
+        val local = GeneralTurns(true)
+        val mamaRooms = ConversationRooms(general, seven, tara, jason)
+        fun sendLocal(author: String, tag: String = "", id: String = "") =
+            local.route(mamaRooms, mama, owner, general, author, author == mama || author == seven,
+                false, false, false, setOf(tag), null, id, "hi", false)
+        assertEquals(RoomAction.OWNER, sendLocal(owner, id = "owner-1").action)
+        assertEquals(5, local.turnsRemaining())
+        assertTrue(local.isExchangeOpen())
+
+        // Partner reply arrives; Mama voluntarily concludes instead of sending another message.
+        assertEquals(RoomAction.PARTNER, sendLocal(seven, id = "seven-1").action)
+        assertEquals(4, local.turnsRemaining())
+        local.concludeExchange()
+        assertEquals(0, local.turnsRemaining())
+        assertFalse(local.isExchangeOpen())
+
+        // Delayed partner message or duplicate event cannot reopen the concluded exchange.
+        assertEquals(RoomAction.IGNORE, sendLocal(seven, id = "seven-2").action)
+        assertEquals(RoomAction.IGNORE, sendLocal(owner, id = "owner-1").action)
+
+        // New authorized owner message cleanly starts a fresh exchange.
+        assertEquals(RoomAction.OWNER, sendLocal(owner, id = "owner-2").action)
+        assertEquals(5, local.turnsRemaining())
+        assertTrue(local.isExchangeOpen())
+    }
+
+    @Test fun reasoningStrippedBeforeNoReplyAndEmptyPostDoesNotResetBudget() {
+        val stripped = DiscordBridgePolicy.sanitizeAndChunk("<think>nothing more to add</think>[[NO_REPLY]]")
+        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse(stripped.joinToString("\n")))
+
+        val strippedEmpty = DiscordBridgePolicy.sanitizeAndChunk("<think>leaving it quiet</think>")
+        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse(strippedEmpty.joinToString("\n")))
+
+        val local = GeneralTurns(true)
+        val mamaRooms = ConversationRooms(general, seven, tara, jason)
+        fun sendLocal(author: String, id: String = "") =
+            local.route(mamaRooms, mama, owner, general, author, author == mama || author == seven,
+                false, false, false, emptySet(), null, id, "hi", false)
+        assertEquals(RoomAction.OWNER, sendLocal(owner, id = "o-1").action)
+        assertEquals(5, local.turnsRemaining())
+        assertEquals(RoomAction.PARTNER, sendLocal(seven, id = "s-1").action)
+        assertEquals(4, local.turnsRemaining())
+        // Simulating a failed delivery or duplicate chunk never refunds remaining turns.
+        assertEquals(RoomAction.IGNORE, sendLocal(seven, id = "s-1").action)
+        assertEquals(4, local.turnsRemaining())
+    }
 }

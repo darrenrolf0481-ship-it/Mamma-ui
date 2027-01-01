@@ -12,6 +12,36 @@ enum class RoomAction { OWNER, PARTNER, GUEST, IGNORE, DEFAULT }
 
 data class RoutedTurn(val action: RoomAction, val text: String, val reason: String = "")
 
+/**
+ * Structured internal reply outcome separating voluntary silence from outbound text.
+ * Control markers are never transmitted to Discord.
+ */
+sealed class DiscordReplyOutcome {
+    data class Reply(val text: String) : DiscordReplyOutcome()
+    data object NoReply : DiscordReplyOutcome()
+
+    companion object {
+        private val CONTROL_MARKER_REGEX = Regex(
+            pattern = "^(?:\\[\\[NO_REPLY]]|\\[NO_REPLY]|NO_REPLY)$",
+            option = RegexOption.IGNORE_CASE,
+        )
+
+        /**
+         * Classifies a sanitized reply (after reasoning-tag and avatar-directive stripping).
+         * Only an empty string or an exact standalone `NO_REPLY` / `[NO_REPLY]` / `[[NO_REPLY]]`
+         * marker maps to [NoReply]. Intentional emoji-only messages, ellipses, stage directions,
+         * and normal text containing the phrase inside a sentence remain [Reply].
+         */
+        fun parse(sanitizedText: String): DiscordReplyOutcome {
+            val trimmed = sanitizedText.trim()
+            if (trimmed.isEmpty() || CONTROL_MARKER_REGEX.matches(trimmed)) {
+                return NoReply
+            }
+            return Reply(trimmed)
+        }
+    }
+}
+
 /** One independent budget per app. Reserve before inference so failures cannot spin. */
 class GeneralTurns(private val mama: Boolean) {
     private var profile: ConversationRooms? = null
@@ -24,6 +54,21 @@ class GeneralTurns(private val mama: Boolean) {
 
     @Synchronized
     fun turnsRemaining(): Int = remaining
+
+    @Synchronized
+    fun isExchangeOpen(): Boolean = remaining > 0
+
+    /**
+     * Voluntarily concludes the current General exchange without altering deduplication state (`seen`).
+     * Delayed or duplicate partner messages cannot reopen it; only a new authorized owner turn can.
+     */
+    @Synchronized
+    fun concludeExchange() {
+        remaining = 0
+        opening = ""
+        total = 0
+        parts.clear()
+    }
 
     @Synchronized
     fun route(rooms: ConversationRooms?, own: String, owner: String, channel: String,

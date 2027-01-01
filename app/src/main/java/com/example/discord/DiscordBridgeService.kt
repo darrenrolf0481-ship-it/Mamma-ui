@@ -459,19 +459,24 @@ class DiscordBridgeService : Service() {
                     }
                 }
 
-                val chunks = GeneralTurns.outgoing(DiscordBridgePolicy.sanitizeAndChunk(rawReply),
-                    !incoming.isDm && incoming.channelId == rooms?.general)
-                if (chunks.isEmpty()) {
+                val isGeneralRoom = !incoming.isDm && incoming.channelId == rooms?.general
+                val sanitizedChunks = DiscordBridgePolicy.sanitizeAndChunk(rawReply)
+                val replyOutcome = DiscordReplyOutcome.parse(sanitizedChunks.joinToString("\n"))
+                if (replyOutcome is DiscordReplyOutcome.NoReply) {
+                    if (isGeneralRoom) {
+                        activePolicy.generalTurns.concludeExchange()
+                    }
                     DiscordBridgeStateHolder.record(
                         stage = "DELIVERY",
-                        outcome = "EMPTY_REPLY",
+                        outcome = "NO_REPLY",
                         channelId = incoming.channelId,
                         speakerId = incoming.authorId,
                         isDm = incoming.isDm,
+                        detail = "concluded=$isGeneralRoom rem=${activePolicy.generalTurns.turnsRemaining()}",
                     )
-                    repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
                     return@withLock
                 }
+                val chunks = GeneralTurns.outgoing(sanitizedChunks, isGeneralRoom)
 
                 var allSent = true
                 for (chunk in chunks) {
