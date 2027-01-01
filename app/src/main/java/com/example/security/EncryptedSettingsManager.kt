@@ -71,6 +71,8 @@ data class AppSettings(
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val includeMemoryContext: Boolean = true,
     val includeJournalContext: Boolean = true,
+    val fibonacciMemoryRankingEnabled: Boolean = false,
+    val retrievalState: com.example.data.local.RetrievalState = com.example.data.local.RetrievalState.SPARK,
     val legacyCoreAllowlistCsv: String = "",
     val maxContextMemories: Int = DEFAULT_MAX_CONTEXT_MEMORIES,
     val sensorStatusEnabled: Boolean = false,
@@ -313,6 +315,8 @@ class EncryptedSettingsManager(
             )
             putBoolean(KEY_INCLUDE_MEMORY_CONTEXT, updated.includeMemoryContext)
             putBoolean(KEY_INCLUDE_JOURNAL_CONTEXT, updated.includeJournalContext)
+            putBoolean(KEY_FIBONACCI_MEMORY_RANKING, updated.fibonacciMemoryRankingEnabled)
+            putString(KEY_RETRIEVAL_STATE, updated.retrievalState.name)
             val normalizedAllowlist = com.example.data.local.SecurityContextPolicy
                 .parseAllowlistCsv(updated.legacyCoreAllowlistCsv)
                 .sorted()
@@ -448,6 +452,10 @@ class EncryptedSettingsManager(
             .ifBlank { AppSettings.DEFAULT_SYSTEM_PROMPT },
         includeMemoryContext = backend.getBoolean(KEY_INCLUDE_MEMORY_CONTEXT, true),
         includeJournalContext = backend.getBoolean(KEY_INCLUDE_JOURNAL_CONTEXT, true),
+        fibonacciMemoryRankingEnabled = backend.getBoolean(KEY_FIBONACCI_MEMORY_RANKING, false),
+        retrievalState = com.example.data.local.RetrievalState.fromRawOrDefault(
+            backend.getString(KEY_RETRIEVAL_STATE, com.example.data.local.RetrievalState.SPARK.name),
+        ),
         legacyCoreAllowlistCsv = backend.getString(KEY_LEGACY_CORE_ALLOWLIST, "")
             .also { raw ->
                 com.example.data.local.SecurityContextPolicy.setLegacyCoreAllowlist(
@@ -560,6 +568,8 @@ class EncryptedSettingsManager(
         private const val KEY_SYSTEM_PROMPT = "system_prompt"
         private const val KEY_SEEDED_ADHD_PROMPT_PDF = "seeded_adhd_prompt_pdf"
         private const val KEY_INCLUDE_MEMORY_CONTEXT = "include_memory_context"
+        private const val KEY_FIBONACCI_MEMORY_RANKING = "fibonacci_memory_ranking_enabled"
+        private const val KEY_RETRIEVAL_STATE = "retrieval_state"
         private const val KEY_INCLUDE_JOURNAL_CONTEXT = "include_journal_context"
         private const val KEY_LEGACY_CORE_ALLOWLIST = "ctx_legacy_core_allowlist"
         private const val KEY_MAX_CONTEXT_MEMORIES = "max_context_memories"

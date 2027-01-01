@@ -30,6 +30,9 @@ data class MemoryEntity(
     val quarantinedAt: Long? = null,
     @ColumnInfo(name = "quarantine_reason")
     val quarantineReason: String? = null,
+    /** Cloud document ID when this memory was mirrored to Supermemory; null = never mirrored. */
+    @ColumnInfo(name = "supermemory_id")
+    val supermemoryId: String? = null,
 ) {
     fun tagList(): List<String> = tags
         .split(",")
@@ -51,6 +54,9 @@ data class JournalEntryEntity(
     val quarantinedAt: Long? = null,
     @ColumnInfo(name = "quarantine_reason")
     val quarantineReason: String? = null,
+    /** Cloud document ID when this entry was mirrored to Supermemory; null = never mirrored. */
+    @ColumnInfo(name = "supermemory_id")
+    val supermemoryId: String? = null,
 )
 
 /**
@@ -211,3 +217,43 @@ data class AuditMetaEntity(
     @ColumnInfo(name = "archive_warning_flag") val archiveWarningFlag: Boolean = false,
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long = 0L,
 )
+
+/**
+ * Persisted Fibonacci spaced-repetition state for Pass 1 ranking (FibonacciMemoryScheduler).
+ * One row per memory; metadata only — never duplicates memory content.
+ */
+@Entity(tableName = "fibonacci_memory_state")
+data class FibonacciMemoryStateEntity(
+    @PrimaryKey val memoryId: String,
+    val stage: Int,
+    val label: String,
+    val lastReviewedMs: Long,
+    val nextDueMs: Long,
+    val reviewCount: Int,
+    val updatedAtMs: Long,
+)
+
+/**
+ * Local tombstone / sync queue for Supermemory cloud operations on explicitly linked records.
+ * Distinguishes PENDING, FAILED, and SUCCEEDED without blocking local deletes or touching
+ * unidentified historical cloud documents.
+ */
+@Entity(tableName = "supermemory_sync_ops")
+data class SupermemorySyncOpEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "record_type") val recordType: String,
+    @ColumnInfo(name = "record_id") val recordId: String,
+    @ColumnInfo(name = "cloud_document_id") val cloudDocumentId: String,
+    @ColumnInfo(name = "container_tag") val containerTag: String,
+    val operation: String = "DELETE",
+    val status: String = STATUS_PENDING,
+    @ColumnInfo(name = "retry_count") val retryCount: Int = 0,
+    @ColumnInfo(name = "last_error") val lastError: String? = null,
+    @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long,
+) {
+    companion object {
+        const val STATUS_PENDING = "PENDING"
+        const val STATUS_FAILED = "FAILED"
+        const val STATUS_SUCCEEDED = "SUCCEEDED"
+    }
+}

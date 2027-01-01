@@ -20,8 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RetrievalManifestEntity::class,
         AuditMetaEntity::class,
         MemoryReviewHistoryEntity::class,
+        FibonacciMemoryStateEntity::class,
+        SupermemorySyncOpEntity::class,
     ],
-    version = 5,
+    version = 8,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -34,6 +36,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun retrievalManifestDao(): RetrievalManifestDao
     abstract fun auditMetaDao(): AuditMetaDao
     abstract fun memoryReviewHistoryDao(): MemoryReviewHistoryDao
+    abstract fun fibonacciMemoryStateDao(): FibonacciMemoryStateDao
+    abstract fun supermemorySyncOpDao(): SupermemorySyncOpDao
 
     companion object {
         @Volatile
@@ -201,6 +205,54 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6_FIBONACCI_STATE = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `fibonacci_memory_state` (
+                        `memoryId` TEXT NOT NULL,
+                        `stage` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `lastReviewedMs` INTEGER NOT NULL,
+                        `nextDueMs` INTEGER NOT NULL,
+                        `reviewCount` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`memoryId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_6_7_SUPERMEMORY_LINK = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `memories` ADD COLUMN `supermemory_id` TEXT")
+                db.execSQL("ALTER TABLE `journal_entries` ADD COLUMN `supermemory_id` TEXT")
+            }
+        }
+
+        val MIGRATION_7_8_SUPERMEMORY_SYNC_OPS = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `supermemory_sync_ops` (
+                        `id` TEXT NOT NULL,
+                        `record_type` TEXT NOT NULL,
+                        `record_id` TEXT NOT NULL,
+                        `cloud_document_id` TEXT NOT NULL,
+                        `container_tag` TEXT NOT NULL,
+                        `operation` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `retry_count` INTEGER NOT NULL,
+                        `last_error` TEXT,
+                        `updated_at_ms` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -208,7 +260,15 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "mama_companion.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4_SECURITY, MIGRATION_4_5_REVIEW_HISTORY)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4_SECURITY,
+                        MIGRATION_4_5_REVIEW_HISTORY,
+                        MIGRATION_5_6_FIBONACCI_STATE,
+                        MIGRATION_6_7_SUPERMEMORY_LINK,
+                        MIGRATION_7_8_SUPERMEMORY_SYNC_OPS,
+                    )
                     // Downgrade only: reopening an older build against a newer schema would otherwise
                     // crash on open. Upgrades intentionally get NO destructive fallback — bumping
                     // `version` requires an explicit Migration so local-first data is never wiped.

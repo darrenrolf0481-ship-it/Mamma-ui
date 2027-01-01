@@ -1,10 +1,12 @@
 package com.example.data.local
 
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 enum class Provenance {
@@ -49,16 +51,22 @@ object AtomicGzipArchiveWriter : AuditArchiveWriter {
             val target = File(dir, fileName)
             val tmp = File(dir, "$fileName.tmp")
             FileOutputStream(tmp).use { fos ->
-                GZIPOutputStream(fos).bufferedWriter(Charsets.UTF_8).use { writer ->
-                    for (line in lines) {
-                        writer.write(line)
-                        writer.newLine()
-                    }
-                    writer.flush()
+                val gzip = GZIPOutputStream(fos)
+                val writer = gzip.bufferedWriter(Charsets.UTF_8)
+                for (line in lines) {
+                    writer.write(line)
+                    writer.newLine()
                 }
+                writer.flush()
+                gzip.finish()
                 fos.fd.sync()
+                writer.close()
             }
             if (!tmp.exists() || tmp.length() == 0L) {
+                tmp.delete()
+                return false
+            }
+            if (!verifyGzipLineCount(tmp, lines.size)) {
                 tmp.delete()
                 return false
             }
@@ -76,7 +84,25 @@ object AtomicGzipArchiveWriter : AuditArchiveWriter {
                     StandardCopyOption.REPLACE_EXISTING,
                 )
             }
-            true
+            verifyGzipLineCount(target, lines.size)
+        }.getOrElse {
+            runCatching { File(dir, "$fileName.tmp").delete() }
+            false
+        }
+    }
+
+    fun verifyGzipLineCount(file: File, expectedLines: Int): Boolean {
+        if (!file.exists() || file.length() == 0L) return false
+        return runCatching {
+            var count = 0
+            FileInputStream(file).use { fis ->
+                GZIPInputStream(fis).bufferedReader(Charsets.UTF_8).useLines { seq ->
+                    for (line in seq) {
+                        if (line.isNotEmpty()) count += 1
+                    }
+                }
+            }
+            count >= expectedLines
         }.getOrElse { false }
     }
 }

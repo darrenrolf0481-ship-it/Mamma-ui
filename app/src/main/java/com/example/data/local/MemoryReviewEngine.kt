@@ -195,4 +195,73 @@ object MemoryReviewEngine {
         MemoryReviewAction.RELEASE_QUARANTINE,
         -> currentProvenance
     }
+
+    /**
+     * Builds an organized linear queue view over [filteredRows], prioritizing non-deferred
+     * items and surfacing explicit review status + quarantine reason (never auto-releasing).
+     */
+    fun buildLinearQueueState(
+        filteredRows: List<MemoryEntity>,
+        currentId: String?,
+        deferredIds: Set<String> = emptySet(),
+        legacyAllowlist: Set<String> = SecurityContextPolicy.LEGACY_CORE_ALLOWLIST,
+    ): LinearReviewQueueState {
+        if (filteredRows.isEmpty()) {
+            return LinearReviewQueueState(
+                orderedQueue = emptyList(),
+                current = null,
+                index = 0,
+                total = 0,
+                quarantineReasonDisplay = null,
+                reviewStatusLabel = "Empty",
+            )
+        }
+        val ordered = filteredRows.sortedWith(
+            compareBy<MemoryEntity> { it.id in deferredIds }
+                .thenByDescending { it.isQuarantined }
+                .thenByDescending { it.pinned }
+                .thenBy { it.updatedAt }
+        )
+        val idx = currentId?.let { id -> ordered.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: 0
+        val current = ordered[idx]
+        val statusLabel = reviewStatusLabelFor(current, legacyAllowlist)
+        val reasonDisplay = if (current.isQuarantined) {
+            current.quarantineReason?.trim()?.takeIf { it.isNotEmpty() } ?: "Unavailable / Unknown"
+        } else {
+            null
+        }
+        return LinearReviewQueueState(
+            orderedQueue = ordered,
+            current = current,
+            index = idx,
+            total = ordered.size,
+            quarantineReasonDisplay = reasonDisplay,
+            reviewStatusLabel = statusLabel,
+        )
+    }
+
+    fun reviewStatusLabelFor(
+        memory: MemoryEntity,
+        legacyAllowlist: Set<String> = SecurityContextPolicy.LEGACY_CORE_ALLOWLIST,
+    ): String {
+        if (memory.isQuarantined) return "Quarantined (Hold)"
+        if (memory.id in legacyAllowlist) return "Allowed Exception"
+        return when (MemoryAuditRunner.classifyRaw(memory.provenance)) {
+            MemoryAuditCategory.VERIFIED -> "Verified Fact"
+            MemoryAuditCategory.TRANSCRIPT -> "Experience Transcript"
+            MemoryAuditCategory.LORE -> "Lore"
+            MemoryAuditCategory.PRESENTED_UNVERIFIED -> "Pending Review (Presented)"
+            MemoryAuditCategory.LEGACY_UNREVIEWED -> "Pending Review (Legacy)"
+            MemoryAuditCategory.UNKNOWN -> "Unknown Label"
+        }
+    }
 }
+
+data class LinearReviewQueueState(
+    val orderedQueue: List<MemoryEntity>,
+    val current: MemoryEntity?,
+    val index: Int,
+    val total: Int,
+    val quarantineReasonDisplay: String?,
+    val reviewStatusLabel: String,
+)

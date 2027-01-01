@@ -156,6 +156,20 @@ class SupermemoryClientTest {
     }
 
     @Test
+    fun documentIdHelpersProduceStableCallerDefinedIds() {
+        assertEquals("mama-mem-abc-123", SupermemoryClient.memoryDocumentId("abc-123"))
+        assertEquals("mama-journal-2026-01-15", SupermemoryClient.journalDocumentId("2026-01-15"))
+    }
+
+    @Test
+    fun deleteRequestSerializesIdsArray() {
+        val moshi = com.squareup.moshi.Moshi.Builder().build()
+        val adapter = moshi.adapter(com.example.tools.SupermemoryDeleteRequest::class.java)
+        val json = adapter.toJson(com.example.tools.SupermemoryDeleteRequest(ids = listOf("mama-mem-1", "mama-journal-2026-01-15")))
+        assertTrue(json.contains("\"ids\":[\"mama-mem-1\",\"mama-journal-2026-01-15\"]"))
+    }
+
+    @Test
     fun mirroredMemoryFormatDeduplicatesCleanlyAgainstLocalVault() {
         val formatted = CompanionRepository.formatMemoryForSupermemory(
             title = "Coffee order",

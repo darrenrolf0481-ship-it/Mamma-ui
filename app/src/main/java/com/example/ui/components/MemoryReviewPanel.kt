@@ -75,6 +75,9 @@ fun MemoryReviewPanel(
 ) {
     // Defaults to PINNED_EXCLUDED to prioritize excluded pinned memories first.
     var activeFilter by rememberSaveable { mutableStateOf(MemoryReviewFilter.PINNED_EXCLUDED) }
+    var linearQueueMode by rememberSaveable { mutableStateOf(true) }
+    var currentQueueId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deferredSessionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingBulkPreview by remember { mutableStateOf<BulkReviewPreview?>(null) }
     var bulkConfirmed by remember { mutableStateOf(false) }
     var pendingQuarantineRelease by remember { mutableStateOf<MemoryEntity?>(null) }
@@ -184,6 +187,12 @@ fun MemoryReviewPanel(
                     modifier = Modifier.testTag("review_filter_${filter.name.lowercase()}"),
                 )
             }
+            FilterChip(
+                selected = linearQueueMode,
+                onClick = { linearQueueMode = !linearQueueMode },
+                label = { Text(if (linearQueueMode) "Queue: One-by-One" else "Queue: List All") },
+                modifier = Modifier.testTag("review_linear_queue_toggle"),
+            )
         }
 
         // Previewed Bulk Actions row (never includes quarantined or UNKNOWN)
@@ -268,6 +277,76 @@ fun MemoryReviewPanel(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
+                )
+            }
+        } else if (linearQueueMode) {
+            val queueState = remember(filtered, currentQueueId, deferredSessionIds, legacyAllowlist) {
+                MemoryReviewEngine.buildLinearQueueState(
+                    filteredRows = filtered,
+                    currentId = currentQueueId,
+                    deferredIds = deferredSessionIds,
+                    legacyAllowlist = legacyAllowlist,
+                )
+            }
+            val currentItem = queueState.current
+            if (currentItem != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Queue ${queueState.index + 1} of ${queueState.total} • ${queueState.reviewStatusLabel}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            queueState.quarantineReasonDisplay?.let { reason ->
+                                Text(
+                                    text = "Quarantine reason: $reason",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                enabled = queueState.total > 1,
+                                onClick = {
+                                    val prevIdx = (queueState.index - 1 + queueState.total) % queueState.total
+                                    currentQueueId = queueState.orderedQueue[prevIdx].id
+                                },
+                            ) { Text("Prev") }
+                            TextButton(
+                                enabled = queueState.total > 1,
+                                onClick = {
+                                    val nextIdx = (queueState.index + 1) % queueState.total
+                                    currentQueueId = queueState.orderedQueue[nextIdx].id
+                                },
+                            ) { Text("Next") }
+                        }
+                    }
+                }
+                ReviewItemCard(
+                    memory = currentItem,
+                    isAllowlisted = currentItem.id in legacyAllowlist,
+                    onAction = { action ->
+                        if (action == MemoryReviewAction.DEFER) {
+                            deferredSessionIds = deferredSessionIds + currentItem.id
+                        }
+                        if (action == MemoryReviewAction.RELEASE_QUARANTINE) {
+                            pendingQuarantineRelease = currentItem
+                        } else {
+                            onApplySingle(currentItem, action)
+                        }
+                    },
                 )
             }
         } else {

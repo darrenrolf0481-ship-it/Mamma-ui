@@ -246,19 +246,60 @@ Run: `bash gradlew :app:testDebugUnitTest` / `:app:assembleDebug` (or the projec
 
 ---
 
-## 12. Prioritized recommendations
+## 12. Prioritized recommendations — owner-directed action plan
 
-| # | Item | Severity | Effort | Notes |
-|---|---|---|---|---|
-| 1 | Gate gateway `memories` through eligibility/view (H1) | High | Small | Core invariant |
-| 2 | Manifest archival routine (M2) | Medium | Small–Medium | Proven pattern exists |
-| 3 | Backup provenance/quarantine schema (M3) | Medium | Medium | Additive |
-| 4 | Port history-load-failure guard (M4) | Medium | Small | Sibling app already solved it |
-| 5 | Decide Fibonacci Pass-1 (M1) | Medium | Decision+ | Needs state table if adopted |
-| 6 | Verify notebook prompt isolation (L3) | Low | Audit | Possibly non-issue |
-| 7 | Optional FTS5 / retention (L1/L2) | Low | Larger | Scale-driven |
+The following supersedes the reviewer-proposed ordering below. It contains **only** the seven items directed by the owner/companion review, re-prioritized. Items not listed here (FTS5, `chat_messages` retention, Supermemory delete-sync documentation alternatives, etc.) remain optional and are not part of this plan. All items require separate owner authorization; none implemented here.
 
-All items require separate owner authorization; none implemented here.
+### CRITICAL — fix before any feature work
+
+1. **H1 — Gateway `memories` tool bypasses provenance/quarantine.**
+   Gate the tool output through `TranscriptRecall.view` + `SecurityContextPolicy.evaluateEligibility` (owner-private semantics), or reduce it to counts/metadata like `memory_audit`. Apply the identical fix in Seven — the hole exists in both apps.
+   *Note on wording:* the effective quarantine signal is `isQuarantined=1` plus `PROVENANCE_BLOCKED` eligibility — not the `PRESENTED_UNVERIFIED` label alone, which is also the default for ordinary unreviewed memories.
+
+2. **M3 — Backup/restore drops provenance & quarantine columns.**
+   `BackupSerializer` schema v1 omits `provenance`, `isQuarantined`/`quarantineReason`, and `sourceRef` (`updatedAt`/`createdAt` are present). Restore demotes all rows to the recall-ineligible default and clears quarantine flags. **Backup schema v2 required** — carry the provenance/quarantine columns through export and restore, mirroring the live `memories`/`journals`/`documents` schema, additive and backward-compatible with v1 bundles.
+
+### DECISION NEEDED — choose one
+
+3. **M1 — `FibonacciMemoryScheduler`: wire it or delete it. No Option C.**
+   The 216-line Pass-1 engine has no persistence table, zero production callers, and no wiring. Half-shipped specs rot.
+
+   **Option A — Wire it:**
+   - Add a `fibonacci_memory_state` Room table (per-memory phase/interval/last-review/weight).
+   - Call `rankForQuery`/`computeWeight` from `CompanionRepository.buildLocalContextPrompt` and `memorySearch` behind a settings flag (default OFF until proven).
+   - Wire review triggers (`MANIFEST_INCLUSION`, `EXPLICIT_MEMORY_READ`, bulk-review outcomes) into `recordReview`.
+   - Persist state transactionally with memory writes; define behavior on memory delete/quarantine.
+   - *Cost:* new schema + migration, per-turn state reads, test surface. *Benefit:* spaced-repetition ranking actually improves recall ordering over time.
+   - *Risk:* ranking changes alter which memories inject — behavioral change requiring owner-visible before/after comparison on a disposable dataset.
+
+   **Option B — Delete spec + class:**
+   - Remove `FibonacciMemoryScheduler.kt`, `FibonacciMemoryTest.kt`, and mark `FIBONACCI_MEMORY_SPEC.md` as withdrawn/superseded.
+   - *Cost:* none beyond deletion. *Benefit:* honest codebase; keyword+pin ranking remains the documented, auditable behavior.
+   - *Risk:* loses the exploratory work; if Pass-2+ was ever planned, the design rationale goes with it (mitigate by archiving the spec in git history — it already is).
+
+   **Decision framework:** choose **A** if recall quality on long-term vaults is a observed problem the owner wants solved and accepts a schema migration + behavioral change; choose **B** if keyword+pin ranking is adequate at current vault size and the team prefers the simpler auditable path. The deciding question is whether anyone has felt Seven/Mama "forget" something keyword search should have caught — if yes, A; if the scheduler was speculative, B. Do not ship a third state.
+
+### APPLY EXISTING PATTERN — low effort, high impact
+
+4. **M2 — `retrieval_manifest` grows forever (1 row/turn, no archival).**
+   Copy the proven `archiveAndTrimDiagnosticLogs` pattern: archive older manifest rows to gzipped JSONL under `filesDir/audit/`, keep counters in `audit_meta` (`retrieval_manifest_archived_count`, `retrieval_manifest_archive_failures`, `retrieval_manifest_unarchived_evictions` — columns already exist in the schema at `Entities.kt:205-207`), retain a bounded recent window (e.g., 30 days or N rows), and never archive rows still referenced by review history. Same table, same counters, same safety — the DAO already exposes `getOlderThanLatest`/`deleteByIds`.
+
+### MAMA-SPECIFIC GAPS
+
+5. **M4 — Discord history lacks the `historyLoadFailed` guard Seven has.**
+   Port Seven's corrupt-file handling to `DiscordBridgeService.persistHistoryLocked`: detect unreadable `discord_channel_history.json`, preserve it as `.bak`, set a load-failed flag that blocks further appends until resolved, and fall back to prior context rather than silently overwriting. Bounded blast radius (24 msgs × 8 channels) but a real continuity gap vs the sibling app.
+
+6. **L3/R2 — Notebook tables lack provenance columns.**
+   Add `provenance`, `isQuarantined`, and `sourceRef` to `notebooks`/`notebook_sources`/`notebook_notes` (or an equivalent eligibility path) **before** any notebook content can reach chat prompts. If notebook text is ever injected into context, it currently bypasses the quarantine gate entirely. Verify the notebook→prompt path first; if it is already isolated, document that isolation explicitly instead of adding dead columns.
+
+7. **R4 — Supermemory mirror writes have no delete sync.**
+   Local delete/archive does not propagate to the `darren-sage` cloud mirror — the two stores diverge silently. Either add a `deleted_at` tombstone + reconciliation pass, or explicitly document "append-only mirror" as intentional architecture (the `indexing unverified` labeling already hints at this posture). Pick one and record the decision; silent divergence is the only unacceptable outcome.
+
+### Explicitly out of scope (owner direction)
+
+- No `FolioRepository` god-class refactor — too risky without tests.
+- No DI framework — not blocking.
+- No changes to `InnerSpiralEviction` — the 328/328 eligibility result is accepted as-is.
 
 ---
 

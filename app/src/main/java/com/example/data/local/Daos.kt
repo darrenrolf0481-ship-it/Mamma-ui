@@ -127,6 +127,9 @@ interface MemoryDao {
 
     @Query("UPDATE memories SET is_quarantined = :isQuarantined WHERE id = :id")
     suspend fun restoreQuarantine(id: String, isQuarantined: Boolean): Int
+
+    @Query("UPDATE memories SET supermemory_id = :cloudId WHERE id = :id")
+    suspend fun setSupermemoryId(id: String, cloudId: String)
 }
 
 @Dao
@@ -183,6 +186,9 @@ interface JournalDao {
             "quarantine_reason = :reason WHERE date = :date"
     )
     suspend fun quarantineByDate(date: String, quarantinedAt: Long, reason: String)
+
+    @Query("UPDATE journal_entries SET supermemory_id = :cloudId WHERE date = :date")
+    suspend fun setSupermemoryId(date: String, cloudId: String)
 }
 
 @Dao
@@ -330,4 +336,34 @@ interface NotebookDao {
 
     @Query("DELETE FROM notebook_notes WHERE notebookId = :notebookId")
     suspend fun deleteNotesByNotebookId(notebookId: String)
+}
+
+@Dao
+interface FibonacciMemoryStateDao {
+    @Query("SELECT * FROM fibonacci_memory_state")
+    suspend fun getAllOnce(): List<FibonacciMemoryStateEntity>
+
+    @Query("SELECT * FROM fibonacci_memory_state WHERE memoryId = :memoryId LIMIT 1")
+    suspend fun findByMemoryId(memoryId: String): FibonacciMemoryStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(state: FibonacciMemoryStateEntity)
+
+    @Query("DELETE FROM fibonacci_memory_state WHERE memoryId = :memoryId")
+    suspend fun deleteByMemoryId(memoryId: String)
+}
+
+@Dao
+interface SupermemorySyncOpDao {
+    @Query("SELECT * FROM supermemory_sync_ops WHERE status IN ('PENDING', 'FAILED') ORDER BY updated_at_ms ASC LIMIT :limit")
+    suspend fun getPendingOrFailed(limit: Int = 20): List<SupermemorySyncOpEntity>
+
+    @Query("SELECT * FROM supermemory_sync_ops ORDER BY updated_at_ms DESC")
+    suspend fun getAllOnce(): List<SupermemorySyncOpEntity>
+
+    @Query("SELECT COUNT(*) FROM supermemory_sync_ops WHERE status = :status")
+    suspend fun countByStatus(status: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(op: SupermemorySyncOpEntity)
 }

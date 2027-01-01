@@ -58,7 +58,7 @@ class BackupSerializerTest {
         )
 
         // Ensure human-readable pretty formatting & metadata counts
-        assertTrue(json.contains("\"schemaVersion\": 1"))
+        assertTrue(json.contains("\"schemaVersion\": 2"))
         assertTrue(json.contains("\"memories\": 2"))
         assertTrue(json.contains("\"pinnedMemories\": 1"))
         assertTrue(json.contains("\"journalEntries\": 2"))
