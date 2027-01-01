@@ -215,22 +215,35 @@ class SupermemoryClient(
     }
 
     /**
-     * Structured outcome for Supermemory batch delete, distinguishing confirmed deletions
-     * from per-ID partial failures so callers never record partial failures as full success.
+     * Structured outcome for Supermemory batch delete, distinguishing explicitly confirmed
+     * deletions from per-ID partial failures and ambiguous/unconfirmed responses so callers
+     * never record ambiguous or partial outcomes as confirmed success.
      */
     data class SupermemoryDeleteOutcome(
         val requestedIds: List<String>,
         val confirmedIds: Set<String>,
         val failedIds: Map<String, String>,
+        val ambiguousIds: Map<String, String> = emptyMap(),
         val summary: String,
     ) {
-        val hasFailures: Boolean get() = failedIds.isNotEmpty()
+        val hasAmbiguous: Boolean get() = ambiguousIds.isNotEmpty()
+        val hasFailures: Boolean
+            get() = failedIds.isNotEmpty() ||
+                ambiguousIds.isNotEmpty() ||
+                !confirmedIds.containsAll(requestedIds)
+        val isFullyConfirmed: Boolean
+            get() = requestedIds.isNotEmpty() &&
+                failedIds.isEmpty() &&
+                ambiguousIds.isEmpty() &&
+                confirmedIds.size == requestedIds.size &&
+                confirmedIds.containsAll(requestedIds)
     }
 
     /**
      * Permanently deletes documents by Supermemory or caller-defined ID
      * (`DELETE /ns/{namespace}/document`, body `{"ids":[...]}`). Partial per-ID failures
-     * inside HTTP 200 are surfaced as [Result.failure] so callers never treat them as success.
+     * and ambiguous HTTP 200 responses are surfaced as [Result.failure] so callers never
+     * treat them as confirmed success.
      */
     suspend fun deleteDocuments(
         documentIds: List<String>,
@@ -238,7 +251,7 @@ class SupermemoryClient(
         containerTag: String = AppSettings.DEFAULT_SUPERMEMORY_CONTAINER_TAG,
     ): Result<String> = deleteDocumentsDetailed(documentIds, apiKey, containerTag).fold(
         onSuccess = { outcome ->
-            if (outcome.hasFailures) {
+            if (!outcome.isFullyConfirmed) {
                 Result.failure(IOException(outcome.summary))
             } else {
                 Result.success(outcome.summary)
@@ -269,7 +282,9 @@ class SupermemoryClient(
             )
         }
 
-        val payload = deleteRequestAdapter.toJson(SupermemoryDeleteRequest(ids = ids.take(MAX_DELETE_IDS)))
+        val sentIds = ids.take(MAX_DELETE_IDS)
+        val overflowIds = ids.drop(MAX_DELETE_IDS)
+        val payload = deleteRequestAdapter.toJson(SupermemoryDeleteRequest(ids = sentIds))
         val request = Request.Builder()
             .url(validation.normalizedUrl)
             .addHeader("Authorization", "Bearer $trimmedKey")
@@ -287,7 +302,7 @@ class SupermemoryClient(
                         ?: "HTTP ${response.code}"
                     return@withContext Result.failure(IOException("Supermemory error: $safeDetail"))
                 }
-                Result.success(parseDeleteOutcome(rawBody, ids))
+                Result.success(parseDeleteOutcome(rawBody, sentIds, overflowIds))
             }
         } catch (_: IOException) {
             Result.failure(IOException("Supermemory delete failed. Check network connection."))
@@ -377,63 +392,223 @@ class SupermemoryClient(
         }
     }
 
-    private fun parseDeleteOutcome(rawBody: String, requestedIds: List<String>): SupermemoryDeleteOutcome {
-        if (rawBody.isBlank()) {
+    internal fun parseDeleteOutcome(
+        rawBody: String,
+        sentIds: List<String>,
+        overflowIds: List<String> = emptyList(),
+    ): SupermemoryDeleteOutcome {
+        val allRequested = sentIds + overflowIds
+        val baseFailed = linkedMapOf<String, String>()
+        for (overflowId in overflowIds) {
+            baseFailed[overflowId] = "batch_limit_exceeded"
+        }
+        fun ambiguousAll(reason: String, summary: String): SupermemoryDeleteOutcome {
+            val amb = linkedMapOf<String, String>()
+            for (id in sentIds) {
+                if (id !in baseFailed) amb[id] = reason
+            }
             return SupermemoryDeleteOutcome(
-                requestedIds = requestedIds,
-                confirmedIds = requestedIds.toSet(),
-                failedIds = emptyMap(),
-                summary = "Cloud delete acknowledged (${requestedIds.size} requested).",
+                requestedIds = allRequested,
+                confirmedIds = emptySet(),
+                failedIds = baseFailed,
+                ambiguousIds = amb,
+                summary = summary,
             )
         }
-        return try {
-            val root = mapAdapter.fromJson(rawBody)
-                ?: return SupermemoryDeleteOutcome(
-                    requestedIds = requestedIds,
-                    confirmedIds = requestedIds.toSet(),
-                    failedIds = emptyMap(),
-                    summary = "Cloud delete acknowledged (${requestedIds.size} requested).",
-                )
-            val count = (root["count"] as? Number)?.toInt()
-            val rawErrors = root["errors"] as? List<*> ?: emptyList<Any?>()
-            val failed = linkedMapOf<String, String>()
-            rawErrors.forEachIndexed { idx, err ->
-                when (err) {
-                    is Map<*, *> -> {
-                        val errId = (err["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: requestedIds.getOrNull(idx)
-                            ?: "unknown_$idx"
+
+        val trimmedBody = rawBody.trim()
+        if (trimmedBody.isEmpty()) {
+            return ambiguousAll(
+                reason = "ambiguous_empty_response",
+                summary = "Cloud delete unconfirmed: empty response body (${allRequested.size} requested).",
+            )
+        }
+        if (!trimmedBody.startsWith("{")) {
+            return ambiguousAll(
+                reason = "ambiguous_malformed_response",
+                summary = "Cloud delete unconfirmed: non-object response (${allRequested.size} requested).",
+            )
+        }
+        val root = try {
+            mapAdapter.fromJson(trimmedBody)
+        } catch (_: Exception) {
+            null
+        } ?: return ambiguousAll(
+            reason = "ambiguous_malformed_response",
+            summary = "Cloud delete unconfirmed: malformed JSON response (${allRequested.size} requested).",
+        )
+
+        if (root.containsKey("data") && root["data"] != null && root["data"] !is Map<*, *>) {
+            return ambiguousAll(
+                reason = "ambiguous_data_envelope",
+                summary = "Cloud delete unconfirmed: invalid data envelope (${allRequested.size} requested).",
+            )
+        }
+        val body: Map<*, *> = (root["data"] as? Map<*, *>) ?: root
+        val hasConflictingEnvelopeCount = body !== root &&
+            root["count"] is Number &&
+            body["count"] is Number &&
+            (root["count"] as Number).toDouble() != (body["count"] as Number).toDouble()
+        val sentIdSet = sentIds.toSet()
+
+        val okFlag = (body["ok"] as? Boolean) ?: (root["ok"] as? Boolean)
+        val successFlag = (body["success"] as? Boolean) ?: (root["success"] as? Boolean)
+        val topErrorRaw = (body["error"] ?: root["error"])?.let { errVal ->
+            when (errVal) {
+                is String -> errVal.trim().takeIf { it.isNotEmpty() }
+                is Map<*, *> -> ((errVal["message"] as? String) ?: (errVal["error"] as? String))?.trim()?.takeIf { it.isNotEmpty() }
+                else -> errVal.toString().trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        val statusStr = ((body["status"] as? String) ?: (root["status"] as? String))
+            ?.trim()
+            ?.lowercase(Locale.US)
+        val isAsyncOrAmbiguousStatus = (body["pending"] == true) ||
+            (root["pending"] == true) ||
+            (body["queued"] == true) ||
+            (root["queued"] == true) ||
+            statusStr in setOf("pending", "queued", "processing", "accepted", "partial", "unknown", "ambiguous")
+
+        val errorsField = if (body.containsKey("errors")) body["errors"] else root["errors"]
+        var hasUnattributedError = false
+        val failed = LinkedHashMap(baseFailed)
+        if (errorsField != null) {
+            if (errorsField !is List<*>) {
+                hasUnattributedError = true
+            } else {
+                for (err in errorsField) {
+                    if (err is Map<*, *>) {
+                        val errId = (err["id"] as? String)?.trim().orEmpty()
                         val reason = ((err["error"] as? String) ?: (err["message"] as? String) ?: "delete_failed")
-                            .let { DiagnosticRedactor.redactSecrets(it).take(120) }
-                        failed[errId] = reason
-                    }
-                    else -> {
-                        val errId = requestedIds.getOrNull(idx) ?: "unknown_$idx"
-                        failed[errId] = DiagnosticRedactor.redactSecrets(err?.toString().orEmpty()).ifBlank { "delete_failed" }.take(120)
+                            .let { DiagnosticRedactor.redactSecrets(it).ifBlank { "delete_failed" }.take(120) }
+                        if (errId.isNotEmpty() && errId in sentIdSet) {
+                            failed[errId] = reason
+                        } else {
+                            hasUnattributedError = true
+                        }
+                    } else {
+                        hasUnattributedError = true
                     }
                 }
             }
-            val confirmed = requestedIds.filter { it !in failed }.toSet()
-            val summary = when {
-                count != null && failed.isEmpty() -> "Cloud delete removed $count document(s)."
-                count != null -> "Cloud delete removed $count document(s); ${failed.size} id(s) reported errors."
-                failed.isNotEmpty() -> "Cloud delete partial failure: ${failed.size} id(s) reported errors."
-                else -> "Cloud delete acknowledged (${requestedIds.size} requested)."
-            }
-            SupermemoryDeleteOutcome(
-                requestedIds = requestedIds,
-                confirmedIds = confirmed,
-                failedIds = failed,
-                summary = summary,
-            )
-        } catch (_: Exception) {
-            SupermemoryDeleteOutcome(
-                requestedIds = requestedIds,
-                confirmedIds = requestedIds.toSet(),
-                failedIds = emptyMap(),
-                summary = "Cloud delete acknowledged (${requestedIds.size} requested).",
-            )
         }
+
+        val deletedListKey = listOf("deletedIds", "deleted_ids", "removedIds", "removed_ids")
+            .firstOrNull { body.containsKey(it) }
+            ?: if (body["deleted"] is List<*>) "deleted" else null
+        var hasMalformedDeletedList = false
+        val explicitDeletedIds: Set<String>? = if (deletedListKey != null) {
+            val rawList = body[deletedListKey]
+            if (rawList !is List<*>) {
+                hasMalformedDeletedList = true
+                null
+            } else {
+                val parsed = linkedSetOf<String>()
+                for (item in rawList) {
+                    val id = (item as? String)?.trim().orEmpty()
+                    if (id.isEmpty() || id !in sentIdSet || id in failed) {
+                        hasMalformedDeletedList = true
+                    } else {
+                        parsed += id
+                    }
+                }
+                if (hasMalformedDeletedList) null else parsed
+            }
+        } else {
+            null
+        }
+
+        val countKey = listOf("count", "deletedCount", "deleted_count")
+            .firstOrNull { body.containsKey(it) }
+            ?: if (body["deleted"] is Number) "deleted" else null
+        var hasInvalidCount = false
+        val count: Int? = if (countKey != null) {
+            val rawNum = body[countKey]
+            if (rawNum !is Number) {
+                hasInvalidCount = true
+                null
+            } else {
+                val dbl = rawNum.toDouble()
+                val asInt = rawNum.toInt()
+                if (!dbl.isFinite() || dbl < 0.0 || dbl != asInt.toDouble()) {
+                    hasInvalidCount = true
+                    null
+                } else {
+                    asInt
+                }
+            }
+        } else {
+            null
+        }
+
+        val candidates = sentIds.filter { it !in failed }
+        var ambiguousReason = "ambiguous_unconfirmed_response"
+        val confirmed: Set<String> = when {
+            okFlag == false || successFlag == false || topErrorRaw != null -> {
+                ambiguousReason = topErrorRaw
+                    ?.let { "ambiguous_error: ${DiagnosticRedactor.redactSecrets(it).take(80)}" }
+                    ?: "ambiguous_rejected_flag"
+                emptySet()
+            }
+            isAsyncOrAmbiguousStatus -> {
+                ambiguousReason = "ambiguous_pending_status"
+                emptySet()
+            }
+            hasUnattributedError -> {
+                ambiguousReason = "ambiguous_unattributed_error"
+                emptySet()
+            }
+            hasMalformedDeletedList || hasInvalidCount || hasConflictingEnvelopeCount -> {
+                ambiguousReason = "ambiguous_malformed_confirmation"
+                emptySet()
+            }
+            explicitDeletedIds != null -> {
+                if (count != null && count != explicitDeletedIds.size) {
+                    ambiguousReason = "ambiguous_count_mismatch"
+                    emptySet()
+                } else {
+                    ambiguousReason = "ambiguous_omitted_from_deleted_ids"
+                    explicitDeletedIds
+                }
+            }
+            count != null -> {
+                if (candidates.isNotEmpty() && count == candidates.size) {
+                    candidates.toSet()
+                } else {
+                    ambiguousReason = "ambiguous_count_mismatch"
+                    emptySet()
+                }
+            }
+            else -> {
+                ambiguousReason = "ambiguous_unconfirmed_response"
+                emptySet()
+            }
+        }
+
+        val ambiguous = linkedMapOf<String, String>()
+        for (id in sentIds) {
+            if (id !in confirmed && id !in failed) {
+                ambiguous[id] = ambiguousReason
+            }
+        }
+
+        val summary = when {
+            confirmed.size == allRequested.size && failed.isEmpty() && ambiguous.isEmpty() ->
+                "Cloud delete confirmed (${confirmed.size} document(s) removed)."
+            failed.isNotEmpty() && ambiguous.isEmpty() ->
+                "Cloud delete partial failure: ${confirmed.size} confirmed, ${failed.size} failed."
+            ambiguous.isNotEmpty() && failed.isEmpty() ->
+                "Cloud delete unconfirmed: ${confirmed.size} confirmed, ${ambiguous.size} ambiguous ($ambiguousReason)."
+            else ->
+                "Cloud delete incomplete: ${confirmed.size} confirmed, ${failed.size} failed, ${ambiguous.size} ambiguous."
+        }
+        return SupermemoryDeleteOutcome(
+            requestedIds = allRequested,
+            confirmedIds = confirmed,
+            failedIds = failed,
+            ambiguousIds = ambiguous,
+            summary = summary,
+        )
     }
 
     private fun extractDocumentId(rawBody: String): String? {

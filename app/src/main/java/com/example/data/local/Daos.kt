@@ -358,6 +358,9 @@ interface SupermemorySyncOpDao {
     @Query("SELECT * FROM supermemory_sync_ops WHERE status IN ('PENDING', 'FAILED') ORDER BY updated_at_ms ASC LIMIT :limit")
     suspend fun getPendingOrFailed(limit: Int = 20): List<SupermemorySyncOpEntity>
 
+    @Query("SELECT * FROM supermemory_sync_ops WHERE status IN ('PENDING', 'FAILED') ORDER BY updated_at_ms ASC")
+    suspend fun getAllActiveOnce(): List<SupermemorySyncOpEntity>
+
     @Query("SELECT * FROM supermemory_sync_ops ORDER BY updated_at_ms DESC")
     suspend fun getAllOnce(): List<SupermemorySyncOpEntity>
 

@@ -255,5 +255,6 @@ data class SupermemorySyncOpEntity(
         const val STATUS_PENDING = "PENDING"
         const val STATUS_FAILED = "FAILED"
         const val STATUS_SUCCEEDED = "SUCCEEDED"
+        const val STATUS_SUPERSEDED = "SUPERSEDED"
     }
 }
