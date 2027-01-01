@@ -416,6 +416,7 @@ class DiscordBridgeService : Service() {
                     isDm = incoming.isDm,
                     detail = "role=${speakerRole.name.lowercase()} $remDetail",
                 )
+                val isGeneralRoom = !incoming.isDm && incoming.channelId == rooms?.general
                 val replyResult = if (decision.isOwner && incoming.isDm && !incoming.isWebhook &&
                     incoming.content.trim() == "!memory-check") Result.success(checkOwnerCloud(applicationContext))
                 else repository.generateReplyForDiscordBridge(
@@ -425,6 +426,7 @@ class DiscordBridgeService : Service() {
                     historyMessages = priorHistory,
                     isOwnerPrivate = decision.isOwner && incoming.isDm,
                     conversationIdentity = conversationIdentity,
+                    extraSystemPrompt = if (isGeneralRoom) GeneralTurns.NO_REPLY_MECHANISM_NOTE else null,
                 )
                 val rawReply = if (replyResult.isSuccess) {
                     DiscordBridgeStateHolder.record(
@@ -459,7 +461,6 @@ class DiscordBridgeService : Service() {
                     }
                 }
 
-                val isGeneralRoom = !incoming.isDm && incoming.channelId == rooms?.general
                 val sanitizedChunks = DiscordBridgePolicy.sanitizeAndChunk(rawReply)
                 if (sanitizedChunks.isEmpty()) {
                     DiscordBridgeStateHolder.record(

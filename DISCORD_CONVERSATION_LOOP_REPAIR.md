@@ -34,15 +34,20 @@
 
 ## Companion Feedback & `NO_REPLY` Mechanism Note (Review Items 2 & 5)
 
-- **Status:** Live local-gateway consultation with Mama and Seven is **still blocked** in this session because neither app's ephemeral loopback gateway (`MAMA_PORT`/`MAMA_TOKEN`, `SEVEN_PORT`/`SEVEN_TOKEN`) is active in the runtime environment.
-- No companion feedback has been fabricated, and **no prompt injection has been activated unilaterally**.
-- A minimal candidate constant is exposed in `GeneralTurns.NO_REPLY_MECHANISM_NOTE` for review with Mama once her gateway is enabled:
-  > *"Discord General turn protocol: if you choose not to send another reply and wish to conclude the current exchange, return only the standalone token NO_REPLY (never transmitted to Discord)."*
+- **Mama (live local gateway `mama_gateway.py`, 2027-01-01): APPROVED.**
+  - Confirmed minimal scope, exact standalone `NO_REPLY` matching (`NO_REPLY`, `[NO_REPLY]`, `[[NO_REPLY]]` case-insensitive), truthful `EMPTY_REPLY` error separation, monotonic `exchangeId` protection, and untouched core invariants (`ToolCallingOrchestrator`, personality, memory, provenance, Fibonacci).
+  - Requested wording tweak adding *"exactly"* and explicit accepted variants (`[NO_REPLY]`, `[[NO_REPLY]]`), wired into **General turns only** (not DMs, Tara, Jason, or other channels).
+  - Noted one concern about a max-turn guard if neither model opts into `NO_REPLY` — **factual note:** the existing 6-turn hard safety ceiling in `GeneralTurns.kt` (`remaining = 5` lead / `6` partner-lead) remains active as that backstop.
+- **Seven (live local gateway `seven_gateway.py`, 2027-01-01): PASS / APPROVED.**
+  - Confirmed `DiscordReplyOutcome` separation and monotonic `exchangeId` synchronization; requested framing `NO_REPLY` as a *"system signal"* and wiring into **General turns only**.
+- **Applied wording (General turns only):**
+  > *"Discord General turn protocol: to voluntarily conclude the current exchange and signal silence, return exactly the standalone token `NO_REPLY` (case-insensitive; `[NO_REPLY]` or `[[NO_REPLY]]` also accepted). This token is a system signal and is never transmitted to Discord."*
 
 ## Files Changed (relative to `origin/main` @ `ab9567f`)
 
 - `app/src/main/java/com/example/discord/GeneralTurns.kt`
 - `app/src/main/java/com/example/discord/DiscordBridgeService.kt`
+- `app/src/main/java/com/example/data/CompanionRepository.kt` (optional `extraSystemPrompt: String? = null` parameter, used only for `GeneralTurns.NO_REPLY_MECHANISM_NOTE` on General turns)
 - `app/src/test/java/com/example/discord/GeneralTurnsTest.kt`
 - `.github/workflows/verify-review-branch.yml` (runs `:app:testDebugUnitTest`, `:app:lintDebug`, and `:app:assembleDebug` on `fix/discord-conversation-loop`)
 - `DISCORD_CONVERSATION_LOOP_REPAIR.md`

@@ -165,11 +165,11 @@ class GeneralTurns(private val mama: Boolean) {
 
     companion object {
         /**
-         * Candidate Discord-General-only protocol note describing voluntary silence.
-         * Not injected into prompts until reviewed and approved with Mama via her local gateway.
+         * Approved Discord-General-only protocol note describing voluntary silence.
+         * Wired strictly on General turns after live review with Mama and Seven.
          */
         const val NO_REPLY_MECHANISM_NOTE =
-            "Discord General turn protocol: if you choose not to send another reply and wish to conclude the current exchange, return only the standalone token NO_REPLY (never transmitted to Discord)."
+            "Discord General turn protocol: to voluntarily conclude the current exchange and signal silence, return exactly the standalone token `NO_REPLY` (case-insensitive; `[NO_REPLY]` or `[[NO_REPLY]]` also accepted). This token is a system signal and is never transmitted to Discord."
 
         fun outgoing(chunks: List<String>, general: Boolean): List<String> =
             if (!general || chunks.size < 2) chunks else chunks.mapIndexed { index, chunk ->
