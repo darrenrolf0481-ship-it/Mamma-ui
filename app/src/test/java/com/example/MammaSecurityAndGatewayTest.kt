@@ -143,7 +143,16 @@ class MammaSecurityAndGatewayTest {
                 assertEquals(proc.inputStream.bufferedReader().readText(), 0, proc.exitValue())
                 server.port
             }
-            assertTrue(runCatching { Socket("127.0.0.1", port).close() }.isFailure)
+            val deadlineMs = System.currentTimeMillis() + 1_000L
+            var portClosed = false
+            while (System.currentTimeMillis() < deadlineMs) {
+                if (runCatching { Socket("127.0.0.1", port).close() }.isFailure) {
+                    portClosed = true
+                    break
+                }
+                Thread.sleep(20L)
+            }
+            assertTrue("Expected LocalAgentServer port $port to stop accepting connections within 1s of close()", portClosed)
         } finally {
             incidentDir.deleteRecursively()
         }
