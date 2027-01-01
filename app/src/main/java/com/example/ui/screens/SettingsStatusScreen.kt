@@ -815,20 +815,8 @@ fun SettingsStatusScreen(
         }
 
         item(key = "memory_diagnostics") {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                androidx.compose.foundation.layout.Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    com.example.discord.MemoryControls()
-                }
+                androidx.compose.foundation.layout.Column { com.example.discord.MemoryControls() }
             }
-        }
 
             // Always-On Background Presence & Local Push Notifications Card (OFF by default)
         item(key = "background_presence_card") {

@@ -1025,7 +1025,11 @@ class ToolCallingOrchestrator(
                 env.installedVersion() + "\nTools offered (availability only): " + names.distinct().sorted().joinToString()
             }
             in verificationReads -> {
-                if (!settings.githubEnabled) return disabledToolError(name)
+                if (!settings.githubEnabled) {
+                    env.recordDiagnostic(DiagnosticAction.GITHUB_READ, ok = false)
+                    env.recordDiagnostic(DiagnosticAction.TOOL_CALL, ok = false)
+                    return disabledToolError(name)
+                }
                 val repo = args.stringArg("repo")?.trim().orEmpty().ifEmpty { settings.githubDefaultRepo.trim() }
                 if (repo.isEmpty()) return "UNVERIFIED: specify owner/repo or configure the default repository."
                 val filter = when (name) {

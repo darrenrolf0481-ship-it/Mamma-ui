@@ -28,6 +28,7 @@ class ToolCallingOrchestratorTest {
     private class RecordingEnv : ToolExecutionEnvironment {
         val diagnostics = mutableListOf<Pair<DiagnosticAction, Boolean>>()
         var memorySearchCalls = 0
+        var memoryReadCalls = 0
         var memorySaveCalls = 0
         val journalWrites = mutableListOf<Triple<String, String, String>>()
         var deviceStatusCalls = 0
@@ -56,6 +57,11 @@ class ToolCallingOrchestratorTest {
         override suspend fun memorySearch(query: String, limit: Int): String {
             memorySearchCalls++
             return "Result for $query"
+        }
+
+        override suspend fun memoryRead(id: String, offset: Int): String {
+            memoryReadCalls++
+            return "SYNTHETIC_TRANSCRIPT for $id@$offset"
         }
 
         val documentReadCalls = mutableListOf<Triple<String, Int, Int>>()
@@ -378,10 +384,11 @@ class ToolCallingOrchestratorTest {
                 if (turn == 0) {
                     turn++
                     val names = tools.map { it.function.name }.toSet()
-                    // Only the 6 local Room tools (memories, documents, journals) may be offered
+                    // Only the 7 local Room tools (memories, memory_read, documents, journals) may be offered
                     assertEquals(
                         setOf(
                             ToolCallingOrchestrator.TOOL_MEMORY_SEARCH,
+                            ToolCallingOrchestrator.TOOL_MEMORY_READ,
                             ToolCallingOrchestrator.TOOL_MEMORY_SAVE,
                             ToolCallingOrchestrator.TOOL_DOCUMENT_LIST,
                             ToolCallingOrchestrator.TOOL_DOCUMENT_READ,
@@ -438,6 +445,75 @@ class ToolCallingOrchestratorTest {
         assertTrue(env.diagnostics.contains(DiagnosticAction.PERPLEXITY_SEARCH to false))
         assertTrue(env.diagnostics.contains(DiagnosticAction.GITHUB_READ to false))
         assertTrue(env.diagnostics.contains(DiagnosticAction.SUPERMEMORY_CALL to false))
+        assertTrue(env.diagnostics.contains(DiagnosticAction.TOOL_CALL to false))
+    }
+
+    @Test
+    fun memoryReadExcludedAndBlockedWhenMemoryContextDisabled() = runTest {
+        val env = RecordingEnv()
+        val settings = AppSettings(
+            llmEndpointUrl = "https://openrouter.ai/api/v1/chat/completions",
+            llmModelId = "test/model",
+            llmApiKey = "sk-test-12345678",
+            includeMemoryContext = false,
+            includeJournalContext = true,
+            perplexityEnabled = false,
+            githubEnabled = false,
+            mcpEnabled = false,
+            supermemoryEnabled = false,
+        )
+
+        val observedToolMessages = mutableListOf<OpenAiChatMessage>()
+        val gateway = object : ChatCompletionGateway {
+            private var turn = 0
+            override suspend fun sendChatCompletionTurn(
+                endpointUrl: String,
+                modelId: String,
+                apiKey: String,
+                messages: List<OpenAiChatMessage>,
+                tools: List<OpenAiToolDefinition>,
+                attachedImageJpeg: ByteArray?,
+            ): Result<LlmTurnResponse> {
+                if (turn == 0) {
+                    turn++
+                    val names = tools.map { it.function.name }.toSet()
+                    assertFalse(names.contains(ToolCallingOrchestrator.TOOL_MEMORY_READ))
+                    assertFalse(names.contains(ToolCallingOrchestrator.TOOL_MEMORY_SEARCH))
+                    assertFalse(names.contains(ToolCallingOrchestrator.TOOL_MEMORY_SAVE))
+                    assertFalse(names.contains(ToolCallingOrchestrator.TOOL_DOCUMENT_LIST))
+                    assertFalse(names.contains(ToolCallingOrchestrator.TOOL_DOCUMENT_READ))
+                    assertTrue(names.contains(ToolCallingOrchestrator.TOOL_JOURNAL_READ))
+                    assertTrue(names.contains(ToolCallingOrchestrator.TOOL_JOURNAL_WRITE))
+                    return Result.success(
+                        LlmTurnResponse(
+                            content = null,
+                            toolCalls = listOf(
+                                OpenAiToolCall(
+                                    id = "mr-disabled",
+                                    function = OpenAiToolCallFunction(
+                                        ToolCallingOrchestrator.TOOL_MEMORY_READ,
+                                        """{"id":"discord-obs-123456789012345678-2026-12-28","offset":0}""",
+                                    ),
+                                ),
+                            ),
+                        )
+                    )
+                }
+                observedToolMessages += messages.filter { it.role == "tool" }
+                return Result.success(LlmTurnResponse(content = "Memory is disabled."))
+            }
+        }
+
+        val orchestrator = ToolCallingOrchestrator(gateway = gateway, env = env)
+        val result = orchestrator.runConversation(
+            settings = settings,
+            initialMessages = listOf(OpenAiChatMessage(role = "user", content = "Read private memory")),
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(1, observedToolMessages.size)
+        assertEquals("Memory unavailable.", observedToolMessages.first().content)
+        assertEquals(0, env.memoryReadCalls)
         assertTrue(env.diagnostics.contains(DiagnosticAction.TOOL_CALL to false))
     }
 

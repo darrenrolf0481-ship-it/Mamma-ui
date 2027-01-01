@@ -207,44 +207,7 @@ class DiscordBridgeService : Service() {
                 if (activePolicy !== policy || activeSettings.discordBotToken != sessionToken) return@withLock
                 val config = DiscordBridgeConfig.fromSettings(activeSettings)
                 activePolicy.refreshAccess(config)
-                val rooms = conversationRooms(applicationContext, activeSettings)
-                val channelKind = when {
-                    event.isDm -> "DM"
-                    rooms != null && event.channelId == rooms.excluded -> "EXCLUDED_JASON"
-                    rooms != null && event.channelId == rooms.general -> "GENERAL"
-                    rooms != null && event.channelId == rooms.tara -> "TARA"
-                    else -> "OTHER"
-                }
-                val speakerKind = when {
-                    event.isWebhook -> "WEBHOOK"
-                    event.authorId == activePolicy.readyId() -> "SELF"
-                    event.authorId == config.ownerUserId && !event.isBot -> "OWNER"
-                    rooms != null && event.isBot && event.authorId == rooms.partner -> "PARTNER_BOT"
-                    event.isBot -> "OTHER_BOT"
-                    else -> "GUEST"
-                }
-                DiscordBridgeStateHolder.record(
-                    stage = "INCOMING",
-                    outcome = "RECEIVED",
-                    channelId = event.channelId,
-                    speakerId = event.authorId,
-                    isDm = event.isDm,
-                    detail = "bot=${event.isBot} hook=${event.isWebhook} thread=${!event.parentChannelId.isNullOrBlank()} att=${event.attachments.size}",
-                )
-                DiscordBridgeStateHolder.record(
-                    stage = "CHANNEL",
-                    outcome = channelKind,
-                    channelId = event.channelId,
-                    speakerId = event.authorId,
-                    isDm = event.isDm,
-                )
-                DiscordBridgeStateHolder.record(
-                    stage = "SPEAKER",
-                    outcome = speakerKind,
-                    channelId = event.channelId,
-                    speakerId = event.authorId,
-                    isDm = event.isDm,
-                )
+                val rooms = conversationRooms(applicationContext)
                 val turn = activePolicy.generalTurns.route(
                     rooms, activePolicy.readyId(), config.ownerUserId, event.channelId,
                     event.authorId, event.isBot, event.isDm, event.isWebhook,
@@ -252,42 +215,14 @@ class DiscordBridgeService : Service() {
                     event.repliedToAuthorId, event.messageId, event.content, event.attachments.isNotEmpty()
                 )
                 val incoming = event.copy(content = turn.text)
-                val remDetail = "rem=${activePolicy.generalTurns.turnsRemaining()}" +
-                    if (turn.reason.isNotBlank()) " reason=${turn.reason}" else ""
                 val decision = when (turn.action) {
                     RoomAction.DEFAULT -> activePolicy.evaluateIncoming(incoming)
-                    RoomAction.IGNORE -> {
-                        DiscordBridgeStateHolder.record(
-                            stage = "ROUTE",
-                            outcome = "IGNORED",
-                            channelId = event.channelId,
-                            speakerId = event.authorId,
-                            isDm = event.isDm,
-                            detail = remDetail,
-                        )
-                        DiscordBridgeStateHolder.record(
-                            stage = "REJECT",
-                            outcome = turn.reason.ifBlank { "ignored" },
-                            channelId = event.channelId,
-                            speakerId = event.authorId,
-                            isDm = event.isDm,
-                            detail = remDetail,
-                        )
-                        return@withLock
-                    }
+                    RoomAction.IGNORE -> return@withLock
                     RoomAction.OWNER -> DiscordGateDecision.Allow(true)
                     RoomAction.GUEST -> DiscordGateDecision.Allow(false)
                     RoomAction.PARTNER -> DiscordGateDecision.Allow(false, true)
                 }
                 if (decision is DiscordGateDecision.ObserveOnly) {
-                    DiscordBridgeStateHolder.record(
-                        stage = "ROUTE",
-                        outcome = "OBSERVE_ONLY",
-                        channelId = incoming.channelId,
-                        speakerId = incoming.authorId,
-                        isDm = incoming.isDm,
-                        detail = remDetail,
-                    )
                     val observeTag = DiscordBridgePolicy.formatSpeakerTag(
                         isOwner = decision.isOwner,
                         isFamilyBot = decision.isFamilyBot,
@@ -320,41 +255,12 @@ class DiscordBridgeService : Service() {
                     return@withLock
                 }
                 if (decision !is DiscordGateDecision.Allow) {
-                    DiscordBridgeStateHolder.record(
-                        stage = "REJECT",
-                        outcome = "policy_denied",
-                        channelId = incoming.channelId,
-                        speakerId = incoming.authorId,
-                        isDm = incoming.isDm,
-                        detail = decision.javaClass.simpleName,
-                    )
                     return@withLock
                 }
-                DiscordBridgeStateHolder.record(
-                    stage = "ROUTE",
-                    outcome = when {
-                        decision.isOwner -> "OWNER_ALLOW"
-                        decision.isFamilyBot -> "PARTNER_ALLOW"
-                        else -> "GUEST_ALLOW"
-                    },
-                    channelId = incoming.channelId,
-                    speakerId = incoming.authorId,
-                    isDm = incoming.isDm,
-                    detail = remDetail,
-                )
 
                 val client = gatewayClient ?: return@withLock
                 val (promptText, mediaAttachments) = prepareIncomingForLlm(client, incoming)
-                if (promptText.isBlank() && mediaAttachments.isEmpty()) {
-                    DiscordBridgeStateHolder.record(
-                        stage = "REJECT",
-                        outcome = "empty_prepared_prompt",
-                        channelId = incoming.channelId,
-                        speakerId = incoming.authorId,
-                        isDm = incoming.isDm,
-                    )
-                    return@withLock
-                }
+                if (promptText.isBlank() && mediaAttachments.isEmpty()) return@withLock
 
                 val speakerRole = DiscordBridgePolicy.resolveSpeakerRole(
                     isOwner = decision.isOwner,
@@ -389,33 +295,6 @@ class DiscordBridgeService : Service() {
                     incoming.authorDisplayName, decision.isOwner, decision.isFamilyBot && incoming.isBot,
                     incoming.isDm, incoming.isWebhook, !incoming.parentChannelId.isNullOrBlank(),
                     false, activeSettings.includeMemoryContext)
-                if (notes != null) {
-                    val (exists, total, noteStatus) = notes.storeStats()
-                    DiscordBridgeStateHolder.record(
-                        stage = "MEMORY_RETRIEVAL",
-                        outcome = noteStatus,
-                        channelId = incoming.channelId,
-                        speakerId = incoming.authorId,
-                        isDm = incoming.isDm,
-                        detail = "exists=$exists total=$total",
-                    )
-                } else {
-                    DiscordBridgeStateHolder.record(
-                        stage = "MEMORY_RETRIEVAL",
-                        outcome = if (!activeSettings.includeMemoryContext) "memory_disabled" else "no_scope",
-                        channelId = incoming.channelId,
-                        speakerId = incoming.authorId,
-                        isDm = incoming.isDm,
-                    )
-                }
-                DiscordBridgeStateHolder.record(
-                    stage = "INFERENCE",
-                    outcome = "ATTEMPT",
-                    channelId = incoming.channelId,
-                    speakerId = incoming.authorId,
-                    isDm = incoming.isDm,
-                    detail = "role=${speakerRole.name.lowercase()} $remDetail",
-                )
                 val replyResult = if (decision.isOwner && incoming.isDm && !incoming.isWebhook &&
                     incoming.content.trim() == "!memory-check") Result.success(checkOwnerCloud(applicationContext))
                 else repository.generateReplyForDiscordBridge(
@@ -427,24 +306,8 @@ class DiscordBridgeService : Service() {
                     conversationIdentity = conversationIdentity,
                 )
                 val rawReply = if (replyResult.isSuccess) {
-                    DiscordBridgeStateHolder.record(
-                        stage = "INFERENCE",
-                        outcome = "OK",
-                        channelId = incoming.channelId,
-                        speakerId = incoming.authorId,
-                        isDm = incoming.isDm,
-                    )
                     replyResult.getOrThrow()
                 } else {
-                    val errType = replyResult.exceptionOrNull()?.javaClass?.simpleName ?: "UnknownError"
-                    DiscordBridgeStateHolder.record(
-                        stage = "INFERENCE",
-                        outcome = "FAIL",
-                        channelId = incoming.channelId,
-                        speakerId = incoming.authorId,
-                        isDm = incoming.isDm,
-                        detail = "err=$errType",
-                    )
                     runCatching {
                         com.example.bio.MammaBrainHost.getOrCreate(applicationContext).recordBridgeNoise("discord")
                     }
@@ -462,13 +325,6 @@ class DiscordBridgeService : Service() {
                 val chunks = GeneralTurns.outgoing(DiscordBridgePolicy.sanitizeAndChunk(rawReply),
                     !incoming.isDm && incoming.channelId == rooms?.general)
                 if (chunks.isEmpty()) {
-                    DiscordBridgeStateHolder.record(
-                        stage = "DELIVERY",
-                        outcome = "EMPTY_REPLY",
-                        channelId = incoming.channelId,
-                        speakerId = incoming.authorId,
-                        isDm = incoming.isDm,
-                    )
                     repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
                     return@withLock
                 }
@@ -476,18 +332,9 @@ class DiscordBridgeService : Service() {
                 var allSent = true
                 for (chunk in chunks) {
                     val latest = settingsManager.current()
-                    if (conversationRooms(applicationContext, latest) != rooms || policy !== activePolicy || !latest.discordEnabled ||
+                    if (conversationRooms(applicationContext) != rooms || policy !== activePolicy || !latest.discordEnabled ||
                         latest.discordBotToken != activeSettings.discordBotToken ||
-                        DiscordBridgeConfig.fromSettings(latest) != config) {
-                        DiscordBridgeStateHolder.record(
-                            stage = "DELIVERY",
-                            outcome = "ABORTED_CONFIG_CHANGED",
-                            channelId = incoming.channelId,
-                            speakerId = incoming.authorId,
-                            isDm = incoming.isDm,
-                        )
-                        return@withLock
-                    }
+                        DiscordBridgeConfig.fromSettings(latest) != config) return@withLock
                     val postResult = client.postMessage(
                         channelId = incoming.channelId,
                         botToken = activeSettings.discordBotToken,
@@ -495,27 +342,8 @@ class DiscordBridgeService : Service() {
                     )
                     if (postResult.isFailure) {
                         allSent = false
-                        val errType = postResult.exceptionOrNull()?.javaClass?.simpleName ?: "SendError"
-                        DiscordBridgeStateHolder.record(
-                            stage = "DELIVERY",
-                            outcome = "FAIL",
-                            channelId = incoming.channelId,
-                            speakerId = incoming.authorId,
-                            isDm = incoming.isDm,
-                            detail = "err=$errType",
-                        )
                         break
                     }
-                }
-                if (allSent) {
-                    DiscordBridgeStateHolder.record(
-                        stage = "DELIVERY",
-                        outcome = "SENT",
-                        channelId = incoming.channelId,
-                        speakerId = incoming.authorId,
-                        isDm = incoming.isDm,
-                        detail = "chunks=${chunks.size}",
-                    )
                 }
 
                 if (allSent) {

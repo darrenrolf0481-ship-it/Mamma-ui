@@ -62,34 +62,4 @@ class GeneralTurnsTest {
         repeat(4) { assertEquals(RoomAction.PARTNER, send(m, seven).action) }
         assertEquals(RoomAction.IGNORE, send(m, seven).action)
     }
-
-    @Test fun rejectionReasonsAndDiagnosticsAreMetadataOnly() {
-        val excluded = send(m, owner, jason, mama)
-        assertEquals(RoomAction.IGNORE, excluded.action)
-        assertEquals("excluded_jason_channel", excluded.reason)
-
-        val hook = send(m, owner, tag = mama, hook = true)
-        assertEquals(RoomAction.IGNORE, hook.action)
-        assertEquals("webhook_blocked", hook.reason)
-
-        val thread = send(m, owner, tag = mama, thread = true)
-        assertEquals(RoomAction.IGNORE, thread.action)
-        assertEquals("thread_blocked", thread.reason)
-
-        DiscordBridgeStateHolder.clearDiagnostics()
-        DiscordBridgeStateHolder.record(
-            stage = "CHANNEL",
-            outcome = "EXCLUDED_JASON",
-            channelId = jason,
-            speakerId = owner,
-            detail = "reason=${excluded.reason}",
-        )
-        val events = DiscordBridgeStateHolder.diagnostics.value
-        assertEquals(1, events.size)
-        assertEquals("…0003", events.first().channelTag)
-        assertEquals("…0006", events.first().speakerTag)
-        assertFalse(events.first().toString().contains(jason))
-        assertFalse(events.first().toString().contains(owner))
-        DiscordBridgeStateHolder.clearDiagnostics()
-    }
 }
