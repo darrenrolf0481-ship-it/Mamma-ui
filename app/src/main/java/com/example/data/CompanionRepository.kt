@@ -37,6 +37,7 @@ import com.example.data.local.MemoryReviewEngine
 import com.example.data.local.MemoryReviewHistoryEntity
 import com.example.data.local.ReviewDecisionResult
 import com.example.data.local.SecurityContextPolicy
+import com.example.data.network.ChatCompletionGateway
 import com.example.data.network.LlmAttachment
 import com.example.data.network.LlmClient
 import com.example.data.network.OpenAiChatMessage
@@ -96,7 +97,7 @@ class CompanionRepository(
     private val settingsManager: EncryptedSettingsManager,
     private val safBackupManager: SafBackupManager,
     private val sensorsManager: PhoneSensorsManager,
-    private val llmClient: LlmClient = LlmClient(),
+    private val llmClient: ChatCompletionGateway = LlmClient(),
     private val perplexityClient: PerplexityClient = PerplexityClient(),
     private val githubReadClient: GitHubReadClient = GitHubReadClient(),
     private val mcpHttpClient: McpHttpClient = McpHttpClient(),
@@ -835,6 +836,7 @@ class CompanionRepository(
         recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = res.isSuccess)
         res.onSuccess { cloudId ->
             runCatching { database.memoryDao().setSupermemoryId(memory.id, cloudId) }
+            supersedeStaleDeleteTombstones()
         }
     }
 
@@ -890,42 +892,49 @@ class CompanionRepository(
         }.getOrElse { Result.failure(it) }
         res.fold(
             onSuccess = { outcome ->
-                val allOk = !outcome.hasFailures
+                val allOk = outcome.isFullyConfirmed
                 recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = allOk)
-                for (cloudId in outcome.confirmedIds) {
-                    runCatching {
-                        database.supermemorySyncOpDao().upsert(
-                            com.example.data.local.SupermemorySyncOpEntity(
-                                id = "DELETE:$cloudId",
-                                recordType = recordType,
-                                recordId = recordId,
-                                cloudDocumentId = cloudId,
-                                containerTag = tag,
-                                operation = "DELETE",
-                                status = com.example.data.local.SupermemorySyncOpEntity.STATUS_SUCCEEDED,
-                                retryCount = 0,
-                                lastError = null,
-                                updatedAtMs = nowMs,
+                for (cloudId in ids) {
+                    val isExplicitlyConfirmed = cloudId in outcome.confirmedIds &&
+                        cloudId !in outcome.failedIds &&
+                        cloudId !in outcome.ambiguousIds
+                    if (isExplicitlyConfirmed) {
+                        runCatching {
+                            database.supermemorySyncOpDao().upsert(
+                                com.example.data.local.SupermemorySyncOpEntity(
+                                    id = "DELETE:$cloudId",
+                                    recordType = recordType,
+                                    recordId = recordId,
+                                    cloudDocumentId = cloudId,
+                                    containerTag = tag,
+                                    operation = "DELETE",
+                                    status = com.example.data.local.SupermemorySyncOpEntity.STATUS_SUCCEEDED,
+                                    retryCount = 0,
+                                    lastError = null,
+                                    updatedAtMs = nowMs,
+                                )
                             )
-                        )
-                    }
-                }
-                for ((cloudId, reason) in outcome.failedIds) {
-                    runCatching {
-                        database.supermemorySyncOpDao().upsert(
-                            com.example.data.local.SupermemorySyncOpEntity(
-                                id = "DELETE:$cloudId",
-                                recordType = recordType,
-                                recordId = recordId,
-                                cloudDocumentId = cloudId,
-                                containerTag = tag,
-                                operation = "DELETE",
-                                status = com.example.data.local.SupermemorySyncOpEntity.STATUS_FAILED,
-                                retryCount = 1,
-                                lastError = reason,
-                                updatedAtMs = nowMs,
+                        }
+                    } else {
+                        val reason = outcome.failedIds[cloudId]
+                            ?: outcome.ambiguousIds[cloudId]
+                            ?: "ambiguous_unconfirmed"
+                        runCatching {
+                            database.supermemorySyncOpDao().upsert(
+                                com.example.data.local.SupermemorySyncOpEntity(
+                                    id = "DELETE:$cloudId",
+                                    recordType = recordType,
+                                    recordId = recordId,
+                                    cloudDocumentId = cloudId,
+                                    containerTag = tag,
+                                    operation = "DELETE",
+                                    status = com.example.data.local.SupermemorySyncOpEntity.STATUS_FAILED,
+                                    retryCount = 1,
+                                    lastError = reason,
+                                    updatedAtMs = nowMs,
+                                )
                             )
-                        )
+                        }
                     }
                 }
             },
@@ -957,11 +966,43 @@ class CompanionRepository(
     }
 
     /**
+     * Marks any active (`PENDING` or `FAILED`) Supermemory `DELETE` tombstones that match
+     * currently live local memories or journal entries as `STATUS_SUPERSEDED` (`LOCAL_EXISTS`),
+     * preserving the tombstone for audit while preventing cloud deletion of restored/recreated records.
+     */
+    private suspend fun supersedeStaleDeleteTombstones(): Set<String> {
+        val activeOps = runCatching { database.supermemorySyncOpDao().getAllActiveOnce() }
+            .getOrDefault(emptyList())
+        if (activeOps.isEmpty()) return emptySet()
+        val liveMemories = database.memoryDao().getAllOnce()
+        val liveJournals = database.journalDao().getAllOnce()
+        val nowMs = System.currentTimeMillis()
+        val supersededIds = mutableSetOf<String>()
+        for (op in activeOps) {
+            if (op.operation == "DELETE" && isProtectedByLiveRecord(op, liveMemories, liveJournals)) {
+                supersededIds += op.id
+                runCatching {
+                    database.supermemorySyncOpDao().upsert(
+                        op.copy(
+                            status = com.example.data.local.SupermemorySyncOpEntity.STATUS_SUPERSEDED,
+                            lastError = "LOCAL_EXISTS",
+                            updatedAtMs = nowMs,
+                        )
+                    )
+                }
+            }
+        }
+        return supersededIds
+    }
+
+    /**
      * Bounded reconciliation for failed/pending authorized Supermemory delete tombstones.
      * Operates ONLY on explicitly linked `cloudDocumentId`s within the validated namespace;
-     * never touches unidentified historical cloud documents.
+     * never touches unidentified historical cloud documents and never deletes restored or
+     * recreated live local records.
      */
     suspend fun reconcilePendingSupermemoryOps(maxOps: Int = 20): SupermemoryReconciliationSummary {
+        supersedeStaleDeleteTombstones()
         val pending = database.supermemorySyncOpDao().getPendingOrFailed(maxOps.coerceIn(1, 100))
         if (pending.isEmpty() || !supermemorySyncReady()) {
             val remaining = database.supermemorySyncOpDao().countByStatus(com.example.data.local.SupermemorySyncOpEntity.STATUS_PENDING) +
@@ -974,21 +1015,47 @@ class CompanionRepository(
                 database.supermemorySyncOpDao().countByStatus(com.example.data.local.SupermemorySyncOpEntity.STATUS_FAILED)
             return SupermemoryReconciliationSummary(0, 0, 0, remaining)
         }
+        val liveMemories = database.memoryDao().getAllOnce()
+        val liveJournals = database.journalDao().getAllOnce()
+        val nowMs = System.currentTimeMillis()
         val s = settingsManager.current()
-        val authorized = pending.filter {
-            it.operation == "DELETE" &&
-                it.containerTag == currentTag &&
-                it.cloudDocumentId.isNotBlank()
+        val protectedCloudIds = mutableSetOf<String>()
+        val authorized = mutableListOf<com.example.data.local.SupermemorySyncOpEntity>()
+        for (op in pending) {
+            if (op.operation != "DELETE" || op.containerTag != currentTag || op.cloudDocumentId.isBlank()) {
+                continue
+            }
+            if (isProtectedByLiveRecord(op, liveMemories, liveJournals)) {
+                protectedCloudIds += op.cloudDocumentId
+                database.supermemorySyncOpDao().upsert(
+                    op.copy(
+                        status = com.example.data.local.SupermemorySyncOpEntity.STATUS_SUPERSEDED,
+                        lastError = "LOCAL_EXISTS",
+                        updatedAtMs = nowMs,
+                    )
+                )
+            } else {
+                authorized += op
+            }
         }
-        if (authorized.isEmpty()) {
+        val safeToDelete = authorized.filter { it.cloudDocumentId !in protectedCloudIds }
+        for (blockedOp in authorized.filter { it.cloudDocumentId in protectedCloudIds }) {
+            database.supermemorySyncOpDao().upsert(
+                blockedOp.copy(
+                    status = com.example.data.local.SupermemorySyncOpEntity.STATUS_SUPERSEDED,
+                    lastError = "LOCAL_EXISTS",
+                    updatedAtMs = nowMs,
+                )
+            )
+        }
+        if (safeToDelete.isEmpty()) {
             val remaining = database.supermemorySyncOpDao().countByStatus(com.example.data.local.SupermemorySyncOpEntity.STATUS_PENDING) +
                 database.supermemorySyncOpDao().countByStatus(com.example.data.local.SupermemorySyncOpEntity.STATUS_FAILED)
             return SupermemoryReconciliationSummary(0, 0, 0, remaining)
         }
-        val nowMs = System.currentTimeMillis()
         val res = runCatching {
             supermemoryClient.deleteDocumentsDetailed(
-                documentIds = authorized.map { it.cloudDocumentId }.distinct(),
+                documentIds = safeToDelete.map { it.cloudDocumentId }.distinct(),
                 apiKey = s.supermemoryApiKey,
                 containerTag = currentTag,
             )
@@ -997,9 +1064,9 @@ class CompanionRepository(
         var failed = 0
         res.fold(
             onSuccess = { outcome ->
-                recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = !outcome.hasFailures)
-                for (op in authorized) {
-                    val err = outcome.failedIds[op.cloudDocumentId]
+                recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = outcome.isFullyConfirmed)
+                for (op in safeToDelete) {
+                    val err = outcome.failedIds[op.cloudDocumentId] ?: outcome.ambiguousIds[op.cloudDocumentId]
                     if (err == null && op.cloudDocumentId in outcome.confirmedIds) {
                         succeeded += 1
                         database.supermemorySyncOpDao().upsert(
@@ -1015,7 +1082,7 @@ class CompanionRepository(
                             op.copy(
                                 status = com.example.data.local.SupermemorySyncOpEntity.STATUS_FAILED,
                                 retryCount = op.retryCount + 1,
-                                lastError = err ?: "unconfirmed",
+                                lastError = err ?: "ambiguous_unconfirmed",
                                 updatedAtMs = nowMs,
                             )
                         )
@@ -1027,7 +1094,7 @@ class CompanionRepository(
                 val safeErr = com.example.security.DiagnosticRedactor.redactSecrets(err.message.orEmpty())
                     .ifBlank { "reconcile_failed" }
                     .take(120)
-                for (op in authorized) {
+                for (op in safeToDelete) {
                     failed += 1
                     database.supermemorySyncOpDao().upsert(
                         op.copy(
@@ -1042,7 +1109,7 @@ class CompanionRepository(
         )
         val remaining = database.supermemorySyncOpDao().countByStatus(com.example.data.local.SupermemorySyncOpEntity.STATUS_PENDING) +
             database.supermemorySyncOpDao().countByStatus(com.example.data.local.SupermemorySyncOpEntity.STATUS_FAILED)
-        return SupermemoryReconciliationSummary(authorized.size, succeeded, failed, remaining)
+        return SupermemoryReconciliationSummary(safeToDelete.size, succeeded, failed, remaining)
     }
 
     suspend fun saveMemory(
@@ -1077,6 +1144,7 @@ class CompanionRepository(
             supermemoryId = existing?.supermemoryId,
         )
         database.memoryDao().upsert(entity)
+        supersedeStaleDeleteTombstones()
         recordDiagnostic(
             action = if (existingId == null) DiagnosticAction.MEMORY_CREATE else DiagnosticAction.MEMORY_UPDATE,
             ok = true,
@@ -1100,9 +1168,31 @@ class CompanionRepository(
 
     suspend fun deleteMemory(id: String) {
         val existing = database.memoryDao().findById(id)
-        existing?.supermemoryId?.let { deleteCloudDocuments(listOf(it), recordType = "MEMORY", recordId = id) }
+        val cloudId = existing?.supermemoryId?.takeIf { it.isNotBlank() }
+        if (cloudId != null) {
+            val nowMs = System.currentTimeMillis()
+            runCatching {
+                database.supermemorySyncOpDao().upsert(
+                    com.example.data.local.SupermemorySyncOpEntity(
+                        id = "DELETE:$cloudId",
+                        recordType = "MEMORY",
+                        recordId = id,
+                        cloudDocumentId = cloudId,
+                        containerTag = supermemoryEffectiveTag(),
+                        operation = "DELETE",
+                        status = com.example.data.local.SupermemorySyncOpEntity.STATUS_PENDING,
+                        retryCount = 0,
+                        lastError = null,
+                        updatedAtMs = nowMs,
+                    )
+                )
+            }
+        }
         database.memoryDao().deleteById(id)
         runCatching { database.fibonacciMemoryStateDao().deleteByMemoryId(id) }
+        if (cloudId != null) {
+            deleteCloudDocuments(listOf(cloudId), recordType = "MEMORY", recordId = id)
+        }
         recordDiagnostic(DiagnosticAction.MEMORY_DELETE, ok = true)
     }
 
@@ -1171,9 +1261,14 @@ class CompanionRepository(
             recordDiagnostic(DiagnosticAction.JOURNAL_SAVE, ok = true)
             Triple(target, linkedCloudId, dateChanged)
         }
+        supersedeStaleDeleteTombstones()
         val (target, linkedCloudId, dateChanged) = sync
         if (dateChanged && linkedCloudId != null) {
-            deleteCloudDocuments(listOf(linkedCloudId))
+            deleteCloudDocuments(
+                cloudIds = listOf(linkedCloudId),
+                recordType = "JOURNAL",
+                recordId = original?.date.orEmpty(),
+            )
         } else if (linkedCloudId != null) {
             mirrorLinkedJournalToSupermemory(target, title, body, linkedCloudId)
         }
@@ -1201,6 +1296,7 @@ class CompanionRepository(
         recordDiagnostic(DiagnosticAction.SUPERMEMORY_CALL, ok = res.isSuccess)
         res.onSuccess { cloudId ->
             runCatching { database.journalDao().setSupermemoryId(date, cloudId) }
+            supersedeStaleDeleteTombstones()
         }
     }
 
@@ -1222,6 +1318,9 @@ class CompanionRepository(
                 }
                 merged
             }
+            if (outcome.kind != AssistantJournalWriteKind.ALREADY_PRESENT) {
+                supersedeStaleDeleteTombstones()
+            }
             val target = outcome.entry.date
             val message = when (outcome.kind) {
                 AssistantJournalWriteKind.CREATED -> "Saved local journal entry for $target."
@@ -1237,8 +1336,30 @@ class CompanionRepository(
     suspend fun deleteJournalEntry(date: String) {
         val target = runCatching { java.time.LocalDate.parse(date.trim()).toString() }.getOrDefault(date.trim())
         val existing = database.journalDao().find(target)
-        existing?.supermemoryId?.let { deleteCloudDocuments(listOf(it), recordType = "JOURNAL", recordId = target) }
+        val cloudId = existing?.supermemoryId?.takeIf { it.isNotBlank() }
+        if (cloudId != null) {
+            val nowMs = System.currentTimeMillis()
+            runCatching {
+                database.supermemorySyncOpDao().upsert(
+                    com.example.data.local.SupermemorySyncOpEntity(
+                        id = "DELETE:$cloudId",
+                        recordType = "JOURNAL",
+                        recordId = target,
+                        cloudDocumentId = cloudId,
+                        containerTag = supermemoryEffectiveTag(),
+                        operation = "DELETE",
+                        status = com.example.data.local.SupermemorySyncOpEntity.STATUS_PENDING,
+                        retryCount = 0,
+                        lastError = null,
+                        updatedAtMs = nowMs,
+                    )
+                )
+            }
+        }
         database.journalDao().deleteByDate(target)
+        if (cloudId != null) {
+            deleteCloudDocuments(listOf(cloudId), recordType = "JOURNAL", recordId = target)
+        }
         recordDiagnostic(DiagnosticAction.JOURNAL_DELETE, ok = true)
     }
 
@@ -1975,6 +2096,8 @@ class CompanionRepository(
                 bundleDocuments = plan.documents.size,
                 failedDocuments = failedDocuments,
             )
+        }.also {
+            supersedeStaleDeleteTombstones()
         }
     }
 
@@ -2020,6 +2143,45 @@ class CompanionRepository(
             !EndpointValidator.isValidDiscordSnowflake(updated.discordFamilyChannelId.trim())
         ) {
             return Result.failure(IllegalArgumentException("Family channel ID must contain 15–22 digits."))
+        }
+        val anyConversationRoom = updated.discordGeneralChannelId.isNotBlank() ||
+            updated.discordPartnerBotId.isNotBlank() ||
+            updated.discordTaraChannelId.isNotBlank() ||
+            updated.discordExcludedChannelId.isNotBlank()
+        if (anyConversationRoom &&
+            !com.example.discord.ConversationRooms(
+                general = updated.discordGeneralChannelId.trim(),
+                partner = updated.discordPartnerBotId.trim(),
+                tara = updated.discordTaraChannelId.trim(),
+                excluded = updated.discordExcludedChannelId.trim(),
+            ).valid(mama = true)
+        ) {
+            return Result.failure(
+                IllegalArgumentException("Conversation rooms require 4 distinct 16–20 digit IDs with Jason's channel kept separate.")
+            )
+        }
+        val transcriptCore = updated.transcriptPolicyCore.trim()
+        val transcriptPartner = updated.transcriptPolicyPartner.trim()
+        val transcriptPairValid = (transcriptCore.isEmpty() && transcriptPartner.isEmpty()) ||
+            (com.example.discord.TranscriptPolicy.id(transcriptCore) &&
+                com.example.discord.TranscriptPolicy.id(transcriptPartner))
+        if (!transcriptPairValid) {
+            return Result.failure(
+                IllegalArgumentException("Private team transcript scope requires both a 16–20 digit channel ID and partner bot ID.")
+            )
+        }
+        val transcriptGuestsValid = updated.transcriptPolicyGuests.lines()
+            .filter { it.isNotBlank() }
+            .all { line ->
+                val parts = line.trim().split(':')
+                parts.size == 2 &&
+                    parts.all { com.example.discord.TranscriptPolicy.id(it) } &&
+                    parts.first() != transcriptCore
+            }
+        if (!transcriptGuestsValid) {
+            return Result.failure(
+                IllegalArgumentException("Guest transcript scopes must use distinct 16–20 digit channelID:userID pairs.")
+            )
         }
         if (updated.discordChannelId.isNotBlank() &&
             updated.discordChannelId.split(",").any { !EndpointValidator.isValidDiscordSnowflake(it.trim()) }
@@ -2313,6 +2475,7 @@ class CompanionRepository(
                         runCatching {
                             database.memoryDao().setSupermemoryId(savedMemoryId, cloudId)
                         }
+                        supersedeStaleDeleteTombstones()
                     }
                     return if (mirrorResult.isSuccess) "Local memory saved. Cloud accepted, indexing unverified."
                     else "Local memory saved. Cloud write failed."
@@ -2468,6 +2631,7 @@ class CompanionRepository(
                                 runCatching {
                                     database.journalDao().setSupermemoryId(targetDate, cloudId)
                                 }
+                                supersedeStaleDeleteTombstones()
                             }
                             cloudStatus = if (mirrorResult.isSuccess) "Cloud accepted, indexing unverified." else "Cloud write failed."
                         }
@@ -2896,13 +3060,6 @@ class CompanionRepository(
         val pinned = selection.pinned
         val recentLogs = selection.recentLogs
         val matched = selection.matched
-        if (fibEnabled) {
-            // Manifest inclusion is an explicit review trigger: advances Fibonacci stage
-            // for every memory actually injected into this turn's prompt.
-            for (memory in pinned + recentLogs + matched) {
-                recordFibReview(memory, ReviewTrigger.MANIFEST_INCLUSION)
-            }
-        }
 
         val eligibleDocuments = uploadedDocuments.filter { doc ->
             val decision = com.example.data.local.SecurityContextPolicy.evaluateEligibility(
@@ -2962,40 +3119,62 @@ class CompanionRepository(
         val liveBio = appContext?.let { ctx ->
             runCatching { com.example.bio.MammaBrainHost.getOrCreate(ctx).formatLiveBioContext() }.getOrNull()
         }.orEmpty()
-        val basePromptText = formatSystemContextPrompt(
+        val assembly = assembleBudgetedContextPrompt(
             currentSettings = currentSettings,
-            localMemories = pinned + recentLogs + matched,
+            pinned = pinned,
+            recentLogs = recentLogs,
+            matched = matched,
             supermemoryHits = supermemoryHits,
-            uploadedDocuments = eligibleDocuments,
+            eligibleDocuments = eligibleDocuments,
             recentJournals = recentJournals,
             supermemoryReady = supermemoryReady,
             officeConnected = com.example.agent.MamaOfficeSession.instance.isConnected,
             userPrompt = userPrompt,
             liveBioContext = liveBio,
-        ) + cloudWarning
-        val rawPromptText = if (conversationIdentity != null) {
-            "$basePromptText\n\n${conversationIdentity.toContextBlock()}"
-        } else {
-            basePromptText
-        }
-        val budgetResult = com.example.data.local.RetrievalPolicy.enforcePromptBudget(
-            promptText = rawPromptText,
+            cloudWarning = cloudWarning,
+            conversationIdentity = conversationIdentity,
             budgetChars = com.example.data.local.SecurityContextPolicy.PROMPT_CHAR_BUDGET_CHARS,
         )
-        val promptText = budgetResult.text
+        val promptText = assembly.promptText
+        val postBudgetSelection = selection.afterBudget(assembly.injectedMemories.map { it.id }.toSet())
+        if (fibEnabled) {
+            // Manifest inclusion is an explicit review trigger: advance Fibonacci stage ONLY
+            // for memories actually injected into this turn's final prompt after budget enforcement.
+            for (memory in postBudgetSelection.selectedAll) {
+                recordFibReview(memory, ReviewTrigger.MANIFEST_INCLUSION)
+            }
+        }
         runCatching {
-            val includedJson = (pinned + recentLogs + matched).joinToString(",", prefix = "[", postfix = "]") { m ->
-                val allowFull = isCoreIdentityMemory(m) && m.provenance == com.example.data.local.Provenance.VERIFIED.name
-                val t = com.example.data.local.SecurityContextPolicy.formatWithTruncationMarker(
-                    id = m.id,
-                    body = m.body,
-                    maxChars = com.example.data.local.SecurityContextPolicy.MAX_MEMORY_PROMPT_BODY_CHARS,
-                    allowFullBody = allowFull,
-                )
+            val includedJson = postBudgetSelection.selectedAll.joinToString(",", prefix = "[", postfix = "]") { m ->
+                val trimmedBody = m.body.trim()
+                val (origChars, shownChars, isTruncated) = if (TranscriptRecall.isTranscript(m)) {
+                    val excerpt = TranscriptRecall.preview(m, MAX_MEMORY_PROMPT_BODY_CHARS, userPrompt)
+                    Triple(trimmedBody.length, excerpt.length, excerpt.length < trimmedBody.length)
+                } else {
+                    val allowFull = m.id in assembly.allowFullBodyIds
+                    val t = com.example.data.local.SecurityContextPolicy.formatWithTruncationMarker(
+                        id = m.id,
+                        body = trimmedBody,
+                        maxChars = com.example.data.local.SecurityContextPolicy.MAX_MEMORY_PROMPT_BODY_CHARS,
+                        allowFullBody = allowFull,
+                    )
+                    Triple(t.originalChars, t.shownChars, t.truncated)
+                }
                 val hash = com.example.data.local.SecurityContextPolicy.sha256Hex(m.body)
                 val allowlistOverride = m.provenance == com.example.data.local.Provenance.LEGACY_UNREVIEWED.name &&
                     m.id in com.example.data.local.SecurityContextPolicy.LEGACY_CORE_ALLOWLIST
-                """{"id":${com.example.data.local.SecurityContextPolicy.jsonEscape(m.id)},"table":"memories","provenance":${com.example.data.local.SecurityContextPolicy.jsonEscape(m.provenance)},"content_sha256":"$hash","score":1,"original_chars":${t.originalChars},"shown_chars":${t.shownChars},"truncated":${t.truncated},"allowlist_override":$allowlistOverride}"""
+                """{"id":${com.example.data.local.SecurityContextPolicy.jsonEscape(m.id)},"table":"memories","provenance":${com.example.data.local.SecurityContextPolicy.jsonEscape(m.provenance)},"content_sha256":"$hash","score":1,"original_chars":$origChars,"shown_chars":$shownChars,"truncated":$isTruncated,"allowlist_override":$allowlistOverride}"""
+            }
+            val overflowEntries = buildList {
+                assembly.overflowMemories.forEach { m ->
+                    add("""{"id":${com.example.data.local.SecurityContextPolicy.jsonEscape(m.id)},"table":"memories","provenance":${com.example.data.local.SecurityContextPolicy.jsonEscape(m.provenance)},"original_chars":${m.body.length},"reason":"BUDGET_EXCEEDED"}""")
+                }
+                assembly.overflowDocuments.forEach { doc ->
+                    add("""{"id":${com.example.data.local.SecurityContextPolicy.jsonEscape(doc.id)},"table":"documents","provenance":${com.example.data.local.SecurityContextPolicy.jsonEscape(doc.provenance)},"original_chars":${doc.fileName.length + doc.notes.length},"reason":"BUDGET_EXCEEDED"}""")
+                }
+                assembly.overflowJournals.forEach { j ->
+                    add("""{"id":${com.example.data.local.SecurityContextPolicy.jsonEscape(j.date)},"table":"journal_entries","provenance":${com.example.data.local.SecurityContextPolicy.jsonEscape(j.provenance)},"original_chars":${j.body.length},"reason":"BUDGET_EXCEEDED"}""")
+                }
             }
             val nowMs = System.currentTimeMillis()
             database.retrievalManifestDao().insert(
@@ -3003,13 +3182,13 @@ class CompanionRepository(
                     turnId = "turn-$nowMs",
                     timestampMs = nowMs,
                     surfacesQueried = """["memories","documents","journal_entries","supermemory"]""",
-                    toggleStateJson = """{"includeMemoryContext":${currentSettings.includeMemoryContext},"includeJournalContext":${currentSettings.includeJournalContext},"supermemoryEnabled":${currentSettings.supermemoryEnabled},"maxContextMemories":$maxMemories,"retrievalState":"${retrievalState.name}"}""",
+                    toggleStateJson = """{"includeMemoryContext":${currentSettings.includeMemoryContext},"includeJournalContext":${currentSettings.includeJournalContext},"supermemoryEnabled":${currentSettings.supermemoryEnabled},"maxContextMemories":$maxMemories,"retrievalState":"${retrievalState.name}","excludedByBudget":${postBudgetSelection.counts.excludedByBudget},"selectedAfterBudget":${postBudgetSelection.counts.selected}}""",
                     includedItemsJson = includedJson,
                     excludedItemsJson = excludedManifestItems.joinToString(",", prefix = "[", postfix = "]"),
-                    overflowItemsJson = "[]",
-                    totalPromptChars = budgetResult.originalChars,
-                    promptCharBudget = budgetResult.budgetChars,
-                    budgetExceeded = budgetResult.budgetExceeded,
+                    overflowItemsJson = overflowEntries.joinToString(",", prefix = "[", postfix = "]"),
+                    totalPromptChars = assembly.finalPromptChars,
+                    promptCharBudget = assembly.budgetChars,
+                    budgetExceeded = assembly.budgetExceeded,
                 )
             )
             archiveAndTrimRetrievalManifests()
@@ -3123,6 +3302,196 @@ class CompanionRepository(
             }
         }
 
+        internal data class BudgetedContextAssembly(
+            val promptText: String,
+            val unbudgetedPromptChars: Int,
+            val finalPromptChars: Int,
+            val budgetChars: Int,
+            val budgetExceeded: Boolean,
+            val injectedMemories: List<MemoryEntity>,
+            val allowFullBodyIds: Set<String>,
+            val overflowMemories: List<MemoryEntity>,
+            val overflowDocuments: List<DocumentContextSummary>,
+            val overflowJournals: List<JournalEntryEntity>,
+        )
+
+        internal fun isProtectedByLiveRecord(
+            op: com.example.data.local.SupermemorySyncOpEntity,
+            liveMemories: List<MemoryEntity>,
+            liveJournals: List<JournalEntryEntity>,
+        ): Boolean {
+            val cloudId = op.cloudDocumentId.trim()
+            val recId = op.recordId.trim()
+            val memMatch = liveMemories.any { m ->
+                (op.recordType.equals("MEMORY", ignoreCase = true) && recId.isNotEmpty() && m.id == recId) ||
+                    (cloudId.isNotEmpty() && m.supermemoryId?.trim() == cloudId) ||
+                    (cloudId.isNotEmpty() && SupermemoryClient.memoryDocumentId(m.id) == cloudId)
+            }
+            if (memMatch) return true
+            return liveJournals.any { j ->
+                (op.recordType.equals("JOURNAL", ignoreCase = true) && recId.isNotEmpty() && j.date == recId) ||
+                    (cloudId.isNotEmpty() && j.supermemoryId?.trim() == cloudId) ||
+                    (cloudId.isNotEmpty() && SupermemoryClient.journalDocumentId(j.date) == cloudId)
+            }
+        }
+
+        internal fun assembleBudgetedContextPrompt(
+            currentSettings: AppSettings,
+            pinned: List<MemoryEntity>,
+            recentLogs: List<MemoryEntity>,
+            matched: List<MemoryEntity>,
+            supermemoryHits: List<com.example.tools.SupermemoryHit>,
+            eligibleDocuments: List<DocumentContextSummary>,
+            recentJournals: List<JournalEntryEntity>,
+            supermemoryReady: Boolean,
+            officeConnected: Boolean = false,
+            userPrompt: String = "",
+            liveBioContext: String = "",
+            cloudWarning: String = "",
+            conversationIdentity: com.example.discord.ConversationIdentity? = null,
+            budgetChars: Int = com.example.data.local.SecurityContextPolicy.PROMPT_CHAR_BUDGET_CHARS,
+        ): BudgetedContextAssembly {
+            val initialMemories = (pinned + recentLogs + matched).distinctBy { it.id }
+            val initialFullIds = initialMemories
+                .filter { isCoreIdentityMemory(it) && it.provenance == com.example.data.local.Provenance.VERIFIED.name }
+                .map { it.id }
+                .toSet()
+
+            fun render(
+                mems: List<MemoryEntity>,
+                hits: List<com.example.tools.SupermemoryHit>,
+                docs: List<DocumentContextSummary>,
+                journals: List<JournalEntryEntity>,
+                fullIds: Set<String>,
+            ): String {
+                val base = formatSystemContextPrompt(
+                    currentSettings = currentSettings,
+                    localMemories = mems,
+                    supermemoryHits = hits,
+                    uploadedDocuments = docs,
+                    recentJournals = journals,
+                    supermemoryReady = supermemoryReady,
+                    officeConnected = officeConnected,
+                    userPrompt = userPrompt,
+                    liveBioContext = liveBioContext,
+                    allowFullBodyIds = fullIds,
+                ) + cloudWarning
+                return if (conversationIdentity != null) {
+                    "$base\n\n${conversationIdentity.toContextBlock()}"
+                } else {
+                    base
+                }
+            }
+
+            val unbudgetedText = render(
+                mems = initialMemories,
+                hits = supermemoryHits,
+                docs = eligibleDocuments,
+                journals = recentJournals,
+                fullIds = initialFullIds,
+            )
+            if (budgetChars <= 0 || unbudgetedText.length <= budgetChars) {
+                return BudgetedContextAssembly(
+                    promptText = unbudgetedText,
+                    unbudgetedPromptChars = unbudgetedText.length,
+                    finalPromptChars = unbudgetedText.length,
+                    budgetChars = budgetChars,
+                    budgetExceeded = false,
+                    injectedMemories = initialMemories,
+                    allowFullBodyIds = initialFullIds,
+                    overflowMemories = emptyList(),
+                    overflowDocuments = emptyList(),
+                    overflowJournals = emptyList(),
+                )
+            }
+
+            val activeJournals = recentJournals.toMutableList()
+            val activeDocs = eligibleDocuments.toMutableList()
+            val activeHits = supermemoryHits.toMutableList()
+            val activeMemories = initialMemories.toMutableList()
+            val activeFullIds = initialFullIds.toMutableSet()
+
+            val droppedJournalIds = mutableSetOf<String>()
+            val droppedDocIds = mutableSetOf<String>()
+            val droppedMemoryIds = mutableSetOf<String>()
+
+            // 1. Shed optional non-core sections from lowest priority to higher priority.
+            while (activeJournals.isNotEmpty() &&
+                render(activeMemories, activeHits, activeDocs, activeJournals, activeFullIds).length > budgetChars
+            ) {
+                val removed = activeJournals.removeAt(activeJournals.lastIndex)
+                droppedJournalIds += removed.date
+            }
+            while (activeDocs.isNotEmpty() &&
+                render(activeMemories, activeHits, activeDocs, activeJournals, activeFullIds).length > budgetChars
+            ) {
+                val removed = activeDocs.removeAt(activeDocs.lastIndex)
+                droppedDocIds += removed.id
+            }
+            while (activeHits.isNotEmpty() &&
+                render(activeMemories, activeHits, activeDocs, activeJournals, activeFullIds).length > budgetChars
+            ) {
+                activeHits.removeAt(activeHits.lastIndex)
+            }
+
+            // 2. Shed local memories in strict deterministic priority order:
+            //    observer/recentLogs (lowest) -> matched tail -> non-core pinned tail.
+            val pinnedIds = pinned.map { it.id }.toSet()
+            val matchedIds = matched.map { it.id }.toSet()
+            val recentLogVictims = recentLogs.filter { it.id !in pinnedIds && it.id !in matchedIds }.asReversed()
+            val matchedVictims = matched.filter { it.id !in pinnedIds }.asReversed()
+            val nonCorePinnedVictims = pinned.filter { it.id !in initialFullIds }.asReversed()
+            val dropOrder = (recentLogVictims + matchedVictims + nonCorePinnedVictims).distinctBy { it.id }
+
+            for (victim in dropOrder) {
+                if (render(activeMemories, activeHits, activeDocs, activeJournals, activeFullIds).length <= budgetChars) {
+                    break
+                }
+                if (activeMemories.removeAll { it.id == victim.id }) {
+                    droppedMemoryIds += victim.id
+                }
+            }
+
+            // 3. If core-identity VERIFIED full-body expansion still exceeds budget, cap to soft body limit
+            //    with explicit [TRUNCATED ...] marker before dropping any core-identity memory.
+            val coreIdsInReverseOrder = activeMemories.filter { it.id in activeFullIds }.map { it.id }.asReversed()
+            for (coreId in coreIdsInReverseOrder) {
+                if (render(activeMemories, activeHits, activeDocs, activeJournals, activeFullIds).length <= budgetChars) {
+                    break
+                }
+                activeFullIds.remove(coreId)
+            }
+
+            // 4. If multiple capped core-identity memories still exceed budget, drop from tail.
+            while (activeMemories.isNotEmpty() &&
+                render(activeMemories, activeHits, activeDocs, activeJournals, activeFullIds).length > budgetChars
+            ) {
+                val removed = activeMemories.removeAt(activeMemories.lastIndex)
+                droppedMemoryIds += removed.id
+            }
+
+            var finalText = render(activeMemories, activeHits, activeDocs, activeJournals, activeFullIds)
+            if (finalText.length > budgetChars) {
+                finalText = com.example.data.local.RetrievalPolicy.enforcePromptBudget(
+                    promptText = finalText,
+                    budgetChars = budgetChars,
+                ).text
+            }
+
+            return BudgetedContextAssembly(
+                promptText = finalText,
+                unbudgetedPromptChars = unbudgetedText.length,
+                finalPromptChars = finalText.length,
+                budgetChars = budgetChars,
+                budgetExceeded = true,
+                injectedMemories = activeMemories.toList(),
+                allowFullBodyIds = activeFullIds.toSet(),
+                overflowMemories = initialMemories.filter { it.id in droppedMemoryIds },
+                overflowDocuments = eligibleDocuments.filter { it.id in droppedDocIds },
+                overflowJournals = recentJournals.filter { it.date in droppedJournalIds },
+            )
+        }
+
         internal fun formatSystemContextPrompt(
             currentSettings: AppSettings,
             localMemories: List<MemoryEntity>,
@@ -3133,6 +3502,7 @@ class CompanionRepository(
             officeConnected: Boolean = false,
             userPrompt: String = "",
             liveBioContext: String = "",
+            allowFullBodyIds: Set<String>? = null,
         ): String = buildString {
             val basePrompt = currentSettings.systemPrompt.trim().ifEmpty { AppSettings.DEFAULT_SYSTEM_PROMPT }
             appendLine(basePrompt)
@@ -3169,8 +3539,8 @@ class CompanionRepository(
             val unifiedMemoryLines = buildList {
                 localMemories.forEach { m ->
                     val tagSuffix = if (m.tags.isNotBlank()) " [tags: ${m.tags}]" else ""
-                    val allowFull = isCoreIdentityMemory(m) &&
-                        m.provenance == com.example.data.local.Provenance.VERIFIED.name
+                    val allowFull = allowFullBodyIds?.contains(m.id)
+                        ?: (isCoreIdentityMemory(m) && m.provenance == com.example.data.local.Provenance.VERIFIED.name)
                     val truncated = com.example.data.local.SecurityContextPolicy.formatWithTruncationMarker(
                         id = m.id,
                         body = m.body.trim(),

@@ -61,6 +61,23 @@ data class RetrievalSelectionResult(
 ) {
     val selectedAll: List<MemoryEntity>
         get() = pinned + recentLogs + matched
+
+    fun afterBudget(injectedMemoryIds: Set<String>): RetrievalSelectionResult {
+        val keptPinned = pinned.filter { it.id in injectedMemoryIds }
+        val keptRecent = recentLogs.filter { it.id in injectedMemoryIds }
+        val keptMatched = matched.filter { it.id in injectedMemoryIds }
+        val keptCount = keptPinned.size + keptRecent.size + keptMatched.size
+        val droppedByBudget = (counts.selected - keptCount).coerceAtLeast(0)
+        return copy(
+            pinned = keptPinned,
+            recentLogs = keptRecent,
+            matched = keptMatched,
+            counts = counts.copy(
+                excludedByBudget = counts.excludedByBudget + droppedByBudget,
+                selected = keptCount,
+            ),
+        )
+    }
 }
 
 data class PromptBudgetResult(
@@ -117,10 +134,16 @@ object RetrievalPolicy {
 
         val allPinned = stateFiltered
             .filter { it.pinned && TranscriptRecall.matchesScope(it, userPrompt) }
-            .sortedByDescending { if (isCoreIdentity(it)) 1 else 0 }
+            .sortedWith(
+                compareByDescending<MemoryEntity> { if (isCoreIdentity(it)) 1 else 0 }
+                    .thenByDescending { it.updatedAt }
+                    .thenBy { it.id }
+            )
             .take(MAX_PINNED_CONTEXT_CAP)
 
-        val nonPinned = stateFiltered.filterNot { it.pinned }
+        val nonPinned = stateFiltered
+            .filterNot { it.pinned }
+            .sortedWith(compareByDescending<MemoryEntity> { it.updatedAt }.thenBy { it.id })
         val nonPinnedScoped = nonPinned.filter { TranscriptRecall.matchesScope(it, userPrompt) }
 
         val rankedMatches = if (useFibonacci) {
@@ -132,7 +155,11 @@ object RetrievalPolicy {
                 useFibonacci = true,
             )
                 .filter { it.eligible && it.keywordScore > 0 }
-                .sortedByDescending { it.combinedScore }
+                .sortedWith(
+                    compareByDescending<FibonacciRankResult> { it.combinedScore }
+                        .thenByDescending { it.memory.updatedAt }
+                        .thenBy { it.memory.id }
+                )
                 .map { it.memory }
         } else {
             nonPinnedScoped
@@ -142,7 +169,11 @@ object RetrievalPolicy {
                     memory to score
                 }
                 .filter { it.second > 0 }
-                .sortedByDescending { it.second }
+                .sortedWith(
+                    compareByDescending<Pair<MemoryEntity, Int>> { it.second }
+                        .thenByDescending { it.first.updatedAt }
+                        .thenBy { it.first.id }
+                )
                 .map { it.first }
         }
 
@@ -214,15 +245,16 @@ object RetrievalPolicy {
         var current = promptText
         val trimmed = mutableListOf<String>()
         val sectionMarkers = listOf(
-            "Supermemory" to "\nSupermemory",
-            "Recent Journals" to "\nRecent Journals",
-            "Uploaded Documents" to "\nUploaded Documents",
+            "Supermemory" to listOf("\nSupermemory"),
+            "Recent Journals" to listOf("\nRecent Journals", "\nRecent journal entries:"),
+            "Uploaded Documents" to listOf("\nUploaded Documents", "\nUploaded documents in local Vault"),
         )
-        for ((name, marker) in sectionMarkers) {
+        for ((name, markers) in sectionMarkers) {
             if (current.length <= budgetChars) break
-            val idx = current.indexOf(marker)
-            if (idx >= 0) {
-                val nextSection = current.indexOf("\n\n", idx + marker.length)
+            val matchedMarker = markers.firstOrNull { current.indexOf(it) >= 0 }
+            val idx = if (matchedMarker != null) current.indexOf(matchedMarker) else -1
+            if (idx >= 0 && matchedMarker != null) {
+                val nextSection = current.indexOf("\n\n", idx + matchedMarker.length)
                 current = if (nextSection > idx) {
                     current.removeRange(idx, nextSection) + "\n[$name omitted for prompt budget]"
                 } else {
