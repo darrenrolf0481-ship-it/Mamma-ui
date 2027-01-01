@@ -784,7 +784,6 @@ class CompanionRepository(
         return orchestrator.runConversation(
             settings = currentSettings,
             initialMessages = outgoingMessages,
-            allowEmptyReply = true,
         ).map { rawReply ->
             val parsed = AvatarDirectiveParser.parseAndStrip(
                 rawReply = rawReply,

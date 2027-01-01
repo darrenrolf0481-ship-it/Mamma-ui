@@ -10,10 +10,18 @@ data class ConversationRooms(val general: String, val partner: String, val tara:
 
 enum class RoomAction { OWNER, PARTNER, GUEST, IGNORE, DEFAULT }
 
-data class RoutedTurn(val action: RoomAction, val text: String, val reason: String = "")
+data class RoutedTurn(
+    val action: RoomAction,
+    val text: String,
+    val reason: String = "",
+    val exchangeId: Long = 0L,
+)
 
 /**
- * Structured internal reply outcome separating voluntary silence from outbound text.
+ * Structured internal reply outcome separating explicit voluntary silence from outbound text.
+ * Only an exact standalone `NO_REPLY` / `[NO_REPLY]` / `[[NO_REPLY]]` control marker maps to
+ * [NoReply]. Empty or blank provider output is NOT treated as intentional [NoReply] so genuine
+ * empty responses, truncations, and upstream failures retain truthful error diagnostics.
  * Control markers are never transmitted to Discord.
  */
 sealed class DiscordReplyOutcome {
@@ -28,13 +36,12 @@ sealed class DiscordReplyOutcome {
 
         /**
          * Classifies a sanitized reply (after reasoning-tag and avatar-directive stripping).
-         * Only an empty string or an exact standalone `NO_REPLY` / `[NO_REPLY]` / `[[NO_REPLY]]`
-         * marker maps to [NoReply]. Intentional emoji-only messages, ellipses, stage directions,
-         * and normal text containing the phrase inside a sentence remain [Reply].
+         * Intentional emoji-only messages, ellipses, stage directions, and normal text containing
+         * the phrase inside a sentence remain [Reply].
          */
         fun parse(sanitizedText: String): DiscordReplyOutcome {
             val trimmed = sanitizedText.trim()
-            if (trimmed.isEmpty() || CONTROL_MARKER_REGEX.matches(trimmed)) {
+            if (CONTROL_MARKER_REGEX.matches(trimmed)) {
                 return NoReply
             }
             return Reply(trimmed)
@@ -46,6 +53,7 @@ sealed class DiscordReplyOutcome {
 class GeneralTurns(private val mama: Boolean) {
     private var profile: ConversationRooms? = null
     private var remaining = 0
+    private var exchangeId = 0L
     private var opening = ""
     private val seen = linkedSetOf<String>()
     private var parts = StringBuilder()
@@ -56,18 +64,26 @@ class GeneralTurns(private val mama: Boolean) {
     fun turnsRemaining(): Int = remaining
 
     @Synchronized
+    fun currentExchangeId(): Long = exchangeId
+
+    @Synchronized
     fun isExchangeOpen(): Boolean = remaining > 0
 
     /**
      * Voluntarily concludes the current General exchange without altering deduplication state (`seen`).
-     * Delayed or duplicate partner messages cannot reopen it; only a new authorized owner turn can.
+     * When [expectedExchangeId] is provided, a stale NO_REPLY from an older exchange returns `false`
+     * and leaves any newer owner-initiated exchange untouched.
      */
     @Synchronized
-    fun concludeExchange() {
+    fun concludeExchange(expectedExchangeId: Long? = null): Boolean {
+        if (expectedExchangeId != null && expectedExchangeId != exchangeId) {
+            return false
+        }
         remaining = 0
         opening = ""
         total = 0
         parts.clear()
+        return true
     }
 
     @Synchronized
@@ -75,10 +91,12 @@ class GeneralTurns(private val mama: Boolean) {
               author: String, bot: Boolean, dm: Boolean, hook: Boolean, thread: Boolean,
               mentions: Set<String>, replyTo: String?, id: String, text: String,
               attached: Boolean): RoutedTurn {
-        fun result(action: RoomAction, reason: String = "") = RoutedTurn(action, text, reason)
+        fun result(action: RoomAction, reason: String = "", exId: Long = exchangeId) =
+            RoutedTurn(action, text, reason, exId)
         fun skip(reason: String) = result(RoomAction.IGNORE, reason)
         if (profile != rooms) {
             profile = rooms
+            exchangeId++
             remaining = 0
             opening = ""
             total = 0
@@ -114,11 +132,12 @@ class GeneralTurns(private val mama: Boolean) {
         if (fromOwner) {
             total = 0
             parts.clear()
+            exchangeId++
             val theirs = rooms.partner in mentions || replyTo == rooms.partner
             val lead = if (mine == theirs) mama else mine
             remaining = if (lead) 5 else 6
             opening = if (lead) "" else text.take(1600)
-            return if (lead) result(RoomAction.OWNER, "general_owner_lead")
+            return if (lead) result(RoomAction.OWNER, "general_owner_lead", exchangeId)
             else skip("general_owner_partner_leads")
         }
         if (!bot) return if (mama && mine) result(RoomAction.GUEST, "general_guest_direct") else skip("general_human_not_mentioned")
@@ -141,10 +160,17 @@ class GeneralTurns(private val mama: Boolean) {
         remaining--
         val context = if (opening.isBlank()) "" else "[Earlier owner message] $opening\n[Companion reply] "
         opening = ""
-        return RoutedTurn(RoomAction.PARTNER, context + body, "general_partner_turn")
+        return RoutedTurn(RoomAction.PARTNER, context + body, "general_partner_turn", exchangeId)
     }
 
     companion object {
+        /**
+         * Candidate Discord-General-only protocol note describing voluntary silence.
+         * Not injected into prompts until reviewed and approved with Mama via her local gateway.
+         */
+        const val NO_REPLY_MECHANISM_NOTE =
+            "Discord General turn protocol: if you choose not to send another reply and wish to conclude the current exchange, return only the standalone token NO_REPLY (never transmitted to Discord)."
+
         fun outgoing(chunks: List<String>, general: Boolean): List<String> =
             if (!general || chunks.size < 2) chunks else chunks.mapIndexed { index, chunk ->
                 "[turn ${index + 1}/${chunks.size}] $chunk"

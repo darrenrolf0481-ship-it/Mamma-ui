@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - review/restore-discord-and-memory-repairs
+      - fix/discord-conversation-loop
   workflow_dispatch:
 
 jobs:
@@ -30,6 +31,9 @@ jobs:
 
       - name: Run full debug unit test suite (incl. Robolectric & Room v7->v8 migration)
         run: ./gradlew :app:testDebugUnitTest --console=plain
+
+      - name: Run lintDebug and assembleDebug
+        run: ./gradlew :app:lintDebug :app:assembleDebug --console=plain
 
       - name: Upload unit test results
         if: always()

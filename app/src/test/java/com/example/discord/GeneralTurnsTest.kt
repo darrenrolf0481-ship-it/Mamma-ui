@@ -94,8 +94,9 @@ class GeneralTurnsTest {
     }
 
     @Test fun noReplyParsingConcludesWithoutSuppressingExpressiveMessages() {
-        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse(""))
-        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse("   \n\t  "))
+        // Blank/empty output must NOT be disguised as intentional NO_REPLY.
+        assertEquals(DiscordReplyOutcome.Reply(""), DiscordReplyOutcome.parse(""))
+        assertEquals(DiscordReplyOutcome.Reply(""), DiscordReplyOutcome.parse("   \n\t  "))
         assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse("NO_REPLY"))
         assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse("no_reply"))
         assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse("[NO_REPLY]"))
@@ -115,14 +116,17 @@ class GeneralTurnsTest {
         fun sendLocal(author: String, tag: String = "", id: String = "") =
             local.route(mamaRooms, mama, owner, general, author, author == mama || author == seven,
                 false, false, false, setOf(tag), null, id, "hi", false)
-        assertEquals(RoomAction.OWNER, sendLocal(owner, id = "owner-1").action)
+        val firstTurn = sendLocal(owner, id = "owner-1")
+        assertEquals(RoomAction.OWNER, firstTurn.action)
         assertEquals(5, local.turnsRemaining())
         assertTrue(local.isExchangeOpen())
 
-        // Partner reply arrives; Mama voluntarily concludes instead of sending another message.
-        assertEquals(RoomAction.PARTNER, sendLocal(seven, id = "seven-1").action)
+        // Partner reply arrives; Mama voluntarily concludes with matching exchange ID.
+        val partnerTurn = sendLocal(seven, id = "seven-1")
+        assertEquals(RoomAction.PARTNER, partnerTurn.action)
+        assertEquals(firstTurn.exchangeId, partnerTurn.exchangeId)
         assertEquals(4, local.turnsRemaining())
-        local.concludeExchange()
+        assertTrue(local.concludeExchange(partnerTurn.exchangeId))
         assertEquals(0, local.turnsRemaining())
         assertFalse(local.isExchangeOpen())
 
@@ -130,8 +134,15 @@ class GeneralTurnsTest {
         assertEquals(RoomAction.IGNORE, sendLocal(seven, id = "seven-2").action)
         assertEquals(RoomAction.IGNORE, sendLocal(owner, id = "owner-1").action)
 
-        // New authorized owner message cleanly starts a fresh exchange.
-        assertEquals(RoomAction.OWNER, sendLocal(owner, id = "owner-2").action)
+        // New authorized owner message cleanly starts a fresh exchange with a new generation ID.
+        val secondTurn = sendLocal(owner, id = "owner-2")
+        assertEquals(RoomAction.OWNER, secondTurn.action)
+        assertTrue(secondTurn.exchangeId > firstTurn.exchangeId)
+        assertEquals(5, local.turnsRemaining())
+        assertTrue(local.isExchangeOpen())
+
+        // Stale NO_REPLY from the older exchange must NOT conclude the newer owner exchange.
+        assertFalse(local.concludeExchange(partnerTurn.exchangeId))
         assertEquals(5, local.turnsRemaining())
         assertTrue(local.isExchangeOpen())
     }
@@ -140,8 +151,9 @@ class GeneralTurnsTest {
         val stripped = DiscordBridgePolicy.sanitizeAndChunk("<think>nothing more to add</think>[[NO_REPLY]]")
         assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse(stripped.joinToString("\n")))
 
+        // Pure reasoning with no NO_REPLY token stays empty so callers report EMPTY_REPLY truthfully.
         val strippedEmpty = DiscordBridgePolicy.sanitizeAndChunk("<think>leaving it quiet</think>")
-        assertEquals(DiscordReplyOutcome.NoReply, DiscordReplyOutcome.parse(strippedEmpty.joinToString("\n")))
+        assertTrue(strippedEmpty.isEmpty())
 
         val local = GeneralTurns(true)
         val mamaRooms = ConversationRooms(general, seven, tara, jason)

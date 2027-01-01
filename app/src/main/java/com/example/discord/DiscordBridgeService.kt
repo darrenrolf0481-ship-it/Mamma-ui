@@ -461,10 +461,23 @@ class DiscordBridgeService : Service() {
 
                 val isGeneralRoom = !incoming.isDm && incoming.channelId == rooms?.general
                 val sanitizedChunks = DiscordBridgePolicy.sanitizeAndChunk(rawReply)
+                if (sanitizedChunks.isEmpty()) {
+                    DiscordBridgeStateHolder.record(
+                        stage = "DELIVERY",
+                        outcome = "EMPTY_REPLY",
+                        channelId = incoming.channelId,
+                        speakerId = incoming.authorId,
+                        isDm = incoming.isDm,
+                    )
+                    repository.recordDiagnostic(DiagnosticAction.DISCORD_REPLY, ok = false)
+                    return@withLock
+                }
                 val replyOutcome = DiscordReplyOutcome.parse(sanitizedChunks.joinToString("\n"))
                 if (replyOutcome is DiscordReplyOutcome.NoReply) {
-                    if (isGeneralRoom) {
-                        activePolicy.generalTurns.concludeExchange()
+                    val concluded = if (isGeneralRoom) {
+                        activePolicy.generalTurns.concludeExchange(turn.exchangeId)
+                    } else {
+                        false
                     }
                     DiscordBridgeStateHolder.record(
                         stage = "DELIVERY",
@@ -472,7 +485,7 @@ class DiscordBridgeService : Service() {
                         channelId = incoming.channelId,
                         speakerId = incoming.authorId,
                         isDm = incoming.isDm,
-                        detail = "concluded=$isGeneralRoom rem=${activePolicy.generalTurns.turnsRemaining()}",
+                        detail = "concluded=$concluded rem=${activePolicy.generalTurns.turnsRemaining()}",
                     )
                     return@withLock
                 }

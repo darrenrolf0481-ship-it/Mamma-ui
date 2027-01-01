@@ -503,7 +503,6 @@ class ToolCallingOrchestrator(
         settings: AppSettings,
         initialMessages: List<OpenAiChatMessage>,
         attachedImageJpeg: ByteArray? = null,
-        allowEmptyReply: Boolean = false,
     ): Result<String> {
         val discoveredMcpTools = if (
             settings.mcpEnabled &&
@@ -602,11 +601,7 @@ class ToolCallingOrchestrator(
                     if (resolvedTurn.toolCalls.isEmpty() || isFinalForcedRound) {
                         val cleanText = sanitizeAssistantReply(resolvedTurn.content)
                         if (cleanText.isNullOrEmpty()) {
-                            if (allowEmptyReply) {
-                                Result.success(resolvedTurn.copy(content = ""))
-                            } else {
-                                Result.failure(IOException("Endpoint returned an empty final reply."))
-                            }
+                            Result.failure(IOException("Endpoint returned an empty final reply."))
                         } else {
                             Result.success(resolvedTurn.copy(content = cleanText))
                         }
@@ -726,9 +721,6 @@ class ToolCallingOrchestrator(
                         continue
                     }
                     return Result.success(finalContent)
-                }
-                if (allowEmptyReply) {
-                    return Result.success("")
                 }
                 if (toolHistory.isNotEmpty()) {
                     val recovered = synthesizeFinalReplyWithoutToolHistory(
